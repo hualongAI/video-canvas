@@ -35,7 +35,25 @@
 | `openai` | `/v1/responses`（渠道设置可切 `chat_completions`） | 文本模型 |
 | `openai-image` | `/v1/images/generations` / edits | 文生图 / 改图 |
 | `openai-chat-image` | `/v1/chat/completions`（对话出图，nano-banana 类） | 参考图生图 |
-| `new-api-video` | `/v1/videos`（OpenAI 视频协议，异步轮询 + mp4 取片） | 文生视频 / 图生视频 |
+| `new-api-video` | `/v1/videos` + `/v1/videos/generations/{id}[/content]` | 文生视频 / 图生视频 |
+
+## 改动三：new-api-video 插件改写为华龙网关方言（v2.0.0）
+
+上游 1.1.0 说的是通用 NewAPI 网关方言，与华龙网关（sub2api）实际路由有出入，已对齐（2026-11-16，基于对
+`repo/backend/internal/server/routes/gateway.go` 与 `service/grok_media.go` 的只读核对）：
+
+| 项 | 上游 NewAPI 方言 | 本分支（华龙网关） |
+| --- | --- | --- |
+| 时长字段 | `seconds` | `duration`（数字秒） |
+| 分辨率 / 画幅 | `metadata.ratio` / `metadata.resolution` | 顶层 `resolution` / `aspect_ratio` |
+| 参考素材 | `metadata.content`（图/视频/音频） | 顶层 `images`（OpenAI image_url 形状；网关视频接口不收视频/音频参考） |
+| 状态查询 | `GET /v1/videos/{id}` | `GET /v1/videos/generations/{id}` |
+| 取片 | `GET /v1/videos/{id}/content` | `GET /v1/videos/generations/{id}/content` |
+| 完成态 | `completed` / `succeeded` | 兼容 `done`（xAI 方言）+ `completed` / `succeeded` / `success` |
+| 任务 id | `id` / `task_id` | 对齐网关提取链：`request_id`→`id`→`data.request_id`→`data.id`→`video.request_id`→`video.id`→`task_id`→… |
+
+> 网关侧 `/v1/videos` 目前只对 **Grok 平台 / Composite 路由到 Grok** 的分组开放（grok-imagine-video 系），
+> 其它平台返回 404「Videos API is not supported for this platform」。上视频模型时分组平台要对。
 
 已删除（含对应测试）：anthropic、google、vertex-ai、xai、doubao-image/video/audio、alibaba-image/video、hailuo、incho、jimeng、kling、sora、sunoapi-lyrics/music、vidu。
 启动时 `pruneBuiltinPlugins` 会自动清理库中已不随发版的旧内置插件登记。
