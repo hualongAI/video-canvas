@@ -31,7 +31,7 @@ func TestAllowedHostsBlocksForeignSubmit(t *testing.T) {
 		o.IPAllowed = publicLoopback
 		o.AllowedHosts = []string{"api.hualong-ai.com", "api.hualong.online"}
 	})
-	snap := textSnap("http://foreign.example:" + portOf(t, gw.URL), syncTextPlugin)
+	snap := textSnap("http://foreign.example:"+portOf(t, gw.URL), syncTextPlugin)
 	_, err := submit(exec, snap)
 	if err == nil || !netguard.IsGuardError(err) {
 		t.Fatalf("域名不在白名单内应被 SSRF 防护拒绝，实际：%v", err)

@@ -1,46 +1,41 @@
 /**
- * New API 视频插件（内置，契约 v1）。
+ * 华龙视频插件（内置，契约 v1，基于上游 new-api-video 改造）。
  *
- * 对接 New API 网关的 OpenAI 视频协议（openai-video，渠道 base_url 填网关地址，不带路径，如 https://api.yingce.tv）：
- *   - 提交：POST /v1/videos，JSON 请求体（model、prompt、seconds，参考素材与画幅等放在 metadata 里）；
- *   - 轮询：GET /v1/videos/{id}，状态 queued / in_progress / completed / failed，progress 是 0-100；
- *   - 取片：状态 completed 后再 GET /v1/videos/{id}/content，响应是 mp4 二进制，由宿主直接落库（asset 产物）。
- *     钩子是纯函数、一次只能发一个请求，所以拆成两轮询：第一轮看到 completed 时返回 running 并在 state 里记 ready，
+ * 对接华龙网关（sub2api，渠道 base_url 填 https://api.hualong-ai.com，不带路径）的视频接口：
+ *   - 提交：POST /v1/videos，JSON 请求体（model、prompt、duration 数字秒，可选 resolution / aspect_ratio，参考图放顶层 images）；
+ *   - 轮询：GET /v1/videos/generations/{id}，响应透传上游（xAI 方言 status=done 表示完成，兼容 succeeded / completed / success）；
+ *   - 取片：完成后 GET /v1/videos/generations/{id}/content，响应是 mp4 二进制，由宿主直接落库（asset 产物）。
+ *     钩子是纯函数、一次只能发一个请求，所以拆成两轮询：第一轮看到完成时返回 running 并在 state 里记 ready，
  *     下一轮 buildQueryRequest 看到 ready 就改取 /content（responseType=binary）。
  *
- * 鉴权：bearer，渠道 Key 直接填网关令牌，宿主注入 Authorization: Bearer。
+ * 与上游 NewAPI 方言的差异（对照上游 1.1.0）：
+ *   - 时长字段是 duration（不是 seconds）；resolution / aspect_ratio 是顶层键（不进 metadata）；
+ *   - 参考图放顶层 images（网关解析 image / images / reference_images 数组，OpenAI image_url 形状），
+ *     不再使用 metadata.content；网关视频接口不收视频 / 音频参考，多余素材忽略；
+ *   - 状态与取片路径在 /v1/videos/generations/ 下；完成态多一个 done（xAI 方言）。
  *
- * 请求体里哪些字段不能乱放（网关的计费校验会读它们）：
- *   - 网关按 seconds（数字）、size（枚举）、videos（数字，生成条数）计量，这些顶层键的值类型错了整个请求会被 400
- *     plugin_usage_invalid（plugin usage value must be a number）拒绝；
- *   - 所以参考素材不能放在顶层 images / videos / audios（顶层 videos 会被当成“生成几条视频”的数量），
- *     而是和 Seedance 类插件的 openai_video 协议一致，放进 metadata.content（带 role 的 image_url / video_url / audio_url 数组）。
+ * 任务 id 的提取顺序与网关一致（extractGrokMediaVideoRequestID）：
+ *   request_id / id / data.request_id / data.id / video.request_id / video.id / task_id / data.task_id / video.task_id。
  *
- * 上游模型（upstreamModel 照填，例如 sd2.5-c1）：一个模型 ID 对应一套能力，素材上限与时长范围由运营在模型能力里配置，
+ * 鉴权：bearer，渠道 Key 填华龙网关的 API Key，宿主注入 Authorization: Bearer。
+ *
+ * 上游模型（upstreamModel 照填网关侧模型 ID，如 grok-imagine-video）：素材上限与时长范围由运营在模型能力里配置，
  * 插件不做本地校验，超限交给宿主（提交前）和上游（提交后）。
  *
  * 用户输入（宿主按模型 capabilities 校验后传入）：
- *   prompt（必填）、duration（秒，也接受 seconds；以数字发送）、size（WIDTHxHEIGHT，没传则不发）；
- *   aspect_ratio -> metadata.ratio、resolution -> metadata.resolution、generate_audio -> metadata.generate_audio；
- *   images / videos / audios：参考素材数组，每项是文件引用，宿主替换成签名 URL 后放进 metadata.content。
- *   图片角色：op=omni 或多于 2 张都是 reference_image；2 张是 first_frame + last_frame；1 张是首帧（不写 role）；
- *   视频 -> reference_video，音频 -> reference_audio。没有可发的 metadata 字段时不发 metadata。
+ *   prompt（必填）、duration（秒，也接受 seconds，以数字发送）、resolution（如 720p）、aspect_ratio（如 16:9）；
+ *   images：参考图数组（1 张=首帧，2 张=首帧+尾帧，更多=参考图），每项是文件引用，宿主替换成签名 URL。
  *
  * 写法说明：goja 只保证 ES5.1 + 部分 ES6，所以这里用 var / function，不用可选链与空值合并。
- *
- * 未验证（网关文档没有核实，metadata 的形状参照上游 Seedance 类插件的 openai_video 协议）：
- *   - 网关是否接受 metadata.content / ratio / resolution / generate_audio 这些键；
- *   - seconds 取数字、size 缺省时网关怎么处理；
- *   - 失败分类靠文案关键字（审核 / 余额），错误码表没有核对。
  */
 module.exports = {
   meta: {
     apiVersion: 1,
     key: "new-api-video",
-    name: "New API 视频",
-    version: "1.1.0",
+    name: "华龙视频",
+    version: "2.0.0",
     vendor: "new-api",
-    description: "New API 网关的 OpenAI 视频协议：文生视频、图生视频、多图 / 视频 / 音频参考（异步，完成后下载 mp4）",
+    description: "华龙网关的 OpenAI 视频协议：文生视频、图生视频（异步，完成后下载 mp4）",
     auth: { type: "bearer" },
     endpoints: {
       video: { mode: "async", method: "POST", path: "/v1/videos" },
@@ -54,38 +49,27 @@ module.exports = {
     if (input.prompt !== undefined && String(input.prompt) !== "") {
       body.prompt = String(input.prompt);
     }
-    // seconds 发数字：网关按它计量，类型不对会被 400 plugin_usage_invalid 拒绝
+    // 网关按 duration（数字秒）计量，类型不对会被网关拒绝
     var seconds = toNumber(pick(input.duration, input.seconds));
     if (seconds !== undefined) {
-      body.seconds = seconds;
-    }
-    if (typeof input.size === "string" && input.size !== "") {
-      body.size = input.size;
-    }
-
-    var metadata = {};
-    if (typeof input.aspect_ratio === "string" && input.aspect_ratio !== "") {
-      metadata.ratio = input.aspect_ratio;
+      body.duration = seconds;
     }
     if (typeof input.resolution === "string" && input.resolution !== "") {
-      metadata.resolution = input.resolution;
+      body.resolution = input.resolution;
     }
-    if (typeof input.generate_audio === "boolean") {
-      metadata.generate_audio = input.generate_audio;
+    if (typeof input.aspect_ratio === "string" && input.aspect_ratio !== "") {
+      body.aspect_ratio = input.aspect_ratio;
     }
-    var content = refContent(input);
-    if (content.length > 0) {
-      metadata.content = content;
-    }
-    if (hasKeys(metadata)) {
-      body.metadata = metadata;
+    var images = refImages(input);
+    if (images.length > 0) {
+      body.images = images;
     }
     return { method: "POST", path: "/v1/videos", json: body, timeout: 60 };
   },
 
   parseSubmitResponse: function (ctx, resp) {
     var body = resp.body || {};
-    var id = pick(body.id, body.task_id);
+    var id = taskIdOf(body);
     if (id === undefined) {
       var msg = errorMessageOf(body);
       if (msg) {
@@ -100,10 +84,10 @@ module.exports = {
     var id = encodeURIComponent(ctx.task.providerTaskId);
     var state = ctx.task.state;
     if (state && state.ready) {
-      // 上一轮已看到 completed：取 mp4 内容，宿主直接落库
-      return { method: "GET", path: "/v1/videos/" + id + "/content", responseType: "binary", timeout: 120 };
+      // 上一轮已看到完成：取 mp4 内容，宿主直接落库
+      return { method: "GET", path: "/v1/videos/generations/" + id + "/content", responseType: "binary", timeout: 120 };
     }
-    return { method: "GET", path: "/v1/videos/" + id, timeout: 30 };
+    return { method: "GET", path: "/v1/videos/generations/" + id, timeout: 30 };
   },
 
   parseQueryResponse: function (ctx, resp) {
@@ -114,14 +98,15 @@ module.exports = {
     var raw = String(body.status === undefined || body.status === null ? "" : body.status).toLowerCase();
     var progress = parseProgress(body.progress);
 
-    if (raw === "failed" || raw === "cancelled" || raw === "canceled" || raw === "expired") {
+    if (raw === "failed" || raw === "error" || raw === "cancelled" || raw === "canceled" || raw === "expired" || raw === "rejected") {
       return failed(errorMessageOf(body) || "视频任务失败：" + raw, body.error);
     }
-    if (raw === "completed" || raw === "succeeded") {
+    // 完成态兼容 xAI 的 done 与常见网关方言
+    if (raw === "done" || raw === "completed" || raw === "succeeded" || raw === "success") {
       // 视频已生成，下一轮去取内容
       return { status: "running", progress: 99, state: { ready: true } };
     }
-    var res = { status: raw === "in_progress" || raw === "processing" ? "running" : "queued" };
+    var res = { status: raw === "in_progress" || raw === "processing" || raw === "running" || raw === "generating" || raw === "pending" ? "running" : "queued" };
     if (progress !== undefined) {
       res.progress = Math.min(progress, 99);
     }
@@ -152,46 +137,41 @@ module.exports = {
   },
 };
 
-// metadata.content：图片 / 视频 / 音频参考，素材用文件引用，宿主替换成签名 URL。
-function refContent(input) {
-  var content = [];
+// 参考图：素材用文件引用，宿主替换成签名 URL；网关接受 OpenAI image_url 形状。
+function refImages(input) {
+  var out = [];
   var images = isArray(input.images) ? input.images : [];
   for (var i = 0; i < images.length; i++) {
-    var item = { type: "image_url", image_url: { url: { __fileRef: images[i], as: "url" } } };
-    var role = imageRole(input.op, images.length, i);
-    if (role) {
-      item.role = role;
-    }
-    content.push(item);
+    out.push({ image_url: { url: { __fileRef: images[i], as: "url" } } });
   }
-  var videos = isArray(input.videos) ? input.videos : [];
-  for (var v = 0; v < videos.length; v++) {
-    content.push({
-      type: "video_url",
-      video_url: { url: { __fileRef: videos[v], as: "url" } },
-      role: "reference_video",
-    });
-  }
-  var audios = isArray(input.audios) ? input.audios : [];
-  for (var a = 0; a < audios.length; a++) {
-    content.push({
-      type: "audio_url",
-      audio_url: { url: { __fileRef: audios[a], as: "url" } },
-      role: "reference_audio",
-    });
-  }
-  return content;
+  return out;
 }
 
-// 图片在视频里的角色：全能参考与多于 2 张都是参考图；2 张是首帧 + 尾帧；1 张是首帧（默认，不写 role）。
-function imageRole(op, total, index) {
-  if (op === "omni" || total > 2) {
-    return "reference_image";
+// 任务 id：提取顺序与网关的 extractGrokMediaVideoRequestID 一致，兼容 xAI / Seedance 两族透传响应。
+function taskIdOf(body) {
+  if (!body || typeof body !== "object") {
+    return undefined;
   }
-  if (total === 2) {
-    return index === 0 ? "first_frame" : "last_frame";
+  var paths = ["request_id", "id", "data.request_id", "data.id", "video.request_id", "video.id", "task_id", "data.task_id", "video.task_id"];
+  for (var i = 0; i < paths.length; i++) {
+    var v = deepGet(body, paths[i]);
+    if (v !== undefined && v !== null && String(v) !== "") {
+      return v;
+    }
   }
-  return "";
+  return undefined;
+}
+
+function deepGet(obj, path) {
+  var parts = path.split(".");
+  var cur = obj;
+  for (var i = 0; i < parts.length; i++) {
+    if (cur === undefined || cur === null || typeof cur !== "object") {
+      return undefined;
+    }
+    cur = cur[parts[i]];
+  }
+  return cur;
 }
 
 function failed(message, errObj) {
@@ -259,15 +239,6 @@ function parseProgress(v) {
     return isNaN(n) ? undefined : Math.max(0, n);
   }
   return undefined;
-}
-
-function hasKeys(obj) {
-  for (var k in obj) {
-    if (Object.prototype.hasOwnProperty.call(obj, k)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function pick() {

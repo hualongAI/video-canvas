@@ -15,7 +15,7 @@ import (
 	"video-canvas/plugins"
 )
 
-// newAPIVideoEnv 用真实 runner 预检并装载内置 new-api-video.js，元数据取自预检结果。
+// newAPIVideoEnv 用真实 runner 预检并装载内置 new-api-video.js（华龙网关方言），元数据取自预检结果。
 type newAPIVideoEnv struct {
 	exec *plugin.Executor
 	meta *pluginmeta.Meta
@@ -54,31 +54,28 @@ func newNewAPIVideoEnv(t *testing.T, mod func(*plugin.Options)) *newAPIVideoEnv 
 
 func (e *newAPIVideoEnv) snapshot(baseURL string) *provider.Snapshot {
 	return &provider.Snapshot{
-		Model: provider.ModelSnapshot{Key: "m", Kind: "video", UpstreamModel: "sd2.5-c1", Capabilities: newAPIVideoCaps()},
+		Model: provider.ModelSnapshot{Key: "m", Kind: "video", UpstreamModel: "grok-imagine-video", Capabilities: newAPIVideoCaps()},
 		Channel: provider.ChannelSnapshot{
-			Key: "new-api-main", PluginKey: "new-api-video", PluginVersionID: 1, BaseURL: baseURL,
+			Key: "hualong-main", PluginKey: "new-api-video", PluginVersionID: 1, BaseURL: baseURL,
 		},
 		Plugin:          provider.PluginSnapshot{Key: "new-api-video", Version: e.meta.Version, SHA256: e.sha, Meta: *e.meta},
 		ModelRevisionID: 1,
 	}
 }
 
-// newAPIVideoCaps 是 sd2.5-c1 的能力：文生、图生、多素材参考（30 图 + 10 视频 + 10 音频），时长 5–30 秒。
+// newAPIVideoCaps 是网关侧视频模型的能力：文生、图生（首帧 / 首尾帧），时长 5–30 秒。
 func newAPIVideoCaps() modelcfg.Capabilities {
 	minSec, maxSec := 5, 30
 	return modelcfg.Capabilities{
 		Ops: []string{modelcfg.OpT2V, modelcfg.OpI2V, modelcfg.OpOmni},
 		Refs: modelcfg.Refs{
 			Image: modelcfg.RefSpec{On: true, Max: 30, MaxMB: 10},
-			Video: modelcfg.RefSpec{On: true, Max: 10, MaxMB: 50},
-			Audio: modelcfg.RefSpec{On: true, Max: 10, MaxMB: 10},
 		},
 		Prompt: modelcfg.PromptSpec{MaxLength: 10000},
 		Params: modelcfg.ParamSet{
 			{Name: "duration", ParamField: modelcfg.ParamField{Type: modelcfg.ParamNumber, Label: "时长", Open: true, Min: &minSec, Max: &maxSec, Default: 5.0}},
 			{Name: "aspect_ratio", ParamField: modelcfg.ParamField{Type: modelcfg.ParamEnum, Label: "画幅", Open: true, Options: []any{"16:9", "9:16"}, Default: "16:9"}},
-			{Name: "resolution", ParamField: modelcfg.ParamField{Type: modelcfg.ParamEnum, Label: "分辨率", Open: true, Options: []any{"720P"}, Default: "720P"}},
-			{Name: "generate_audio", ParamField: modelcfg.ParamField{Type: modelcfg.ParamBoolean, Label: "生成音频", Open: true, Default: true}},
+			{Name: "resolution", ParamField: modelcfg.ParamField{Type: modelcfg.ParamEnum, Label: "分辨率", Open: true, Options: []any{"480p", "720p", "1080p"}, Default: "720p"}},
 		},
 	}
 }
@@ -103,7 +100,7 @@ func newAPIVideoJSON(body string) func(w http.ResponseWriter, _ *http.Request, _
 
 func TestNewAPIVideoPrecheckAndMeta(t *testing.T) {
 	env := newNewAPIVideoEnv(t, nil)
-	if env.meta.Key != "new-api-video" || env.meta.Version != "1.1.0" || env.meta.Auth.Type != pluginmeta.AuthBearer || env.meta.Vendor != "new-api" {
+	if env.meta.Key != "new-api-video" || env.meta.Version != "2.0.0" || env.meta.Auth.Type != pluginmeta.AuthBearer || env.meta.Vendor != "new-api" {
 		t.Fatalf("meta 不符合预期：%+v", env.meta)
 	}
 	if ep, ok := env.meta.Endpoint("video"); !ok || ep.Mode != pluginmeta.ModeAsync || ep.Method != "POST" || ep.Path != "/v1/videos" {
@@ -116,14 +113,14 @@ func TestNewAPIVideoPrecheckAndMeta(t *testing.T) {
 	}
 }
 
-// 文生视频：seconds 是数字；画幅 / 分辨率 / 是否生成音频放进 metadata；没有素材时没有 metadata.content。
+// 文生视频：duration 是数字秒；resolution / aspect_ratio 是顶层键（网关直接解析，不进 metadata）。
 func TestNewAPIVideoSubmitTextToVideo(t *testing.T) {
 	srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"id":"nv_1","status":"queued"}`))
 	env := newNewAPIVideoEnv(t, nil)
 	sub, err := env.exec.Submit(context.Background(), env.snapshot(srv.URL), provider.SubmitInput{
 		Task: provider.TaskRef{ID: 1, UserID: 9},
 		Input: map[string]any{"prompt": "海边日落", "op": "t2v", "duration": float64(10), "aspect_ratio": "16:9",
-			"resolution": "720P", "generate_audio": true},
+			"resolution": "720p"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -136,112 +133,95 @@ func TestNewAPIVideoSubmitTextToVideo(t *testing.T) {
 		t.Fatalf("上游请求不符：%+v", got)
 	}
 	b := got.Body
-	if b["model"] != "sd2.5-c1" || b["prompt"] != "海边日落" || b["seconds"] != float64(10) {
+	if b["model"] != "grok-imagine-video" || b["prompt"] != "海边日落" || b["duration"] != float64(10) {
 		t.Fatalf("请求体不符：%v", b)
 	}
-	meta, _ := b["metadata"].(map[string]any)
-	if meta["ratio"] != "16:9" || meta["resolution"] != "720P" || meta["generate_audio"] != true {
-		t.Fatalf("metadata 不符：%v", b["metadata"])
+	if b["resolution"] != "720p" || b["aspect_ratio"] != "16:9" {
+		t.Fatalf("resolution / aspect_ratio 应是顶层键：%v", b)
 	}
-	if _, ok := meta["content"]; ok {
-		t.Fatalf("没有素材时不应有 metadata.content：%v", meta)
-	}
-	for _, k := range []string{"images", "videos", "audios", "aspect_ratio", "resolution", "generate_audio"} {
+	for _, k := range []string{"seconds", "metadata", "images", "generate_audio"} {
 		if _, ok := b[k]; ok {
-			t.Fatalf("顶层不应有 %s：%v", k, b)
+			t.Fatalf("不应有 %s：%v", k, b)
 		}
 	}
 }
 
-// 多素材参考：素材都放进 metadata.content，每项是宿主签好的地址；顶层不能出现 images / videos / audios——
-// 网关把顶层 videos 当“生成几条视频”的计费数量，塞进 URL 数组会报 plugin usage value must be a number。
-func TestNewAPIVideoSubmitMultiRef(t *testing.T) {
+// 图生视频：参考图放顶层 images（OpenAI image_url 形状），多余的 videos / audios 素材被忽略（网关视频接口不收）。
+func TestNewAPIVideoSubmitImageRefs(t *testing.T) {
 	srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"id":"nv_2"}`))
 	env := newNewAPIVideoEnv(t, nil)
 	_, err := env.exec.Submit(context.Background(), env.snapshot(srv.URL), provider.SubmitInput{
 		Task: provider.TaskRef{ID: 2, UserID: 9},
 		Input: map[string]any{
-			"prompt": "两个人在跳舞", "op": "omni", "duration": float64(15),
-			"images": []uint64{1, 2, 3}, "videos": []uint64{3}, "audios": []uint64{1},
+			"prompt": "两个人在跳舞", "op": "i2v", "duration": float64(15),
+			"images": []uint64{1, 2}, "videos": []uint64{3}, "audios": []uint64{1},
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	b := up.last().Body
-	for _, k := range []string{"images", "videos", "audios"} {
+	if b["duration"] != float64(15) {
+		t.Fatalf("duration 应是数字 15：%#v", b["duration"])
+	}
+	images, _ := b["images"].([]any)
+	if len(images) != 2 {
+		t.Fatalf("顶层 images 应有 2 张参考图：%v", b["images"])
+	}
+	for i, item := range images {
+		m, _ := item.(map[string]any)
+		inner, _ := m["image_url"].(map[string]any)
+		if inner["url"] != newAPIVideoRefURL {
+			t.Fatalf("第 %d 张图的签名地址不符：%v", i, item)
+		}
+	}
+	for _, k := range []string{"videos", "audios", "metadata"} {
 		if _, ok := b[k]; ok {
-			t.Fatalf("顶层不应有 %s（会和网关的计费字段冲突）：%v", k, b)
+			t.Fatalf("不应有 %s：%v", k, b)
 		}
 	}
-	if b["seconds"] != float64(15) {
-		t.Fatalf("seconds 应是数字 15：%#v", b["seconds"])
-	}
-	meta, _ := b["metadata"].(map[string]any)
-	content, _ := meta["content"].([]any)
-	if len(content) != 5 {
-		t.Fatalf("metadata.content 应有 3 图 + 1 视频 + 1 音频：%v", meta["content"])
-	}
-	check := func(i int, typ, key, role string) {
-		t.Helper()
-		item, _ := content[i].(map[string]any)
-		inner, _ := item[key].(map[string]any)
-		if item["type"] != typ || inner["url"] != newAPIVideoRefURL || item["role"] != role {
-			t.Fatalf("第 %d 项应是 %s/%s：%v", i, typ, role, item)
-		}
-	}
-	check(0, "image_url", "image_url", "reference_image")
-	check(1, "image_url", "image_url", "reference_image")
-	check(2, "image_url", "image_url", "reference_image")
-	check(3, "video_url", "video_url", "reference_video")
-	check(4, "audio_url", "audio_url", "reference_audio")
 }
 
-// 图片角色：图生视频一张是首帧（不写 role），两张是首帧 + 尾帧。
-func TestNewAPIVideoImageRoles(t *testing.T) {
+// 任务 id：网关透传不同上游的响应，id 提取顺序与网关一致。
+func TestNewAPIVideoTaskIDShapes(t *testing.T) {
 	cases := []struct {
-		name  string
-		ids   []uint64
-		roles []any
+		name string
+		body string
+		id   string
 	}{
-		{"一张图是首帧", []uint64{1}, []any{nil}},
-		{"两张图是首帧加尾帧", []uint64{1, 2}, []any{"first_frame", "last_frame"}},
+		{"顶层 id（xAI 风格）", `{"id":"xai_1"}`, "xai_1"},
+		{"顶层 request_id", `{"request_id":"req_1"}`, "req_1"},
+		{"data.id（Seedance 风格）", `{"data":{"id":"sd_1"}}`, "sd_1"},
+		{"video.request_id", `{"video":{"request_id":"vr_1"}}`, "vr_1"},
 	}
 	env := newNewAPIVideoEnv(t, nil)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"id":"nv_3"}`))
-			_, err := env.exec.Submit(context.Background(), env.snapshot(srv.URL), provider.SubmitInput{
-				Task:  provider.TaskRef{ID: 1, UserID: 9},
-				Input: map[string]any{"prompt": "动起来", "op": "i2v", "duration": float64(5), "images": tc.ids},
+			srv, _ := newAPIVideoUpstream(t, newAPIVideoJSON(tc.body))
+			sub, err := env.exec.Submit(context.Background(), env.snapshot(srv.URL), provider.SubmitInput{
+				Task: provider.TaskRef{ID: 1, UserID: 9}, Input: map[string]any{"prompt": "x"},
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			meta, _ := up.last().Body["metadata"].(map[string]any)
-			content, _ := meta["content"].([]any)
-			if len(content) != len(tc.roles) {
-				t.Fatalf("素材数量不符：%v", content)
-			}
-			for i, want := range tc.roles {
-				if got := content[i].(map[string]any)["role"]; got != want {
-					t.Fatalf("第 %d 张图的 role 应是 %v，实际 %v", i, want, got)
-				}
+			if sub.ProviderTaskID != tc.id {
+				t.Fatalf("任务 id 应是 %s：%+v", tc.id, sub)
 			}
 		})
 	}
 }
 
-// 轮询：queued -> in_progress（带进度）-> completed；completed 先返回 running 并记 ready，再取 /content 落库成 video 素材。
+// 轮询：queued -> in_progress（带进度）-> done（xAI 方言）；done 先返回 running 并记 ready，
+// 再取 /v1/videos/generations/{id}/content 落库成 video 素材。
 func TestNewAPIVideoQueryLifecycle(t *testing.T) {
 	var polls int
 	up := &fakeNewAPI{}
 	up.handler = func(w http.ResponseWriter, r *http.Request, _ map[string]any) {
 		switch r.URL.Path {
-		case "/v1/videos/nv_1/content":
+		case "/v1/videos/generations/nv_1/content":
 			w.Header().Set("Content-Type", "video/mp4")
 			_, _ = w.Write([]byte("MP4DATA"))
-		case "/v1/videos/nv_1":
+		case "/v1/videos/generations/nv_1":
 			polls++
 			w.Header().Set("Content-Type", "application/json")
 			switch polls {
@@ -250,7 +230,7 @@ func TestNewAPIVideoQueryLifecycle(t *testing.T) {
 			case 2:
 				_, _ = w.Write([]byte(`{"id":"nv_1","status":"in_progress","progress":42}`))
 			default:
-				_, _ = w.Write([]byte(`{"id":"nv_1","status":"completed","progress":100}`))
+				_, _ = w.Write([]byte(`{"status":"done","video":{"url":"https://upstream.example/v.mp4"}}`))
 			}
 		default:
 			http.NotFound(w, r)
@@ -274,7 +254,7 @@ func TestNewAPIVideoQueryLifecycle(t *testing.T) {
 	}
 	q3, err := env.exec.Query(context.Background(), snap, ref)
 	if err != nil || q3.Status != provider.StatusRunning {
-		t.Fatalf("completed 的第一轮应先返回 running：%+v %v", q3, err)
+		t.Fatalf("done 的第一轮应先返回 running：%+v %v", q3, err)
 	}
 	ref.State = q3.State
 	q4, err := env.exec.Query(context.Background(), snap, ref)
@@ -284,7 +264,7 @@ func TestNewAPIVideoQueryLifecycle(t *testing.T) {
 	if out := q4.Outputs[0]; out.Type != provider.OutputAsset || out.AssetID != 77 || out.MediaType != "video" {
 		t.Fatalf("产物应是落库的 video 素材：%+v", out)
 	}
-	if got := up.last(); got.Path != "/v1/videos/nv_1/content" || got.Auth != "Bearer nv-key" {
+	if got := up.last(); got.Path != "/v1/videos/generations/nv_1/content" || got.Auth != "Bearer nv-key" {
 		t.Fatalf("取内容请求不符：%+v", got)
 	}
 	if saver.body != "MP4DATA" || saver.got.Kind != "video" || saver.got.UserID != 9 {
@@ -332,10 +312,10 @@ func TestNewAPIVideoClassifyHTTPErrors(t *testing.T) {
 		code    string
 		message string
 	}{
-		{"网关参数校验失败", 400, `{"code":"plugin_usage_invalid","message":"plugin usage value must be a number","data":null}`,
-			provider.ClassTerminal, "plugin_usage_invalid", "plugin usage value must be a number"},
-		{"error 对象里的 4xx", 400, `{"error":{"code":"invalid_size","message":"invalid size"}}`,
-			provider.ClassTerminal, "invalid_size", "invalid size"},
+		{"网关参数校验失败", 400, `{"code":"invalid_request_error","message":"duration must be a number","data":null}`,
+			provider.ClassTerminal, "invalid_request_error", "duration must be a number"},
+		{"error 对象里的 4xx", 400, `{"error":{"code":"invalid_resolution","message":"invalid resolution"}}`,
+			provider.ClassTerminal, "invalid_resolution", "invalid resolution"},
 		{"额度用尽", 429, `{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}`, provider.ClassProviderBalance, "", ""},
 		{"审核拒绝", 400, `{"error":{"code":"moderation_blocked","message":"blocked"}}`, provider.ClassModeration, "", ""},
 		{"限流重试", 429, `{"error":{"message":"Rate limit reached"}}`, provider.ClassRetryable, "", ""},
