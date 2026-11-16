@@ -20,7 +20,7 @@ func (s *AIChannelService) Update(ctx context.Context, in ChannelUpdateInput) (*
 	}
 	// 2. 套用修改并校验
 	next := *cur
-	problems, err := applyUpdateFields(&next, in)
+	problems, err := applyUpdateFields(s, &next, in)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +40,8 @@ func (s *AIChannelService) Update(ctx context.Context, in ChannelUpdateInput) (*
 }
 
 // applyUpdateFields 把更新参数里传了的普通字段套到 next 上，返回校验问题；编码失败才返回 error。
-func applyUpdateFields(next *model.AIChannel, in ChannelUpdateInput) ([]string, error) {
+// 校验要用服务上的域名白名单（华龙部署限定），所以把服务传进来。
+func applyUpdateFields(s *AIChannelService, next *model.AIChannel, in ChannelUpdateInput) ([]string, error) {
 	var problems []string
 	if in.Name != nil {
 		name, msg := checkChannelName(*in.Name)
@@ -48,7 +49,7 @@ func applyUpdateFields(next *model.AIChannel, in ChannelUpdateInput) ([]string, 
 		next.Name = name
 	}
 	if in.BaseURL != nil {
-		baseURL, msg := checkBaseURL(*in.BaseURL)
+		baseURL, msg := s.checkBaseURL(*in.BaseURL)
 		problems = appendIf(problems, msg)
 		next.BaseURL = baseURL
 	}

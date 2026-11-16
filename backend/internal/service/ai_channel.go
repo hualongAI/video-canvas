@@ -62,19 +62,26 @@ type AIChannelModels interface {
 // AIChannelService 管理渠道：创建 / 更新 / 详情 / 列表 / 删除、设置 Key 与 Secret Key、渠道顺序、拉取并导入模型。
 // 渠道只管连接信息（地址、请求头、限流）；协议在模型里选。写操作只有 super_admin 能调（由路由的中间件保证），拉取与导入模型 admin 也能调。
 type AIChannelService struct {
-	repo     AIChannelRepo
-	secrets  AIChannelSecrets
-	models   AIChannelModels
-	lister   provider.ModelLister
-	audit    AIAuditWriter
-	notifier RegistryNotifier
-	genKey   func() string // 生成渠道 key，测试里可替换
+	repo         AIChannelRepo
+	secrets      AIChannelSecrets
+	models       AIChannelModels
+	lister       provider.ModelLister
+	audit        AIAuditWriter
+	notifier     RegistryNotifier
+	genKey       func() string // 生成渠道 key，测试里可替换
+	allowedHosts []string      // 出网域名白名单；nil 不限（仅测试用），生产由 initialize 注入（华龙部署限定）
 }
 
 // NewAIChannelService 创建渠道服务。notifier 为 nil 时不刷新 Registry（只有测试会这样）。
 func NewAIChannelService(repo AIChannelRepo, secrets AIChannelSecrets, models AIChannelModels, lister provider.ModelLister,
 	audit AIAuditWriter, notifier RegistryNotifier) *AIChannelService {
 	return &AIChannelService{repo: repo, secrets: secrets, models: models, lister: lister, audit: audit, notifier: notifier, genKey: randomChannelKey}
+}
+
+// RestrictHosts 设置渠道地址的域名白名单（华龙部署限定：渠道只能指向自己的网关）。
+// 空切片表示不限。只需在启动装配时调用一次。
+func (s *AIChannelService) RestrictHosts(patterns []string) {
+	s.allowedHosts = append([]string(nil), patterns...)
 }
 
 // 渠道字段的长度限制，与 ai_channels 的列宽一致。
@@ -192,7 +199,7 @@ func (s *AIChannelService) Create(ctx context.Context, in ChannelCreateInput) (*
 	}
 	name, msg := checkChannelName(in.Name)
 	problems = appendIf(problems, msg)
-	baseURL, msg := checkBaseURL(in.BaseURL)
+	baseURL, msg := s.checkBaseURL(in.BaseURL)
 	problems = appendIf(problems, msg)
 	headers, msg := checkChannelHeaders(in.Headers)
 	problems = appendIf(problems, msg)

@@ -20,6 +20,7 @@ import (
 	"video-canvas/internal/config"
 	"video-canvas/internal/handler"
 	agenthandler "video-canvas/internal/handler/agent"
+	"video-canvas/internal/hualong"
 	"video-canvas/internal/llmgateway"
 	"video-canvas/internal/llmgateway/llmlog"
 	"video-canvas/internal/mailer"
@@ -162,6 +163,8 @@ func NewApp(cfg *config.Config) (*App, error) {
 		Assets:    assetSvc,
 		Saver:     assetSvc,
 		IPAllowed: outboundIPPolicy(cfg),
+
+		AllowedHosts: hualong.Hosts(), // 华龙部署限定：生成请求只发自己的网关
 	})
 
 	// 生成任务：提交 / 对账 / 取消 / 积分事务
@@ -183,7 +186,7 @@ func NewApp(cfg *config.Config) (*App, error) {
 	dramaCanvasSvc := service.NewDramaCanvasService(repository.NewDramaCanvasRepository(db), hub)
 	dramaSegments := service.NewDramaSegmentService(service.DramaSegmentDeps{Repo: dramaRepo, Tasks: taskSvc, Assets: assetSvc, Broadcaster: hub})
 	// 短剧和环节协议层共用同一个 LLM 网关实例，渠道限流（RPS / 并发）才是对两者合计生效。
-	textGateway := llmgateway.New(llmgateway.Options{IPAllowed: outboundIPPolicy(cfg), Observer: llmlog.Observer{}})
+	textGateway := llmgateway.New(llmgateway.Options{IPAllowed: outboundIPPolicy(cfg), Observer: llmlog.Observer{}, AllowedHosts: hualong.Hosts()})
 	dramaSvc := service.NewDramaService(service.DramaDeps{
 		Repo: dramaRepo, Settings: dramaRepo, Skills: skillSvc, Registry: aiCfgSvc, Streamer: textGateway, Secrets: aiCfgSvc, Canvas: dramaCanvasSvc, Broadcaster: hub, Credits: settingsSvc,
 		Segments: dramaSegments, CanvasAssets: canvasProjectRepo,
@@ -250,6 +253,7 @@ func NewApp(cfg *config.Config) (*App, error) {
 	// 插件与渠道管理同助手共用服务；审批写入复用原有预检、校验与版本分配。
 	aiPluginSvc := service.NewAIPluginService(aiPluginRepo, aiCfgSvc, aiChannelRepo, plugin.NewPrechecker(runnerClient), aiCfgSvc)
 	aiChannelSvc := service.NewAIChannelService(aiChannelRepo, aiCfgSvc, aiCfgSvc, executor, aiChannelRepo, aiCfgSvc)
+	aiChannelSvc.RestrictHosts(hualong.Hosts()) // 华龙部署限定：渠道地址只能是自己的网关
 	adminAuditRepo := repository.NewAdminAssistantRepository(db)
 	adminUsers := service.NewAdminUserService(userRepo, auditRepo, settingsSvc, service.WithAdminControls(service.AdminControls{
 		Credits: taskRepo, // 积分调整与任务冻结 / 结算共用 LockCredit 行锁

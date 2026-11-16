@@ -55,7 +55,8 @@ func TestAllBuiltinPluginsPassPrecheck(t *testing.T) {
 			}
 		}
 	}
-	if len(seen) < 18 {
-		t.Fatalf("内置插件应有 18 个以上，实际 %d：%v", len(seen), seen)
+	// 华龙部署只保留 OpenAI 兼容的 4 个内置插件（其余厂商直连已删），下限相应下调。
+	if len(seen) < 4 {
+		t.Fatalf("内置插件应有 4 个以上，实际 %d：%v", len(seen), seen)
 	}
 }

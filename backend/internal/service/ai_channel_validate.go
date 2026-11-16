@@ -12,6 +12,7 @@ import (
 	"video-canvas/internal/model"
 	"video-canvas/internal/pkg/errcode"
 	"video-canvas/internal/provider"
+	"video-canvas/internal/provider/modelcfg"
 )
 
 // checkChannelName 校验并规整渠道显示名。
@@ -24,7 +25,8 @@ func checkChannelName(raw string) (string, string) {
 }
 
 // checkBaseURL 校验渠道地址：http / https、有主机、不带用户名密码（凭证只能走 Key）、不带查询参数与片段（插件的 path 要拼在它后面）。
-func checkBaseURL(raw string) (string, string) {
+// 设置了域名白名单时（华龙部署限定），主机必须在清单内。
+func (s *AIChannelService) checkBaseURL(raw string) (string, string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > channelBaseURLMaxLen {
 		return "", fmt.Sprintf("base_url 不能为空，且不超过 %d 个字符", channelBaseURLMaxLen)
@@ -39,6 +41,8 @@ func checkBaseURL(raw string) (string, string) {
 		return "", "base_url 不能包含用户名或密码，凭证请通过渠道 Key 设置"
 	case u.RawQuery != "" || u.Fragment != "" || strings.Contains(raw, "?") || strings.Contains(raw, "#"):
 		return "", "base_url 不能包含查询参数或片段"
+	case len(s.allowedHosts) > 0 && !modelcfg.MatchHost(s.allowedHosts, u.Hostname()):
+		return "", fmt.Sprintf("base_url 的域名只能是 %s", strings.Join(s.allowedHosts, " 或 "))
 	}
 	return raw, ""
 }

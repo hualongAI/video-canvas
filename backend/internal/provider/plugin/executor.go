@@ -62,6 +62,10 @@ type Options struct {
 	IPAllowed func(net.IP) bool
 	Resolver  netguard.Resolver
 	Dial      func(context.Context, string, string) (net.Conn, error)
+
+	// 出网域名白名单：非空时插件的所有请求（含轮询与结果下载）只能去清单内的域。
+	// nil 表示不限域名（仅测试用）；生产由 initialize 注入，见 hualong 包。
+	AllowedHosts []string
 }
 
 func (o *Options) applyDefaults() {
@@ -873,9 +877,14 @@ func (e *Executor) limit(ctx context.Context, ch provider.ChannelSnapshot) (func
 	return e.limiters.get(ch.Key, ch.RateLimit.RPS, ch.RateLimit.MaxConcurrency).acquire(ctx)
 }
 
-// client 返回受防护的客户端：不限域名，只允许 http(s)、不带用户名密码；底层 Transport 复用，内网在拨号时拦截。
+// client 返回受防护的客户端：域名受 opts.AllowedHosts 限制（nil 不限），只允许 http(s)、不带用户名密码；
+// 底层 Transport 复用，内网在拨号时拦截。
 func (e *Executor) client() *http.Client {
-	return netguard.NewClient(e.transport(), nil, e.opts.MaxRedirects)
+	var allowed []string
+	if len(e.opts.AllowedHosts) > 0 {
+		allowed = e.opts.AllowedHosts
+	}
+	return netguard.NewClient(e.transport(), allowed, e.opts.MaxRedirects)
 }
 
 // transport 懒创建并缓存带 SSRF 拨号校验的 Transport。

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"video-canvas/internal/provider/modelcfg"
 	"video-canvas/internal/provider/netguard"
 )
 
@@ -38,6 +39,9 @@ type Options struct {
 	IPAllowed func(net.IP) bool
 	// Observer 在每次请求尝试结束后收到一条记录（含空闲超时自动重试的那次），用来写运行日志和请求全文；为 nil 时不回调。
 	Observer Observer
+	// AllowedHosts 是出网域名白名单：非空时渠道地址的域名必须在清单内（华龙部署限定）。
+	// nil 表示不限域名（仅测试用）；生产由 initialize 注入，见 hualong 包。
+	AllowedHosts []string
 }
 
 // Observer 观察每次发给上游的请求。实现方负责记日志，网关本身不依赖日志包。
@@ -85,7 +89,7 @@ func New(opts Options) *Gateway {
 // 同一渠道的并发和速率受限于渠道配置，排队期间取消 ctx 会立即返回。
 func (g *Gateway) Stream(ctx context.Context, tg Target, req Request, emit func(Event)) (*Result, error) {
 	// 先校验：渠道地址、Key、上游模型名、消息
-	base, err := validateTarget(tg)
+	base, err := g.validateTarget(tg)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +114,7 @@ func (g *Gateway) Stream(ctx context.Context, tg Target, req Request, emit func(
 // 按 lim 封顶输出），然后和 Stream 走同一条路径，所以限流、SSRF 防护、用量解析、取消和断流的行为完全一致。
 // 上游报错发生在流开始之前，此时 raw 一次都没有被调用，调用方可以据此返回 HTTP 错误码。
 func (g *Gateway) StreamRaw(ctx context.Context, tg Target, body []byte, lim RawLimits, emit func(Event), raw func([]byte)) (*Result, error) {
-	base, err := validateTarget(tg)
+	base, err := g.validateTarget(tg)
 	if err != nil {
 		return nil, err
 	}
@@ -285,8 +289,9 @@ func (g *Gateway) transport() *http.Transport {
 	return g.outbound
 }
 
-// validateTarget 校验渠道配置，返回解析后的地址：必须是 http(s)、有主机、不带用户名密码。
-func validateTarget(tg Target) (*url.URL, error) {
+// validateTarget 校验渠道配置，返回解析后的地址：必须是 http(s)、有主机、不带用户名密码；
+// 设置了 AllowedHosts 时域名必须在清单内（华龙部署限定，被拒的请求满足 netguard.IsGuardError）。
+func (g *Gateway) validateTarget(tg Target) (*url.URL, error) {
 	u, err := url.Parse(tg.BaseURL)
 	switch {
 	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "":
@@ -297,6 +302,8 @@ func validateTarget(tg Target) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: 渠道 Key 尚未设置", ErrInvalidTarget)
 	case tg.UpstreamModel == "":
 		return nil, fmt.Errorf("%w: 没有上游模型名", ErrInvalidTarget)
+	case len(g.opts.AllowedHosts) > 0 && !modelcfg.MatchHost(g.opts.AllowedHosts, u.Hostname()):
+		return nil, fmt.Errorf("%w: 域名 %s 不在允许的出网白名单内", netguard.ErrHostNotAllowed, u.Hostname())
 	}
 	return u, nil
 }
