@@ -75,6 +75,8 @@ type agentDeps struct {
 	canvas     *agentsvc.AgentCanvasService
 	registry   provider.Registry
 	secrets    provider.SecretResolver
+	// userGW 华龙网关联动（用户密钥模式）；nil 时 Agent 模型全部走渠道 Key
+	userGW agentsvc.UserKeySource
 	skills     agentsvc.SkillLibrary
 	drama      agentsvc.AgentDramaService
 	segments   agentsvc.AgentDramaSegments
@@ -125,7 +127,7 @@ func newAgentRuntime(cfg *config.Config, d agentDeps) (*agentRuntime, error) {
 	bridge := agentsvc.NewAgentBridge(agentsvc.BridgeDeps{
 		Admin: d.admin,
 		Repo:  d.repo, Canvas: d.canvas, Agent: d.agent, Billing: agentsvc.NewAgentBilling(d.repo),
-		Registry: d.registry, Secrets: d.secrets, Tasks: d.tasks, Assets: d.assets, AssetLinks: d.assetLinks, Frames: d.frames, FrameStore: d.frameStore, Streamer: llmgateway.New(llmgateway.Options{IPAllowed: d.ipAllowed, Observer: llmlog.Observer{}, AllowedHosts: hualong.Hosts()}), Skills: d.skills, Web: web, RunUsage: d.repo,
+		Registry: d.registry, Secrets: d.secrets, UserGW: d.userGW, Tasks: d.tasks, Assets: d.assets, AssetLinks: d.assetLinks, Frames: d.frames, FrameStore: d.frameStore, Streamer: llmgateway.New(llmgateway.Options{IPAllowed: d.ipAllowed, Observer: llmlog.Observer{}, AllowedHosts: hualong.Hosts()}), Skills: d.skills, Web: web, RunUsage: d.repo,
 		Drama: d.drama, DramaSegments: d.segments, DramaApprovalKey: []byte(ac.ServiceToken),
 	})
 	bridge.SetDisabledTools(AgentDisabledTools(ac))

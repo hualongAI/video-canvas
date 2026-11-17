@@ -44,7 +44,7 @@ func (b *AgentBridge) ProxyModelPlatform(ctx context.Context, rc RunContext, bod
 	if b.d.RunUsage == nil {
 		return errors.New("平台模型代理没有配置 RunUsage")
 	}
-	snap, key, err := b.resolveModel(ctx, rc.ModelKey)
+	snap, key, err := b.resolveModelFor(ctx, rc.UserID, rc.ModelKey)
 	if err != nil {
 		return err
 	}

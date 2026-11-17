@@ -20,6 +20,20 @@ type Config struct {
 	Storage  Storage  `mapstructure:"storage"`
 	Agent    Agent    `mapstructure:"agent"`
 	Update   Update   `mapstructure:"update"`
+	Gateway  Gateway  `mapstructure:"gateway"`
+}
+
+// Gateway 华龙网关联动（hualong 部署定制）：登录与计费都走华龙中转站。
+type Gateway struct {
+	// UserKeyEnabled 开启后，所有出网请求改用「当前用户的华龙网关密钥」（ai_secrets 名 user-gwkey:<uid>），
+	// 渠道自身的 Key 不再参与计费；用户没配密钥时任务直接失败并提示，防止漏到管理员 Key。
+	UserKeyEnabled bool `mapstructure:"user_key_enabled"`
+	// BaseURL 华龙网关地址（如 https://api.hualong-ai.com），登录与余额查询也用它
+	BaseURL string `mapstructure:"base_url"`
+	// 卫星应用授权（网关 settings 键 satellite_apps 里登记的 client）
+	AuthClientID     string `mapstructure:"auth_client_id"`
+	AuthClientSecret string `mapstructure:"auth_client_secret"`
+	AuthRedirectURI  string `mapstructure:"auth_redirect_uri"`
 }
 
 // DefaultUpdateRepo 是检查新版本用的 GitHub 仓库。
@@ -276,6 +290,7 @@ func Load(path string) (*Config, error) {
 		"agent.enabled", "agent.url", "agent.bridge_url", "agent.bridge_addr", "agent.service_token", "agent.web_enabled", "agent.searxng_url", "agent.disabled_tools",
 		"storage.s3.endpoint", "storage.s3.region", "storage.s3.bucket", "storage.s3.access_key", "storage.s3.secret_key",
 		"storage.s3.use_ssl", "storage.s3.public_base_url", "storage.s3.path_prefix",
+		"gateway.user_key_enabled", "gateway.base_url", "gateway.auth_client_id", "gateway.auth_client_secret", "gateway.auth_redirect_uri",
 	} {
 		_ = v.BindEnv(key)
 	}

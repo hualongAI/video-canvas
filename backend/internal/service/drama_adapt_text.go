@@ -49,7 +49,7 @@ func (s *DramaService) AdaptSegment(ctx context.Context, p *model.DramaProject, 
 		}
 		tryCtx, callID := logger.WithCall(callCtx, "drama.adapt", zap.Int("try", try), zap.String("format", format), zap.String("model_key", snap.Model.Key))
 		logger.RunOf(ctx).NoteCall(callID)
-		res, err := s.streamText(tryCtx, snap, prompt, func(c context.Context) error { return c.Err() })
+		res, err := s.streamText(tryCtx, snap, prompt, func(c context.Context) error { return c.Err() }, p.UserID)
 		if err != nil {
 			// 上游返回了错误就带出原文；网络断开、超时这类不把内部错误透给前端，用统一文案。原始错误留给日志（运行收尾行）
 			msg := "文本模型没有返回结果，请稍后重试"

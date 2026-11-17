@@ -78,6 +78,7 @@ type BridgeDeps struct {
 	Frames           VideoFrames             // 抽帧、截帧；为 nil 时不能抽帧，原视频理解不依赖它
 	FrameStore       FrameStore              // 把截出的帧存成用户素材；为 nil 时截帧返回「不能处理视频」
 	Secrets          provider.SecretResolver // 渠道 Key
+	UserGW           UserKeySource           // 华龙网关联动（用户密钥模式）；nil 时全部走渠道 Key
 	Streamer         ModelStreamer           // 大模型网关
 	Skills           SkillLibrary            // 技能库（内置 + 后台已启用）；为 nil 时只有内置技能
 	Web              provider.WebAccess      // 联网（搜索、抓网页）；为 nil 表示没有联网能力，联网工具返回「未启用」
@@ -128,8 +129,20 @@ func NewAgentBridge(d BridgeDeps) *AgentBridge {
 	return &AgentBridge{d: d, platformRuns: map[uint64]*platformRun{}}
 }
 
-// resolveModel 取模型当前发布版本的快照和渠道 Key。不可用、不是 agent 种类、Key 没设置，都按「Agent 模型不可用」处理。
+// UserKeySource 华龙用户密钥源（*service.UserGatewayService 满足），避免 agent 包反向依赖 service 包。
+type UserKeySource interface {
+	UserKeyEnabled() bool
+	ResolveUserKey(ctx context.Context, userID uint64) (string, error)
+}
+
+// resolveModel 取模型当前发布版本的快照和渠道 Key（系统路径，用户密钥模式不生效）。
 func (b *AgentBridge) resolveModel(ctx context.Context, modelKey string) (*provider.Snapshot, string, error) {
+	return b.resolveModelFor(ctx, 0, modelKey)
+}
+
+// resolveModelFor 解析模型快照与出网密钥：用户密钥模式且用户已绑定时用 user-gwkey（计费归用户），
+// 否则渠道 Key。userID=0 表示系统路径（回落渠道 Key）。不可用、不是 agent 种类、Key 没设置，都按「Agent 模型不可用」处理。
+func (b *AgentBridge) resolveModelFor(ctx context.Context, userID uint64, modelKey string) (*provider.Snapshot, string, error) {
 	snap, err := b.d.Registry.Snapshot(ctx, modelKey)
 	if errors.Is(err, provider.ErrModelUnavailable) {
 		return nil, "", errcode.ErrAgentModelNA
@@ -140,7 +153,13 @@ func (b *AgentBridge) resolveModel(ctx context.Context, modelKey string) (*provi
 	if snap.Model.Kind != "agent" {
 		return nil, "", errcode.ErrAgentModelNA
 	}
-	key, err := b.d.Secrets.Get(ctx, model.ChannelSecretName(snap.Channel.Key))
+	snap.UserID = userID
+	var key string
+	if b.d.UserGW != nil && b.d.UserGW.UserKeyEnabled() && userID != 0 {
+		key, err = b.d.UserGW.ResolveUserKey(ctx, userID)
+	} else {
+		key, err = b.d.Secrets.Get(ctx, model.ChannelSecretName(snap.Channel.Key))
+	}
 	if err != nil {
 		logger.Warn("Agent 渠道 Key 读取失败", zap.String("channel", snap.Channel.Key), zap.Error(err))
 		return nil, "", errcode.ErrAgentModelNA

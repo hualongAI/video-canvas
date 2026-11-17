@@ -90,6 +90,16 @@ func (o *operation) loadSecret(ctx context.Context) (string, error) {
 	if o.e.opts.Secrets == nil {
 		return "", terminalErr(codeHostMisconfigured, "宿主未配置凭证解析器", nil)
 	}
+	// 用户密钥模式：优先当前任务用户的华龙网关密钥（未绑定=明确失败，不回落渠道 Key）
+	if o.e.opts.UseCallerKey && o.task.UserID != 0 {
+		uk, uerr := o.e.opts.Secrets.Get(ctx, provider.UserGatewaySecretName(o.task.UserID))
+		if uerr != nil || strings.TrimSpace(uk) == "" {
+			return "", terminalErr(codeSecretUnavailable, "尚未绑定华龙账号，请用华龙账号登录后再试", redactError(uerr, o.red.str))
+		}
+		o.secret, o.secretLoaded = uk, true
+		o.red.add(uk)
+		return uk, nil
+	}
 	s, err := o.e.opts.Secrets.Get(ctx, model.ChannelSecretName(o.rt.Channel.Key))
 	if err != nil || s == "" {
 		// 凭证取不到是配置问题，重试没有意义；错误信息只带渠道名，不带任何明文

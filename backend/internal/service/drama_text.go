@@ -122,16 +122,19 @@ func dramaTemplate(step string, setting model.DramaPromptSetting) (template, bod
 
 // streamDramaText 经LLM网关向Agent模型的渠道发一次对话请求；请求期间任务被取消会中断上游调用。
 func (s *DramaService) streamDramaText(ctx context.Context, j *model.DramaJob, snap *provider.Snapshot, prompt string) (*llmgateway.Result, error) {
-	return s.streamText(ctx, snap, prompt, func(c context.Context) error { return s.ensureDramaActive(c, j) })
+	return s.streamText(ctx, snap, prompt, func(c context.Context) error { return s.ensureDramaActive(c, j) }, j.UserID)
 }
 
 // streamText 是 streamDramaText 的核心：active 每秒调用一次，返回错误就中断上游请求并把该错误交给调用方。
 // 预检这类还没有任务的调用传一个只看 ctx 的 active。
-func (s *DramaService) streamText(ctx context.Context, snap *provider.Snapshot, prompt string, active func(context.Context) error) (*llmgateway.Result, error) {
+func (s *DramaService) streamText(ctx context.Context, snap *provider.Snapshot, prompt string, active func(context.Context) error, userID uint64) (*llmgateway.Result, error) {
 	if s.streamer == nil || s.secrets == nil {
 		return nil, errcode.ErrInternal
 	}
-	key, e := s.secrets.Get(ctx, model.ChannelSecretName(snap.Channel.Key))
+	key, e := s.outboundKey(ctx, snap, userID)
+	if e != nil {
+		logger.Warn("短剧出网密钥解析失败", zap.Uint64("user", userID), zap.Error(e))
+	}
 	if e != nil {
 		logger.Warn("短剧模型渠道Key读取失败", zap.String("channel", snap.Channel.Key), zap.Error(e))
 		return nil, errcode.ErrDramaNoTextModel.WithMsg("模型渠道暂不可用")

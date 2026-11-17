@@ -66,6 +66,11 @@ type Options struct {
 	// 出网域名白名单：非空时插件的所有请求（含轮询与结果下载）只能去清单内的域。
 	// nil 表示不限域名（仅测试用）；生产由 initialize 注入，见 hualong 包。
 	AllowedHosts []string
+
+	// 用户密钥模式（hualong 部署定制）：出网鉴权改用当前任务用户的华龙网关密钥
+	// （ai_secrets 名 user-gwkey:<uid>，见 provider.UserGatewaySecretName），计费落到用户自己的华龙账号；
+	// 用户未绑定时任务直接失败（提示登录），不回落渠道 Key，防止漏计到管理员。
+	UseCallerKey bool
 }
 
 func (o *Options) applyDefaults() {

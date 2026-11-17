@@ -17,6 +17,9 @@ type Snapshot struct {
 	Channel         ChannelSnapshot `json:"channel"`
 	Plugin          PluginSnapshot  `json:"plugin"`
 	ModelRevisionID uint64          `json:"model_revision_id"`
+	// UserID 计费归属用户（hualong 用户密钥模式：文本链路按它取 user-gwkey）。
+	// 生成任务不走这里（executor 用 task.UserID）；旧快照缺省 0=系统路径，回落渠道 Key。
+	UserID uint64 `json:"user_id,omitempty"`
 }
 
 // ModelSnapshot 是模型配置里执行要用的部分。

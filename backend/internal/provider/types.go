@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 
 	"video-canvas/internal/model"
@@ -369,3 +370,7 @@ type UpstreamLimits struct {
 	Window int // 上下文窗口
 	Output int // 最大输出
 }
+
+// UserGatewaySecretName 用户的华龙网关密钥在 ai_secrets 里的名字（hualong 部署定制）。
+// 开启「用户密钥模式」后，出网鉴权改用它，计费落到用户自己的华龙账号。
+func UserGatewaySecretName(userID uint64) string { return fmt.Sprintf("user-gwkey:%d", userID) }
