@@ -253,7 +253,7 @@ func NewApp(cfg *config.Config) (*App, error) {
 	// 插件与渠道管理同助手共用服务；审批写入复用原有预检、校验与版本分配。
 	aiPluginSvc := service.NewAIPluginService(aiPluginRepo, aiCfgSvc, aiChannelRepo, plugin.NewPrechecker(runnerClient), aiCfgSvc)
 	aiChannelSvc := service.NewAIChannelService(aiChannelRepo, aiCfgSvc, aiCfgSvc, executor, aiChannelRepo, aiCfgSvc)
-	aiChannelSvc.RestrictHosts(hualong.Hosts()) // 华龙部署限定：渠道地址只能是自己的网关
+	aiChannelSvc.RestrictHosts(hualong.ChannelHosts()) // 华龙部署限定：渠道地址只能是自己的网关
 	adminAuditRepo := repository.NewAdminAssistantRepository(db)
 	adminUsers := service.NewAdminUserService(userRepo, auditRepo, settingsSvc, service.WithAdminControls(service.AdminControls{
 		Credits: taskRepo, // 积分调整与任务冻结 / 结算共用 LockCredit 行锁
