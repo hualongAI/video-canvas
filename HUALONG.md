@@ -26,6 +26,13 @@
 - `backend/internal/tests/service/ai_channel_allowed_hosts_test.go`
 - `builtin_all_test.go` 的内置插件数量下限 18 → 4
 
+## 改动四：品牌替换（2026-11-17）
+
+- Logo：主站同款品牌图 `web/public/logo-hualong.jpg`（192 优化版）；`Logo` 组件改 img 渲染（签名兼容）
+- favicon 全套重做（svg 内嵌图 + 32/16 png + apple-touch 180，源=deliverables/site-logo-original-1254）
+- 名称 连镜→华龙 49 处（web 16 文件 + Agent 提示词 system/admin.md + 测试）；Agent 人设「小镜」保留
+- 注意：CF 按扩展名缓存了旧 favicon.svg，需面板按 URL 清一次缓存
+
 ## 改动二：内置插件 22 → 4（删厂商直连）
 
 `backend/plugins/` 只保留 OpenAI 兼容协议（地址由渠道 base_url 决定，指向华龙网关）：
