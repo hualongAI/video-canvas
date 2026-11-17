@@ -65,6 +65,15 @@
 - Agent 联网搜索（`provider/webaccess`）——搜索是工具能力，不是模型接入；
 - 支付回调（支付宝/微信/易支付/虎皮椒）、SMTP 发信、GHCR 镜像拉取（升级器）。
 
+## 部署事实（2026-11-17 上线）
+
+- 线上：https://video.hualong-ai.com（生产机 compose 项目 `video-canvas`，web 仅回环 18040，edge 块+CF 橙云）
+- 镜像：`video-canvas-local:20261117-8c0ebbb5-{backend,web,agent}`；内置插件 5 个（含 seedance-ark 1.0.0）
+- 出网白名单：api.hualong-ai.com / api.hualong.online / *.volces.com（Seedance 取片 CDN）；
+  渠道地址白名单只含两 API 域（`ChannelHosts()`）
+- 构建路径与回滚全套：`ops/video-canvas-deploy-20261117/README.md`
+- 升级流程：分叉仓库改代码 → 后端 50 包测试 → 三镜像 `--provenance=false` 构建 → save|load → 服务器改 `.env` 的 IMAGE_TAG → `docker compose up -d`
+
 ## ⚠️ 部署红线
 
 1. **禁用后台「在线升级」**：升级器拉的是上游官方镜像，会覆盖本分叉（白名单与插件裁剪全部丢失、厂商插件回归）。
