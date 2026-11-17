@@ -24,6 +24,8 @@ export interface AuthConfig {
   register_enabled: boolean;
   /** 注册是否需要邮箱验证码；false 表示全新环境的首个账号，免验证 */
   email_verify_required: boolean;
+  /** 华龙账号（卫星授权）登录是否可用 */
+  hualong_auth_enabled?: boolean;
 }
 
 /** 注册请求参数 */
@@ -53,6 +55,17 @@ export const login = (data: LoginRequest) => service.post<LoginResponse>("/auth/
  * @returns 注册开关与是否需要邮箱验证码
  */
 export const getAuthConfig = () => service.get<AuthConfig>("/auth/config");
+
+/**
+ * 华龙账号登录：取网关授权页地址（浏览器整页跳转）
+ */
+export const hualongStart = () => service.get<{ authorize_url: string }>("/auth/hualong/start");
+
+/**
+ * 华龙账号登录回调：授权码换画布会话（登录即完成）
+ */
+export const hualongCallback = (data: { code: string; state: string }) =>
+  service.post<LoginResponse>("/auth/hualong/callback", data);
 
 /**
  * 发送注册验证码（同邮箱 60 秒内限一次）

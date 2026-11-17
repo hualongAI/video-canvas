@@ -173,3 +173,6 @@ export const getMeLedger = async (params: {
       page_size: params.pageSize,
     }),
   );
+
+/** 华龙余额（卫星登录用户；未绑定时 404/错误由调用方忽略） */
+export const getHualongBalance = () => service.get<{ balance: number }>("/me/hualong/balance");

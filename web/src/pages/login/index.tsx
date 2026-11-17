@@ -4,7 +4,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Clapperboard } from "lucide-react";
 import { toast } from "sonner";
 
-import { getAuthConfig, login, type AuthConfig } from "@/api/auth";
+import { getAuthConfig, hualongStart, login, type AuthConfig } from "@/api/auth";
 import { Logo } from "@/components/brand/logo";
 import { ShowcaseCaption } from "@/components/showcase/showcase-caption";
 import { ShowcaseLayers } from "@/components/showcase/showcase-layers";
@@ -136,6 +136,20 @@ export default function Login() {
     enter("");
   };
 
+  /** 华龙账号登录：取授权页地址后整页跳转（回来由 /login/hualong 回调页接管） */
+  const handleHualongLogin = async () => {
+    if (loading) return;
+    setLoading(true);
+    setLoginError("");
+    try {
+      const { authorize_url: url } = await hualongStart();
+      window.location.assign(url);
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : "无法发起华龙账号登录，请稍后再试");
+      setLoading(false);
+    }
+  };
+
   /** 点字幕里的「做同款」：把这条提示词填进胶囊并展开卡片，注册开着引到注册 */
   const handleSame = (prompt: string) => {
     setIdea(prompt);
@@ -225,6 +239,7 @@ export default function Login() {
               onPasswordChange={setPassword}
               onSubmit={handleSubmit}
               onRegistered={handleRegistered}
+              onHualongLogin={handleHualongLogin}
             />
           </IdeaDock>
         </div>

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import NumberFlow from "@number-flow/react";
 import { RotateCcw } from "lucide-react";
 
-import { getMeActivity, getMeStats } from "@/api/me";
+import { getHualongBalance, getMeActivity, getMeStats } from "@/api/me";
 import type { ActivityDto, MeStatsDto } from "@/api/me/type";
 import { Segmented } from "@/components/home/segmented";
 import { ActivityHeatmap } from "@/components/profile/activity-heatmap";
@@ -40,6 +40,24 @@ function StatCard({
       <span className="text-2xl font-semibold tracking-tight tabular-nums">{value ?? "—"}</span>
       <span className="text-muted-foreground min-h-4 text-xs tabular-nums">{hint}</span>
     </div>
+  );
+}
+
+/** 华龙余额卡：生成计费从华龙账号划扣，这里实时展示（30s 后端缓存） */
+function HualongBalanceCard() {
+  const [balance, setBalance] = useState<number | null>(null);
+  useEffect(() => {
+    getHualongBalance()
+      .then((r) => setBalance(r.balance))
+      .catch(() => setBalance(null));
+  }, []);
+  if (balance === null) return null;
+  return (
+    <StatCard
+      label="华龙余额（生成从这里划扣）"
+      value={<NumberFlow value={balance} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} />}
+      hint="美元额度 · 充值请到华龙面板"
+    />
   );
 }
 
@@ -203,6 +221,7 @@ function ActivityCard() {
 export function OverviewTab() {
   return (
     <div className="grid gap-3">
+      <HualongBalanceCard />
       <StatCards />
       <ActivityCard />
     </div>

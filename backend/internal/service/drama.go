@@ -76,7 +76,7 @@ type DramaModelStreamer interface {
 
 // DramaDeps 短剧服务依赖，文本步骤用后台的 Agent 模型：Registry 选模型，Streamer 经 LLM 网关请求渠道，Secrets 取渠道 Key。
 type DramaDeps struct {
-	OutboundKey func(ctx context.Context, snap *provider.Snapshot, userID uint64) (string, error)
+	OutboundKey  func(ctx context.Context, snap *provider.Snapshot, userID uint64) (string, error)
 	Settings     DramaSettingsRepo
 	Skills       DramaSkills
 	Repo         DramaRepo

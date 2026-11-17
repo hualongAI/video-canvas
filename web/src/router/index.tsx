@@ -33,6 +33,7 @@ import DramaWorkspace from "@/pages/drama/workspace";
 import Home from "@/pages/home";
 import HomeLayout from "@/pages/home/layout";
 import Login from "@/pages/login";
+import { HualongCallback } from "@/pages/login/hualong-callback";
 import MarketingDetail from "@/pages/marketing/detail";
 import MarketingList from "@/pages/marketing";
 import PayReturn from "@/pages/pay/return";
@@ -89,6 +90,11 @@ export const router = createBrowserRouter([
       {
         path: "/login",
         element: <Login />,
+      },
+      /** 华龙账号登录回调：网关授权页带 code 回跳 */
+      {
+        path: "/login/hualong",
+        element: <HualongCallback />,
       },
       /** 付款完成后渠道把浏览器跳回这里：不要求登录态已就绪，页面自己处理未登录 */
       {

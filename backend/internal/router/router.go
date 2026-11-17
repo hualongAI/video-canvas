@@ -111,8 +111,8 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		me.DELETE("/avatar", h.Me.DeleteAvatar)
 		me.PUT("/password", h.Me.ChangePassword)
 		me.GET("/stats", h.Me.Stats)
-		me.GET("/activity", h.Me.Activity)     // ?tz=Asia/Shanghai&year=2026
-		me.GET("/credits/ledger", h.Me.Ledger) // ?type=all|task|admin&page=1&page_size=20
+		me.GET("/activity", h.Me.Activity)                // ?tz=Asia/Shanghai&year=2026
+		me.GET("/credits/ledger", h.Me.Ledger)            // ?type=all|task|admin&page=1&page_size=20
 		me.GET("/hualong/balance", h.User.HualongBalance) // 华龙余额（卫星登录用户）
 
 		// 画布操作

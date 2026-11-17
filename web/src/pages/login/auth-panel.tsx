@@ -44,6 +44,7 @@ export function AuthPanel({
   onPasswordChange,
   onSubmit,
   onRegistered,
+  onHualongLogin,
 }: {
   mode: AuthMode;
   config: AuthConfig | null;
@@ -62,6 +63,8 @@ export function AuthPanel({
   onPasswordChange: (value: string) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   onRegistered: (firstUser: boolean) => void;
+  /** 华龙账号登录（卫星授权）：跳网关授权页 */
+  onHualongLogin: () => void;
 }) {
   return (
     <>
@@ -85,6 +88,11 @@ export function AuthPanel({
             <Notice tone="warning" className="mt-4">
               暂未开放注册
             </Notice>
+          )}
+          {config?.hualong_auth_enabled && (
+            <Button type="button" onClick={onHualongLogin} disabled={loading} className="mt-4 w-full">
+              用华龙账号登录
+            </Button>
           )}
           <form className="mt-4 space-y-3" onSubmit={onSubmit}>
             <div className="relative">
