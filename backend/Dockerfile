@@ -7,6 +7,9 @@ FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS build
 WORKDIR /src
 
 COPY backend/go.mod backend/go.sum ./
+# 华龙部署：国内构建注入 Go 模块镜像（docker build --build-arg GOPROXY=https://goproxy.cn,direct）
+ARG GOPROXY=
+ENV GOPROXY=${GOPROXY}
 RUN go mod download
 
 COPY backend/ .
