@@ -1,0 +1,155 @@
+# 华龙生产部署专用 compose（基于上游 docker-compose.yml 裁剪）：
+#   - 镜像固定为本仓构建的 video-canvas-local:<tag>-*（见 web/Dockerfile.dist 与 backend/Dockerfile 的构建命令）
+#   - 不带 updater（在线升级会拉上游官方镜像覆盖分叉，禁用）与 searxng（联网搜索暂不部署）
+#   - web 只绑回环 127.0.0.1:18040，由生产 edge nginx 的 video.hualong-ai.com 块对外
+# .env 需提供：POSTGRES_PASSWORD / APP_JWT_SECRET / APP_AI_SECRET_KEY / AGENT_SERVICE_TOKEN
+#   （openssl rand -hex 32 生成，600 权限）；APP_SERVER_ALLOWED_ORIGINS=https://video.hualong-ai.com
+name: video-canvas
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-video_canvas}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  backend:
+    image: video-canvas-local:${IMAGE_TAG:?IMAGE_TAG is required}-backend
+    restart: unless-stopped
+    environment:
+      APP_SERVER_MODE: release
+      APP_DATABASE_DSN: host=postgres user=${POSTGRES_USER:-postgres} password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required} dbname=${POSTGRES_DB:-video_canvas} port=5432 sslmode=disable TimeZone=Asia/Shanghai
+      APP_REDIS_ENABLED: "true"
+      APP_REDIS_ADDR: redis:6379
+      APP_JWT_SECRET: ${APP_JWT_SECRET:?APP_JWT_SECRET is required}
+      APP_AI_SECRET_KEY: ${APP_AI_SECRET_KEY:?APP_AI_SECRET_KEY is required}
+      APP_AI_PLUGIN_RUNNER_MODE: external
+      APP_AI_PLUGIN_RUNNER_NETWORK: unix
+      APP_AI_PLUGIN_RUNNER_ADDRESS: /run/plugin-runner/runner.sock
+      APP_STORAGE_LOCAL_DIR: /app/data/assets
+      APP_SERVER_ALLOWED_ORIGINS: ${APP_SERVER_ALLOWED_ORIGINS:?APP_SERVER_ALLOWED_ORIGINS is required}
+      APP_AGENT_ENABLED: "true"
+      APP_AGENT_WEB_ENABLED: "true"
+      APP_AGENT_URL: http://agent:8090
+      APP_AGENT_BRIDGE_URL: http://backend:47001
+      APP_AGENT_SERVICE_TOKEN: ${AGENT_SERVICE_TOKEN:?AGENT_SERVICE_TOKEN is required}
+    volumes:
+      - backend_assets:/app/data/assets
+      - backend_logs:/app/logs
+      - plugin_runner_sock:/run/plugin-runner
+    logging: &default-logging
+      driver: json-file
+      options:
+        max-size: 100m
+        max-file: "5"
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      plugin-runner:
+        condition: service_healthy
+
+  plugin-runner:
+    image: video-canvas-local:${IMAGE_TAG:?IMAGE_TAG is required}-backend
+    logging: *default-logging
+    restart: always
+    network_mode: none
+    mem_limit: 512m
+    entrypoint:
+      [
+        "/app/server",
+        "plugin-runner",
+        "-network",
+        "unix",
+        "-address",
+        "/run/plugin-runner/runner.sock",
+      ]
+    volumes:
+      - plugin_runner_sock:/run/plugin-runner
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "/app/server",
+          "plugin-runner",
+          "-healthcheck",
+          "-network",
+          "unix",
+          "-address",
+          "/run/plugin-runner/runner.sock",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 3s
+
+  web:
+    image: video-canvas-local:${IMAGE_TAG:?IMAGE_TAG is required}-web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18040:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  agent:
+    image: video-canvas-local:${IMAGE_TAG:?IMAGE_TAG is required}-agent
+    logging: *default-logging
+    restart: unless-stopped
+    environment:
+      AGENT_SERVICE_TOKEN: ${AGENT_SERVICE_TOKEN:?AGENT_SERVICE_TOKEN is required}
+      AGENT_LISTEN: 0.0.0.0:8090
+      AGENT_DB_PATH: /data/agent.sqlite
+      AGENT_BRIDGE_URL: http://backend:47001
+      AGENT_ID_KEY: ${AGENT_ID_KEY:-id_key}
+      AGENT_RESUME_WINDOW_SECONDS: 300
+      NODE_OPTIONS: --max-old-space-size=1536
+    mem_limit: 2g
+    volumes:
+      - agent_data:/data
+    expose:
+      - "8090"
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:8090/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  postgres_data:
+  redis_data:
+  backend_assets:
+  backend_logs:
+  agent_data:
+  plugin_runner_sock:
