@@ -10,7 +10,7 @@ import (
 // 后台助手和画布助手是同一个 Agent「小镜」：身份一致，只是知道自己此刻在后台、手里是后台的工具。
 func TestAdmin_SameIdentityAsCanvas(t *testing.T) {
 	got := prompts.Admin([]byte(`{}`))
-	for _, want := range []string{"小镜", "连镜", "后台"} {
+	for _, want := range []string{"小镜", "华龙", "后台"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("后台提示词应包含 %q", want)
 		}

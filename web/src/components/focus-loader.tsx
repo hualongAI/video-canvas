@@ -55,7 +55,7 @@ export function FocusLoader({
 }: {
   /** 图标块里的图形，约 40px */
   icon: ReactNode;
-  /** 图标自带进退场动画（连镜 Logo 的「开镜 · 对焦 · 光铺开」）：不套深色圆角块，也不做聚焦显影 */
+  /** 图标自带进退场动画（华龙 Logo 的「开镜 · 对焦 · 光铺开」）：不套深色圆角块，也不做聚焦显影 */
   plainIcon?: boolean;
   /** 图标下方的主标题 */
   title: string;

@@ -4,7 +4,7 @@ import { Logo } from "@/components/brand/logo";
 import { cn } from "@/lib/utils";
 
 /**
- * 空状态：淡色的连镜 Logo + 标题 + 一句说明，居中。
+ * 空状态：淡色的华龙 Logo + 标题 + 一句说明，居中。
  * 资产页没有内容、对话还没有记录时共用。
  */
 export function EmptyMark({

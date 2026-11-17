@@ -50,7 +50,7 @@ describe("FocusLoader 图标", () => {
       <FocusLoader
         icon={<i data-icon />}
         plainIcon={plainIcon}
-        title="连镜"
+        title="华龙"
         subtitle="正在打开画布"
         label="正在打开画布"
         ready={false}
