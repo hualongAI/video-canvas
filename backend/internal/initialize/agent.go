@@ -76,10 +76,10 @@ type agentDeps struct {
 	registry   provider.Registry
 	secrets    provider.SecretResolver
 	// userGW 华龙网关联动（用户密钥模式）；nil 时 Agent 模型全部走渠道 Key
-	userGW agentsvc.UserKeySource
-	skills     agentsvc.SkillLibrary
-	drama      agentsvc.AgentDramaService
-	segments   agentsvc.AgentDramaSegments
+	userGW   agentsvc.UserKeySource
+	skills   agentsvc.SkillLibrary
+	drama    agentsvc.AgentDramaService
+	segments agentsvc.AgentDramaSegments
 	// toolCalls 逐条留存工具调用的参数、结果和耗时；nil 表示不记录
 	toolCalls agentsvc.ToolCallRecorder
 	// modelRequests 留存模型调用实际发给上游的请求体（7 天）；nil 表示不记录

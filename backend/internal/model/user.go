@@ -56,6 +56,7 @@ type SendRegisterCodeReq struct {
 // AuthConfigView 是 GET /auth/config 的响应。
 type AuthConfigView struct {
 	RegisterEnabled     bool `json:"register_enabled"`      // 当前是否开放注册
+	HualongAuthEnabled  bool `json:"hualong_auth_enabled"`  // 华龙账号（卫星授权）登录可用
 	EmailVerifyRequired bool `json:"email_verify_required"` // 注册是否需要邮箱验证码
 }
 

@@ -84,6 +84,8 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		v1.POST("/auth/register/code", h.User.SendRegisterCode)
 		v1.POST("/auth/register", h.User.Register)
 		v1.POST("/auth/login", h.User.Login)
+		v1.GET("/auth/hualong/start", h.User.HualongStart)
+		v1.POST("/auth/hualong/callback", h.User.HualongCallback)
 		v1.GET("/showcase", h.Showcase.Public) // 登录页背景轮播：未登录即可读取，只暴露播放所需字段
 
 		// 支付渠道的异步通知：渠道服务器调用，不带 JWT，身份由渠道的签名保证；GET（易支付）和 POST（其余）都要接
@@ -111,6 +113,7 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		me.GET("/stats", h.Me.Stats)
 		me.GET("/activity", h.Me.Activity)     // ?tz=Asia/Shanghai&year=2026
 		me.GET("/credits/ledger", h.Me.Ledger) // ?type=all|task|admin&page=1&page_size=20
+		me.GET("/hualong/balance", h.User.HualongBalance) // 华龙余额（卫星登录用户）
 
 		// 画布操作
 		canvas := auth.Group("/canvas")

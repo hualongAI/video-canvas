@@ -35,6 +35,8 @@ type UserTx interface {
 	CountByRole(ctx context.Context, role string) (int64, error)
 	// GetByID 按 id 查询用户（事务内读最新值），不存在返回 ErrNotFound。
 	GetByID(ctx context.Context, id uint64) (*model.User, error)
+	// GetByEmail 按邮箱查询用户（卫星登录用），不存在返回 ErrNotFound。
+	GetByEmail(ctx context.Context, email string) (*model.User, error)
 	// Update 按 id 更新指定字段，用户不存在返回 ErrNotFound。
 	Update(ctx context.Context, id uint64, fields map[string]any) error
 }

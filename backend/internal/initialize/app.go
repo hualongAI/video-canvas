@@ -193,7 +193,7 @@ func NewApp(cfg *config.Config) (*App, error) {
 	textGateway := llmgateway.New(llmgateway.Options{IPAllowed: outboundIPPolicy(cfg), Observer: llmlog.Observer{}, AllowedHosts: hualong.Hosts()})
 	dramaSvc := service.NewDramaService(service.DramaDeps{
 		OutboundKey: service.OutboundKeyResolver(userGW, aiCfgSvc),
-		Repo: dramaRepo, Settings: dramaRepo, Skills: skillSvc, Registry: aiCfgSvc, Streamer: textGateway, Secrets: aiCfgSvc, Canvas: dramaCanvasSvc, Broadcaster: hub, Credits: settingsSvc,
+		Repo:        dramaRepo, Settings: dramaRepo, Skills: skillSvc, Registry: aiCfgSvc, Streamer: textGateway, Secrets: aiCfgSvc, Canvas: dramaCanvasSvc, Broadcaster: hub, Credits: settingsSvc,
 		Segments: dramaSegments, CanvasAssets: canvasProjectRepo,
 		Compose: videoframe.New(videoframe.Options{Timeout: 10 * time.Minute}), Assets: assetSvc,
 		// 列表封面：资产画布里第一张生成成功的图，和画布列表一样取缩略图
@@ -353,18 +353,22 @@ func NewApp(cfg *config.Config) (*App, error) {
 	if agentProxy != nil {
 		agentProxy.WithRoleLookup(roleLookup)
 	}
+	userHandler := handler.NewUserHandler(userSvc)
+	userHandler.SetUserGateway(userGW, rdb) // 华龙账号（卫星授权）登录与余额
+
 	engineHTTP := router.New(cfg.Server.Mode, cfg.JWT.Secret, router.Handlers{
 		PricingSettings: handler.NewPricingSettingsHandler(pricingSvc),
 		AgentProxy:      agentProxy,
 		Health:          handler.NewHealthHandler(db, rdb),
-		User:            handler.NewUserHandler(userSvc),
-		Me:              handler.NewMeHandler(meSvc),
-		CanvasProject:   handler.NewCanvasProjectHandler(canvasProjectSvc),
-		Drama:           handler.NewDramaHandler(dramaSvc),
-		AdminStep:       handler.NewAdminStepHandler(stepSvc),
-		AdminFormatter:  handler.NewAdminFormatterHandler(),
-		Marketing:       handler.NewMarketingHandler(marketingSvc),
-		DramaSegment:    handler.NewDramaSegmentHandler(dramaSegments),
+		User:            userHandler,
+
+		Me:             handler.NewMeHandler(meSvc),
+		CanvasProject:  handler.NewCanvasProjectHandler(canvasProjectSvc),
+		Drama:          handler.NewDramaHandler(dramaSvc),
+		AdminStep:      handler.NewAdminStepHandler(stepSvc),
+		AdminFormatter: handler.NewAdminFormatterHandler(),
+		Marketing:      handler.NewMarketingHandler(marketingSvc),
+		DramaSegment:   handler.NewDramaSegmentHandler(dramaSegments),
 		CanvasTransfer: handler.NewCanvasTransferHandler(service.NewCanvasTransferService(service.CanvasTransferDeps{
 			Canvases: canvasProjectRepo, Assets: assetSvc,
 			Tx: repository.NewCanvasTransferRepository(db), AppVersion: version.Version,

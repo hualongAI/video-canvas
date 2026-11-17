@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"strings"
 	"context"
 
 	"gorm.io/gorm"
@@ -42,6 +43,15 @@ func (r *UserRepository) GetByID(ctx context.Context, id uint64) (*model.User, e
 func (r *UserRepository) GetByUsername(ctx context.Context, username string) (*model.User, error) {
 	var u model.User
 	if err := r.db.WithContext(ctx).Where("username = ?", username).First(&u).Error; err != nil {
+		return nil, translate(err)
+	}
+	return &u, nil
+}
+
+// GetByEmail 按邮箱（小写）查询用户，卫星登录用。
+func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*model.User, error) {
+	var u model.User
+	if err := r.db.WithContext(ctx).Where("email = ?", strings.ToLower(strings.TrimSpace(email))).First(&u).Error; err != nil {
 		return nil, translate(err)
 	}
 	return &u, nil

@@ -8,16 +8,20 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"video-canvas/internal/config"
 	"video-canvas/internal/model"
+	"video-canvas/internal/pkg/outbound"
 	"video-canvas/internal/pkg/errcode"
 	"video-canvas/internal/provider"
 )
@@ -28,12 +32,20 @@ func UserGatewaySecretName(userID uint64) string { return fmt.Sprintf("user-gwke
 // ErrUserGatewayKeyMissing 用户没绑华龙密钥（未完成华龙登录）时的明确报错。
 var ErrUserGatewayKeyMissing = errcode.ErrChannelInvalid.WithMsg("尚未绑定华龙账号，请用华龙账号登录后再试")
 
+type balItem struct {
+	v  float64
+	at time.Time
+}
+
 // UserGatewayService 华龙网关联动服务。
 type UserGatewayService struct {
-	cfg    *config.Gateway
+	cfg     *config.Gateway
 	secrets provider.SecretResolver
 	setter  AISecretWriter
-	client *http.Client
+	client  *http.Client
+
+	balMu    sync.Mutex
+	balCache map[uint64]balItem
 }
 
 // AISecretWriter 写密钥的窄接口（*AIConfigService 满足）。
@@ -43,7 +55,14 @@ type AISecretWriter interface {
 
 func NewUserGatewayService(cfg *config.Gateway, secrets provider.SecretResolver, setter AISecretWriter) *UserGatewayService {
 	return &UserGatewayService{cfg: cfg, secrets: secrets, setter: setter,
-		client: &http.Client{Timeout: 15 * time.Second}}
+		client: outbound.Client("hualong.satellite", &http.Client{Timeout: 15 * time.Second})}
+}
+
+// RandomStateHex 生成登录 state（16 字节随机数的十六进制）。
+func RandomStateHex() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // Enabled 登录功能是否已配置（client_id/secret/base_url 齐备）。
@@ -119,6 +138,27 @@ func (s *UserGatewayService) Exchange(ctx context.Context, code string) (email, 
 		return "", "", "", errcode.ErrInternal.WithMsg("网关没有返回 API Key")
 	}
 	return tok.User.Email, tok.User.Username, prov.Key, nil
+}
+
+// BalanceCached 查华龙余额，30s 进程内缓存（顶栏轮询用，减轻网关）。
+func (s *UserGatewayService) BalanceCached(ctx context.Context, userID uint64) (float64, error) {
+	s.balMu.Lock()
+	if item, ok := s.balCache[userID]; ok && time.Since(item.at) < 30*time.Second {
+		s.balMu.Unlock()
+		return item.v, nil
+	}
+	s.balMu.Unlock()
+	v, err := s.Balance(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	s.balMu.Lock()
+	if s.balCache == nil {
+		s.balCache = map[uint64]balItem{}
+	}
+	s.balCache[userID] = balItem{v: v, at: time.Now()}
+	s.balMu.Unlock()
+	return v, nil
 }
 
 // Balance 用用户的网关密钥查华龙余额。

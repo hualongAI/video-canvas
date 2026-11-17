@@ -64,6 +64,10 @@ func (r *uaUserRepo) ResetPassword(_ context.Context, id uint64, hash string) er
 	return nil
 }
 
+func (r *uaUserRepo) GetByEmail(ctx context.Context, email string) (*model.User, error) {
+	return nil, repository.ErrNotFound
+}
+
 func (r *uaUserRepo) GetByID(_ context.Context, id uint64) (*model.User, error) {
 	if u, ok := r.users[id]; ok {
 		cp := *u

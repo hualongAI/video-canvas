@@ -131,7 +131,13 @@ func (s *DramaService) streamText(ctx context.Context, snap *provider.Snapshot, 
 	if s.streamer == nil || s.secrets == nil {
 		return nil, errcode.ErrInternal
 	}
-	key, e := s.outboundKey(ctx, snap, userID)
+	resolveKey := s.outboundKey
+	if resolveKey == nil { // 未注入（测试/旧装配）：渠道 Key
+		resolveKey = func(ctx context.Context, snap *provider.Snapshot, _ uint64) (string, error) {
+			return s.secrets.Get(ctx, model.ChannelSecretName(snap.Channel.Key))
+		}
+	}
+	key, e := resolveKey(ctx, snap, userID)
 	if e != nil {
 		logger.Warn("短剧出网密钥解析失败", zap.Uint64("user", userID), zap.Error(e))
 	}

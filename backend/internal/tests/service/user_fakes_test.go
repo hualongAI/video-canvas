@@ -59,6 +59,10 @@ func (r *fakeUserRepo) seed(u model.User) *model.User {
 	return &u
 }
 
+func (r *fakeUserRepo) GetByEmail(ctx context.Context, email string) (*model.User, error) {
+	return nil, repository.ErrNotFound
+}
+
 func (r *fakeUserRepo) GetByID(_ context.Context, id uint64) (*model.User, error) {
 	if err := r.errs["GetByID"]; err != nil {
 		return nil, err
