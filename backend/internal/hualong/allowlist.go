@@ -11,6 +11,7 @@ var hosts = []string{
 	"api.hualong-ai.com", // 华龙主 API（新域）
 	"api.hualong.online", // 华龙主 API（老域）
 	"*.volces.com",       // 火山 Ark CDN：Seedance 视频取片是网关透传的成品直链（content.video_url）
+	"www.aicost.me",      // 生图分组 25 上游（api.mlai.store）的成品图直链：网关未开启结果转存时原样透传的 URL
 }
 
 // channelHosts 是渠道 base_url 允许的域名（比出网清单窄：渠道只能指向自己的网关，CDN 域不能当渠道）。

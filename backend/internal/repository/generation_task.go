@@ -114,7 +114,7 @@ func (r *GenerationTaskRepository) WithTx(ctx context.Context, fn func(tx Genera
 // 锁随 WithTx 提交或回滚自动释放。
 func (r *GenerationTaskRepository) LockTaskUser(ctx context.Context, userID uint64) error {
 	return r.db.WithContext(ctx).
-		Exec("SELECT pg_advisory_xact_lock(hashtextextended(concat('video-canvas:generation-task-user:', ?), 0))", userID).
+		Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", fmt.Sprintf("video-canvas:generation-task-user:%d", userID)).
 		Error
 }
 
