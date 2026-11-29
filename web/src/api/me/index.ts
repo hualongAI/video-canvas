@@ -33,6 +33,7 @@ export const mapMe = (raw: BackendMeDto): MeDto => ({
   avatarUrl: raw.avatar_url ? raw.avatar_url : null,
   createdAt: raw.created_at,
   emailVerifiedAt: raw.email_verified_at ?? null,
+  hualongBound: raw.hualong_bound ?? false,
 });
 
 /**
@@ -174,5 +175,15 @@ export const getMeLedger = async (params: {
     }),
   );
 
-/** 华龙余额（卫星登录用户；未绑定时 404/错误由调用方忽略） */
-export const getHualongBalance = () => service.get<{ balance: number }>("/me/hualong/balance");
+/**
+ * 读取当前绑定华龙账号的余额
+ * @returns 华龙账户美元余额
+ */
+export const getHualongBalance = () =>
+  service.get<{ balance: number }>("/me/hualong/balance", undefined, { silent: true });
+
+/**
+ * 为当前已登录的画布账号发起华龙绑定
+ * @returns 华龙授权页地址
+ */
+export const bindHualong = () => service.post<{ authorize_url: string }>("/me/hualong/bind");

@@ -31,6 +31,7 @@ import { Input } from "@/components/ui/input";
 import { useDramaStyles } from "@/hooks/use-drama-styles";
 import { useRemoteModels } from "@/hooks/use-models";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import type { ModelInfo } from "@/api/model/type";
 import {
   CUSTOM_STYLE_KEY,
@@ -224,6 +225,7 @@ export function StartBody({
 }) {
   const { genres, styles } = useDramaStyles();
   const [form, setForm] = useState<StartForm>(() => initialForm(pre));
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const [editor, setEditor] = useState<{ step: PromptStep; item: MyPrompt | null } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -416,10 +418,12 @@ export function StartBody({
                     />
                   )}
                 </ChipPopover>
-                <EstimateLine state={estimate} />
+                <EstimateLine state={estimate} hualongBillingEnabled={hualongBillingEnabled} />
               </div>
             )}
-            {script && estimate.status === "error" && <EstimateLine state={estimate} />}
+            {script && estimate.status === "error" && (
+              <EstimateLine state={estimate} hualongBillingEnabled={hualongBillingEnabled} />
+            )}
           </Field>
 
           <Field label="画幅">
@@ -608,7 +612,13 @@ export function StartBody({
 }
 
 /** 预估一行：预计约 900–1,400 集 · 研读与规划约 3,200 积分 · 约 40 分钟 */
-function EstimateLine({ state }: { state: ReturnType<typeof useSourceEstimate> }) {
+function EstimateLine({
+  state,
+  hualongBillingEnabled,
+}: {
+  state: ReturnType<typeof useSourceEstimate>;
+  hualongBillingEnabled: boolean;
+}) {
   const est = state.estimate;
   if (state.status === "error") {
     return (
@@ -625,9 +635,14 @@ function EstimateLine({ state }: { state: ReturnType<typeof useSourceEstimate> }
         state.status === "loading" && "opacity-50",
       )}
     >
-      预计约 {episodesLabel(est)} 集 · 研读与规划约{" "}
-      <span className="text-credit">{est.credits.toLocaleString("en-US")}</span> 积分 · 约{" "}
-      {durationLabel(est.minutes)}
+      预计约 {episodesLabel(est)} 集
+      {!hualongBillingEnabled && (
+        <>
+          {" · "}研读与规划约{" "}
+          <span className="text-credit">{est.credits.toLocaleString("en-US")}</span> 积分
+        </>
+      )}
+      {" · "}约 {durationLabel(est.minutes)}
     </span>
   );
 }

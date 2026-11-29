@@ -4,6 +4,7 @@ import {
   clearErrorActions,
   getErrorAction,
   registerErrorAction,
+  registerMessageErrorAction,
 } from "@/utils/requests/error-actions";
 
 afterEach(() => clearErrorActions());
@@ -44,5 +45,15 @@ describe("错误提示的附带动作", () => {
   test("非数字的错误码（网络错误标识）安全地返回 null", () => {
     registerErrorAction(40001, () => ({ label: "x", onClick: () => {} }));
     expect(getErrorAction("NETWORK_ERROR")).toBeNull();
+  });
+
+  test("没有稳定错误码时按后端文案匹配动作", () => {
+    registerMessageErrorAction(
+      (message) => message.includes("密钥已失效"),
+      () => ({ label: "重新用华龙账号登录", onClick: () => {} }),
+    );
+    expect(getErrorAction("HTTP_401", "华龙密钥已失效，请重新用华龙账号登录")?.label).toBe(
+      "重新用华龙账号登录",
+    );
   });
 });

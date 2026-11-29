@@ -504,10 +504,18 @@ func toJSONList(v any) []any {
 	return out
 }
 func dramaTestService(r *dramaMemory, e *dramaTextStreamer, c *dramaPipelineCanvas) (*service.DramaService, *dramaRegistry) {
+	return dramaTestServiceWithOptions(r, e, c, nil, nil, nil)
+}
+
+func dramaTestServiceWithOptions(r *dramaMemory, e *dramaTextStreamer, c *dramaPipelineCanvas, billing service.BillingMode,
+	credits service.DramaCreditPolicy, outboundKey func(context.Context, *provider.Snapshot, uint64) (string, error)) (*service.DramaService, *dramaRegistry) {
 	snap := &provider.Snapshot{ModelRevisionID: 9, Channel: provider.ChannelSnapshot{Key: "chan", BaseURL: "https://llm.example"}, Model: provider.ModelSnapshot{Key: "text", Kind: "agent", UpstreamModel: "upstream-chat", APIFormat: "openai", Pricing: modelcfg.Pricing{Billing: modelcfg.BillingPerCall, Unit: 5}, Capabilities: modelcfg.Capabilities{Context: &modelcfg.ContextSpec{Window: 128000, Output: 5000}}}}
 	registry := &dramaRegistry{snap: snap, models: []provider.ModelInfo{{Key: "text", Kind: "agent"}}}
 	secrets := dramaSecrets{model.ChannelSecretName("chan"): "sk-test"}
-	return service.NewDramaService(service.DramaDeps{Repo: lockedDramaMemory{r}, Settings: r, Registry: registry, Streamer: e, Secrets: secrets, Canvas: c, CanvasAssets: r, Segments: r}), registry
+	return service.NewDramaService(service.DramaDeps{
+		Repo: lockedDramaMemory{r}, Settings: r, Registry: registry, Streamer: e, Secrets: secrets, OutboundKey: outboundKey,
+		Canvas: c, CanvasAssets: r, Segments: r, Credits: credits, Billing: billing,
+	}), registry
 }
 func dramaCheckCode(t *testing.T, err error, code int) {
 	t.Helper()

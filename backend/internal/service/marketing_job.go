@@ -149,6 +149,9 @@ func (s *MarketingService) execStep(ctx context.Context, round *model.MarketingR
 		logger.Ctx(ctx).Error("营销环节运行落库失败", zap.Error(err))
 		out.status, out.err = model.MarketingRunFailed, err
 	}
+	if externalBilling(s.billing) {
+		out.charge = false
+	}
 	endStepRun(logRun, run.StepKey, out)
 }
 
@@ -189,7 +192,8 @@ func (s *MarketingService) produce(ctx context.Context, round *model.MarketingRo
 	runCtx, cancel := context.WithTimeout(ctx, marketingStepTimeout)
 	defer cancel()
 	stopWatch := s.watchCancel(runCtx, cancel, round.ID)
-	res, err := s.runner.Run(runCtx, step, method, snap, prep.input)
+	caller := billableTextCaller{caller: s.caller, billing: s.billing, userID: round.UserID}
+	res, err := stepkit.NewRunner(caller).Run(runCtx, step, method, snap, prep.input)
 	stopWatch()
 	out := s.classify(ctx, round, project, settings, run.StepKey, snap, res, err)
 	out.model, out.warnings, out.basis, out.runID = snap.Model.Key, prep.warnings, prep.basis, run.ID

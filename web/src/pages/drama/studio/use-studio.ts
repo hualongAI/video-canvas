@@ -24,6 +24,7 @@ import { useTextHashes } from "@/hooks/use-text-hashes";
 import { useDramaAssets, type DramaAssetsState } from "@/hooks/use-drama-assets";
 import { useDramaVideoModel } from "@/hooks/use-drama-video-model";
 import { useCreditsStore } from "@/store/credits";
+import { useBillingStore } from "@/store/billing";
 import { useDramaJobsStore } from "@/store/drama";
 import { segmentKey, useDramaSegmentsStore } from "@/store/drama-segments";
 import { useStudioPrefs, useStudioPrefsStore } from "@/store/drama-studio";
@@ -192,7 +193,9 @@ export function useStudioState(drama: Drama, no: number, refresh: () => Promise<
   } = useDramaAssets(drama.canvasId, settled);
   const video = useDramaVideoModel(dramaId, drama.videoModel);
   const prefs = useStudioPrefs(dramaId);
-  const availableCredits = useCreditsStore((state) => state.credits?.available ?? null);
+  const creditsAvailable = useCreditsStore((state) => state.credits?.available ?? null);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
+  const availableCredits = hualongBillingEnabled ? null : creditsAvailable;
 
   const selected = useMemo(
     () => segments.find((item) => item.id === selectedId) ?? segments[0] ?? null,
@@ -611,7 +614,7 @@ export function useStudioState(drama: Drama, no: number, refresh: () => Promise<
       else {
         failed.push(result.message);
         // 积分不足、排队已满之类每个片段都一样，不必再试
-        if (/积分不足|排队任务已达上限/.test(result.message)) break;
+        if (/积分不足|余额不足|排队任务已达上限/.test(result.message)) break;
       }
     }
     void reloadSegments(dramaId, no);

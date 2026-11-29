@@ -218,15 +218,15 @@ func approvalExecResult(result json.RawMessage, err error) (status string, body 
 
 // approvalOutcomeText 把审批的结果写成给模型看的工具结果：用户批准了什么、拒绝了什么、回答了什么，
 // 以及批准后执行成功还是失败。模型据此决定下一步，所以要具体、不含糊。
-func approvalOutcomeText(a *model.AgentApproval, out *outcome) string {
-	text := approvalOutcomeBase(a, out)
+func approvalOutcomeText(a *model.AgentApproval, out *outcome, externalBilling bool) string {
+	text := approvalOutcomeBase(a, out, externalBilling)
 	if reason, ok := out.decision["answer"].(string); ok && out.status == model.ApprovalRejected && reason != "" {
 		text += "用户的说明：" + reason
 	}
 	return text
 }
 
-func approvalOutcomeBase(a *model.AgentApproval, out *outcome) string {
+func approvalOutcomeBase(a *model.AgentApproval, out *outcome, externalBilling bool) string {
 	rejected := out.status == model.ApprovalRejected
 	switch a.Kind {
 	case model.ApprovalAsk:
@@ -237,7 +237,7 @@ func approvalOutcomeBase(a *model.AgentApproval, out *outcome) string {
 	case model.ApprovalDelete:
 		return deleteOutcome(a, out, rejected)
 	case model.ApprovalGenerate:
-		return generateOutcome(a, out, rejected)
+		return generateOutcome(a, out, rejected, externalBilling)
 	}
 	return "用户已处理。"
 }
@@ -256,7 +256,7 @@ func deleteOutcome(a *model.AgentApproval, out *outcome, rejected bool) string {
 	return fmt.Sprintf("%s，已删除 %d 个节点。", scope, len(out.nodeIDs))
 }
 
-func generateOutcome(a *model.AgentApproval, out *outcome, rejected bool) string {
+func generateOutcome(a *model.AgentApproval, out *outcome, rejected, externalBilling bool) string {
 	if rejected {
 		return "用户拒绝了这次生成，没有生成任何内容，也没有花费积分。"
 	}
@@ -270,6 +270,9 @@ func generateOutcome(a *model.AgentApproval, out *outcome, rejected bool) string
 	}
 	if a.Status == model.ApprovalFailed {
 		return fmt.Sprintf("%s（%s），但任务提交失败：%s。没有扣积分。", scope, strings.Join(names, "、"), resultError(a))
+	}
+	if externalBilling {
+		return fmt.Sprintf("%s：%s，%s，任务已提交：%s", scope, strings.Join(names, "、"), externalBillingNotice, string(a.ResultJSON))
 	}
 	return fmt.Sprintf("%s：%s，预估 %d 积分，任务已提交：%s", scope, strings.Join(names, "、"), out.quote, string(a.ResultJSON))
 }

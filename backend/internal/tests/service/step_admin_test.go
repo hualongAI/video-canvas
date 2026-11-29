@@ -3,11 +3,13 @@ package service_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
 	"video-canvas/internal/llmgateway"
 	"video-canvas/internal/model"
+	"video-canvas/internal/service"
 	"video-canvas/internal/service/stepfake"
 	"video-canvas/internal/stepkit"
 )
@@ -83,6 +85,56 @@ func TestStepCreateTrialFreezesCreditsAndEnqueues(t *testing.T) {
 	}
 	if got := e.audit.Actions(); len(got) != 1 || got[0] != model.AdminAuditStepTrial {
 		t.Fatalf("发起试跑应写审计：%v", got)
+	}
+}
+
+type stepGatewayStreamer struct {
+	mu   sync.Mutex
+	keys []string
+}
+
+func (s *stepGatewayStreamer) Stream(_ context.Context, target llmgateway.Target, _ llmgateway.Request, _ func(llmgateway.Event)) (*llmgateway.Result, error) {
+	s.mu.Lock()
+	s.keys = append(s.keys, target.APIKey)
+	s.mu.Unlock()
+	return &llmgateway.Result{Text: stepGood, Usage: llmgateway.Usage{InputTokens: 100, OutputTokens: 20}}, nil
+}
+
+func (s *stepGatewayStreamer) usedKeys() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.keys...)
+}
+
+func TestStepExternalBillingSkipsCanvasCreditsAndUsesUserKey(t *testing.T) {
+	e := newStepEnv(t)
+	delete(e.repo.Credits, stepActor)
+	streamer := &stepGatewayStreamer{}
+	billing := &testBillingMode{external: true, key: "sk-admin-9"}
+	e.svc = service.NewStepAdminService(service.StepAdminDeps{
+		Registry: e.reg, Repo: e.repo, Skills: e.lib, Models: e.models,
+		Credits: stepfake.Policy{Initial: 50}, Billing: billing, Audit: e.audit, Stats: e.stats,
+		Caller: &stepkit.GatewayCaller{Streamer: streamer}, Now: func() time.Time { return e.now },
+	})
+
+	list := e.create(t, builtinTrialReq())
+	trial := e.repo.Trials[e.repo.Enqueued[0]]
+	if list.Trials[0].Status != model.StepTrialQueued || trial.Frozen != 0 {
+		t.Fatalf("外部计费试跑应排队且冻结为 0：view=%+v row=%+v", list.Trials[0], trial)
+	}
+	e.handleAll(t)
+	trial = e.repo.Trials[e.repo.Enqueued[0]]
+	if trial.Status != model.StepTrialSucceeded || !trial.Passed || trial.Credits != 0 {
+		t.Fatalf("外部计费试跑应保留成功记录且扣费为 0：%+v", trial)
+	}
+	if _, ok := e.repo.Credits[stepActor]; ok || len(e.repo.LedgerOf(trial.ID)) != 0 {
+		t.Fatalf("外部计费不应创建账户或流水：credit=%+v ledger=%+v", e.repo.Credits[stepActor], e.repo.LedgerOf(trial.ID))
+	}
+	if keys := streamer.usedKeys(); len(keys) == 0 || keys[0] != "sk-admin-9" {
+		t.Fatalf("试跑应使用操作者的华龙 Key：%v", keys)
+	}
+	if users := billing.resolvedUsers(); len(users) == 0 || users[0] != stepActor {
+		t.Fatalf("试跑应解析操作者华龙 Key：%v", users)
 	}
 }
 

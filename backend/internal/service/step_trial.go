@@ -21,8 +21,9 @@ type trialDraft struct {
 }
 
 // CreateTrials 发起试跑：用候选方法在所选样例上各跑一遍，对比时再加一条「当前生效方法」，两条 compare_of 互指。
-// 试跑走 River 异步执行；费用从操作的管理员账户按预估冻结，结束按用量结算。
-// 环节不存在 68012；技能或版本不可用 68014；该环节已有进行中的试跑 68017；积分不足 40001。
+// 试跑走 River 异步执行；画布积分模式从操作账户按预估冻结并按用量结算，
+// 华龙账户结算时金额为零且费用由华龙账户按实际用量结算。
+// 环节不存在 68012；技能或版本不可用 68014；该环节已有进行中的试跑 68017；画布积分不足 40001。
 func (s *StepAdminService) CreateTrials(ctx context.Context, actorID uint64, key string, req *model.CreateStepTrialReq) (*model.StepTrialList, error) {
 	// 1. 环节、样例、候选、模型都在事务外校验清楚，事务里只做写入。
 	st, ok := s.reg.Get(key)
@@ -87,12 +88,21 @@ func (s *StepAdminService) CreateTrials(ctx context.Context, actorID uint64, key
 
 // insertTrials 在一个事务里写入试跑并冻结积分、入队。
 func (s *StepAdminService) insertTrials(ctx context.Context, actorID uint64, stepKey, sampleKey, modelKey string, drafts []trialDraft) ([]model.StepTrial, error) {
-	initial, err := s.credit.InitialCredits(ctx)
-	if err != nil {
-		return nil, err
+	external := externalBilling(s.billing)
+	initial := 0
+	var err error
+	if !external {
+		initial, err = s.credit.InitialCredits(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	total := 0
-	for _, d := range drafts {
+	for i := range drafts {
+		if external {
+			drafts[i].frozen = 0
+		}
+		d := drafts[i]
 		total += d.frozen
 	}
 	now := s.now()

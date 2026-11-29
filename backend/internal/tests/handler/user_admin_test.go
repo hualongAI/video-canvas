@@ -15,6 +15,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"video-canvas/internal/cache"
+	"video-canvas/internal/config"
 	. "video-canvas/internal/handler"
 	"video-canvas/internal/middleware"
 	"video-canvas/internal/model"
@@ -65,6 +66,10 @@ func (r *uaUserRepo) ResetPassword(_ context.Context, id uint64, hash string) er
 }
 
 func (r *uaUserRepo) GetByEmail(ctx context.Context, email string) (*model.User, error) {
+	return nil, repository.ErrNotFound
+}
+
+func (r *uaUserRepo) GetByHualongUserID(context.Context, int64) (*model.User, error) {
 	return nil, repository.ErrNotFound
 }
 
@@ -228,6 +233,7 @@ type uaEnv struct {
 	tokens map[int]string
 	usage  *uaUsageRepo     // 使用记录接口用的内存仓储
 	audits *uaAuditListRepo // 操作审计接口用的内存仓储
+	user   *UserHandler     // 登录 handler，用例里可以换华龙网关配置
 }
 
 type uaResp struct {
@@ -288,8 +294,14 @@ func newUAEnv(t *testing.T) *uaEnv {
 		}
 		env.tokens[int(id)] = tok
 	}
+	userHandler := NewUserHandler(userSvc)
+	env.user = userHandler
+	userHandler.SetUserGateway(service.NewUserGatewayService(&config.Gateway{
+		UserKeyEnabled: true,
+		BaseURL:        "https://api.hualong.test",
+	}, nil, nil), nil)
 	env.engine = router.New(gin.TestMode, uaJWTSecret, router.Handlers{
-		User: NewUserHandler(userSvc),
+		User: userHandler,
 		AdminUser: NewAdminUserHandler(service.NewAdminUserService(users, uaAudit{}, settings, service.WithAdminControls(service.AdminControls{
 			Credits: env.credit, Users: userSvc, Tasks: env.cancel, Conns: env.conns,
 		}))),
@@ -349,12 +361,55 @@ func TestAuth_Config(t *testing.T) {
 	if !d.RegisterEnabled || d.EmailVerifyRequired {
 		t.Fatalf("%+v", d)
 	}
+	// 充值入口默认指向主站控制台（recharge_url 未配置）；华龙登录未配置时本地密码登录保持可用
+	if !d.HualongBillingEnabled || d.HualongSiteURL != "https://api.hualong.test/dashboard" || d.HualongAuthEnabled || !d.LocalLoginEnabled {
+		t.Fatalf("华龙前端配置不对: %+v", d)
+	}
 	// 配好 SMTP 后要求验证码
 	env.smtp.row = &model.SMTPSetting{Host: "smtp.example.com", Port: 587, Enabled: true, Encryption: "starttls", FromAddress: "a@x.com"}
 	r = env.do(http.MethodGet, "/api/v1/auth/config", nil, 0)
 	_ = json.Unmarshal(r.Data, &d)
 	if !d.RegisterEnabled || !d.EmailVerifyRequired {
 		t.Fatalf("%+v", d)
+	}
+}
+
+// 华龙登录启用后只保留华龙登录：密码登录、注册、注册验证码接口全部拒绝，前端据 local_login_enabled=false 隐藏表单。
+func TestAuth_HualongOnlyDisablesLocalLogin(t *testing.T) {
+	env := newUAEnv(t)
+	env.user.SetUserGateway(service.NewUserGatewayService(&config.Gateway{
+		UserKeyEnabled: true, BaseURL: "https://api.hualong.test",
+		AuthClientID: "video-canvas", AuthClientSecret: "secret", AuthRedirectURI: "https://video.example/login/hualong",
+	}, nil, nil), nil)
+
+	r := env.do(http.MethodGet, "/api/v1/auth/config", nil, 0)
+	r.want(t, 200, 0)
+	var cfg model.AuthConfigView
+	_ = json.Unmarshal(r.Data, &cfg)
+	if !cfg.HualongAuthEnabled || cfg.LocalLoginEnabled || cfg.RegisterEnabled || cfg.EmailVerifyRequired {
+		t.Fatalf("华龙登录启用后应关闭本地登录与注册: %+v", cfg)
+	}
+
+	cases := []struct {
+		name, path string
+		body       any
+	}{
+		{"密码登录", "/api/v1/auth/login", map[string]any{"username": "tom", "password": "Str0ng-Pass"}},
+		{"注册", "/api/v1/auth/register", map[string]any{"username": "alice", "email": "a@b.com", "password": "Str0ng-Pass"}},
+		{"注册验证码", "/api/v1/auth/register/code", map[string]any{"email": "a@b.com"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newUAEnv(t)
+			env.user.SetUserGateway(service.NewUserGatewayService(&config.Gateway{
+				UserKeyEnabled: true, BaseURL: "https://api.hualong.test",
+				AuthClientID: "video-canvas", AuthClientSecret: "secret", AuthRedirectURI: "https://video.example/login/hualong",
+			}, nil, nil), nil)
+			r := env.do(http.MethodPost, tc.path, tc.body, 0)
+			if r.Code != service.ErrLocalLoginDisabled.Code || !strings.Contains(r.Msg, "华龙账号登录") {
+				t.Fatalf("%s 应被关闭: %+v", tc.path, r)
+			}
+		})
 	}
 }
 

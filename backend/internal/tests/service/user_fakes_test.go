@@ -60,6 +60,25 @@ func (r *fakeUserRepo) seed(u model.User) *model.User {
 }
 
 func (r *fakeUserRepo) GetByEmail(ctx context.Context, email string) (*model.User, error) {
+	for _, u := range r.users {
+		if u.Email != "" && strings.EqualFold(u.Email, email) {
+			cp := *u
+			return &cp, nil
+		}
+	}
+	return nil, repository.ErrNotFound
+}
+
+func (r *fakeUserRepo) GetByHualongUserID(_ context.Context, id int64) (*model.User, error) {
+	if err := r.errs["GetByHualongUserID"]; err != nil {
+		return nil, err
+	}
+	for _, u := range r.users {
+		if u.HualongUserID != nil && *u.HualongUserID == id {
+			cp := *u
+			return &cp, nil
+		}
+	}
 	return nil, repository.ErrNotFound
 }
 
@@ -110,6 +129,13 @@ func (r *fakeUserRepo) Update(_ context.Context, id uint64, fields map[string]an
 				} else {
 					u.MaxActiveTasks = nil
 				}
+			}
+			if v, ok := fields["hualong_user_id"].(int64); ok {
+				id := v
+				u.HualongUserID = &id
+			}
+			if v, ok := fields["email_verified_at"].(time.Time); ok {
+				u.EmailVerifiedAt = &v
 			}
 			r.updates = append(r.updates, fields)
 			return nil

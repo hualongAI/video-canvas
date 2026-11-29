@@ -7,6 +7,7 @@ import { DRAMA_ERR, dramaErrorMessage, isDramaError } from "@/api/drama/errors";
 import type { EpisodeSummary } from "@/api/drama/type";
 import { confirm } from "@/components/admin-ui/confirm-dialog";
 import { Button } from "@/components/ui/button";
+import { useBillingStore } from "@/store/billing";
 import { useDramaJobsStore } from "@/store/drama";
 import { useDramaSegmentsStore } from "@/store/drama-segments";
 import { storyboardStart } from "@/utils/drama/episode-cards";
@@ -95,11 +96,17 @@ export function StoryboardButton({
   onStart: () => void;
 }) {
   const { drama } = useWorkspace();
-  const estimate = useEstimate(drama.id, {
-    step: "storyboard",
-    episodes: [episode.no],
-    maxSeconds,
-  });
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
+  const estimate = useEstimate(
+    drama.id,
+    hualongBillingEnabled
+      ? null
+      : {
+          step: "storyboard",
+          episodes: [episode.no],
+          maxSeconds,
+        },
+  );
   return (
     <Button
       variant="outline"
@@ -110,7 +117,7 @@ export function StoryboardButton({
     >
       {busy && <Loader2 className="animate-spin" />}
       {label}
-      {estimate.status === "ready" && (
+      {!hualongBillingEnabled && estimate.status === "ready" && (
         <>
           <span aria-hidden>·</span>
           <span className="text-credit tabular-nums">{estimate.credits}</span>

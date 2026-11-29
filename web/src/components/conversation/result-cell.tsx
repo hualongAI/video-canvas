@@ -3,10 +3,12 @@ import { CircleAlert, Download, ImagePlus, Music, Play, RotateCw } from "lucide-
 
 import type { RecordDto } from "@/api/conversation/type";
 import type { TaskOutput } from "@/api/generation-task/type";
+import { HualongErrorAction } from "@/components/billing/hualong-error-action";
 import { MediaPreview, VideoPoster } from "@/components/canvas/media-preview";
 import { GenerationStatus } from "@/components/generation-status";
 import { SoonTip } from "@/components/home/soon";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import { useTask } from "@/store/tasks";
 import { useNow } from "@/hooks/use-now";
 import { cellNeedsClock, deriveCell } from "@/utils/conversation/cell";
@@ -70,6 +72,7 @@ export function ResultCell({
   const audio = record.kind === "audio";
   /** 视频封面是否已就绪：就绪后播放按钮才和封面一起淡入 */
   const [posterSettled, setPosterSettled] = useState(false);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const doneOutput = cell.kind === "done" ? cell.output : null;
   const mediaType =
     doneOutput?.media_type === "image" || doneOutput?.media_type === "video"
@@ -101,6 +104,7 @@ export function ResultCell({
           <div className="grid justify-items-center">
             <CircleAlert className="mb-1 size-4" />
             提交失败：{cell.message}
+            <HualongErrorAction message={cell.message} className="mt-2" />
             {retry}
           </div>
         </div>
@@ -131,7 +135,12 @@ export function ResultCell({
     case "failed":
       return (
         <GenerationStatus
-          view={{ phase: "failed", message: cell.message, refunded: true, taskRef: cell.taskRef }}
+          view={{
+            phase: "failed",
+            message: cell.message,
+            refunded: !hualongBillingEnabled,
+            taskRef: cell.taskRef,
+          }}
           onRetry={() => onRetry(index)}
           className={cn("rounded-xl", size)}
           style={frame}
@@ -141,7 +150,9 @@ export function ResultCell({
       return (
         <div className={cn(PLACEHOLDER, size)} style={frame}>
           <div className="grid justify-items-center">
-            已取消 · {cell.refunded ? "积分已退回" : "积分不退回"}
+            {hualongBillingEnabled
+              ? "已取消"
+              : `已取消 · ${cell.refunded ? "积分已退回" : "积分不退回"}`}
             {retry}
           </div>
         </div>

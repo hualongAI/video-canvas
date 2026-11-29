@@ -53,6 +53,11 @@ const (
 	taskMsgTimeout         = "生成超时，积分已退回"
 	// taskMsgQueueTimeout 用于一直在排队、从没调用过上游就超时的任务（渠道同时生成数已满，排了很久）
 	taskMsgQueueTimeout = "排队超时，积分已退回"
+
+	taskMsgExternalTimeout       = "生成超时，费用由华龙账户按实际用量结算"
+	taskMsgExternalQueueTimeout  = "排队超时，未产生模型调用费用"
+	taskMsgExternalCancelPending = "已取消，未产生模型调用费用"
+	taskMsgExternalCancelStarted = "已取消，已产生的费用由华龙账户结算"
 )
 
 const (
@@ -94,6 +99,7 @@ type GenerationTaskDeps struct {
 	Config      config.AI
 	Limits      TaskLimits        // 初始积分与并发上限的运行时来源（系统设置 + 单用户覆盖）；为 nil 时只用 Config
 	Covers      CanvasCoverSetter // 任务成功时把第一张生成的图写成画布封面；为 nil 时不写
+	Billing     BillingMode       // 外部计费模式（华龙账户结算）；为 nil 时沿用画布积分
 }
 
 // GenerationTaskOption 用于替换可注入的部分（主要给测试用）。
@@ -109,7 +115,8 @@ func WithTaskClock(now func() time.Time) GenerationTaskOption {
 	return func(s *GenerationTaskService) { s.now = now }
 }
 
-// GenerationTaskService 负责任务的提交、取消、查询、状态迁移与积分事务，并实现 provider.TaskStore。
+// GenerationTaskService 负责任务的提交、取消、查询、状态迁移与积分事务，并实现 provider.TaskStore；
+// 华龙账户结算模式下保留任务状态与调用记录，但不操作画布积分。
 // worker（internal/provider/worker）只通过本服务导出的迁移方法改变任务状态，自己不碰事务和积分。
 type GenerationTaskService struct {
 	repo        GenerationTaskRepo
@@ -121,6 +128,7 @@ type GenerationTaskService struct {
 	limits      TaskLimits
 	covers      CanvasCoverSetter
 	observer    GenerationTaskObserver
+	billing     BillingMode
 
 	validateInput func(kind string, caps modelcfg.Capabilities, input map[string]any) (map[string]any, []modelcfg.FieldError)
 	now           func() time.Time
@@ -144,6 +152,7 @@ func NewGenerationTaskService(deps GenerationTaskDeps, opts ...GenerationTaskOpt
 		cfg:           deps.Config,
 		limits:        deps.Limits,
 		covers:        deps.Covers,
+		billing:       deps.Billing,
 		validateInput: modelcfg.ValidateInput,
 		now:           time.Now,
 	}

@@ -37,6 +37,8 @@ type UserTx interface {
 	GetByID(ctx context.Context, id uint64) (*model.User, error)
 	// GetByEmail 按邮箱查询用户（卫星登录用），不存在返回 ErrNotFound。
 	GetByEmail(ctx context.Context, email string) (*model.User, error)
+	// GetByHualongUserID 按华龙稳定 ID 查询，未绑定时返回 ErrNotFound。
+	GetByHualongUserID(ctx context.Context, id int64) (*model.User, error)
 	// Update 按 id 更新指定字段，用户不存在返回 ErrNotFound。
 	Update(ctx context.Context, id uint64, fields map[string]any) error
 }

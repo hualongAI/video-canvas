@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import {
   charsLabel,
   durationLabel,
@@ -28,12 +29,13 @@ import { useWorkspace } from "./context";
 const DEBOUNCE_MS = 300;
 
 /** 继续规划的预估：终点变化后停 300ms 才请求，旧请求的结果作废 */
-function useContinueEstimate(dramaId: string, rangeEnd: number) {
+function useContinueEstimate(dramaId: string, rangeEnd: number, enabled: boolean) {
   const [done, setDone] = useState<{
     rangeEnd: number;
     value: SourceEstimate | { error: string };
   } | null>(null);
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     const timer = setTimeout(() => {
       estimatePlanning(dramaId, rangeEnd)
@@ -47,8 +49,8 @@ function useContinueEstimate(dramaId: string, rangeEnd: number) {
       active = false;
       clearTimeout(timer);
     };
-  }, [dramaId, rangeEnd]);
-  return done?.rangeEnd === rangeEnd ? done.value : null;
+  }, [dramaId, enabled, rangeEnd]);
+  return enabled && done?.rangeEnd === rangeEnd ? done.value : null;
 }
 
 /** 对话框主体：每次打开重新挂载，选择回到「全部剩余」 */
@@ -61,13 +63,14 @@ export function ContinueBody({ onClose }: { onClose: () => void }) {
   const [draft, setDraft] = useState(String(Math.min(total, drama.rangeEnd + 120)));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
 
   const typed = Number(draft);
   const to = normalizeRangeEnd(Math.max(typed, from), total);
   /** 0 = 全部：后端把 0 归一为单元总数 */
   const rangeEnd = all ? 0 : to;
   const end = all ? total : to;
-  const estimate = useContinueEstimate(drama.id, rangeEnd);
+  const estimate = useContinueEstimate(drama.id, rangeEnd, !hualongBillingEnabled);
   const est = estimate && !("error" in estimate) ? estimate : null;
   const perUnit = total > 0 ? drama.sourceChars / total : 0;
 
@@ -145,17 +148,19 @@ export function ContinueBody({ onClose }: { onClose: () => void }) {
             </>
           )}
         </span>
-        <span className="shrink-0 text-xs tabular-nums">
-          {est ? (
-            <>
-              约 <b className="text-credit text-sm">{est.credits.toLocaleString("en-US")}</b> 积分
-            </>
-          ) : estimate && "error" in estimate ? (
-            <span className="text-destructive">{estimate.error}</span>
-          ) : (
-            <span className="text-muted-foreground">估算中…</span>
-          )}
-        </span>
+        {!hualongBillingEnabled && (
+          <span className="shrink-0 text-xs tabular-nums">
+            {est ? (
+              <>
+                约 <b className="text-credit text-sm">{est.credits.toLocaleString("en-US")}</b> 积分
+              </>
+            ) : estimate && "error" in estimate ? (
+              <span className="text-destructive">{estimate.error}</span>
+            ) : (
+              <span className="text-muted-foreground">估算中…</span>
+            )}
+          </span>
+        )}
       </div>
 
       {error && (

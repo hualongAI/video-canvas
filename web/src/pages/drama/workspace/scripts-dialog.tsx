@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import { useDramaJobsStore } from "@/store/drama";
 import {
   defaultScriptSelection,
@@ -54,11 +55,12 @@ export function ScriptsBody({
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
 
   const submit = scriptSubmit(selected, drama.episodes);
   const estimate = useEstimate(
     drama.id,
-    submit.ok ? { step: "scripts", episodes: selected } : null,
+    !hualongBillingEnabled && submit.ok ? { step: "scripts", episodes: selected } : null,
   );
   /** 衔接缺口：估价接口返回了就用它，还没回来先用本地算的（同一口径） */
   const gaps =
@@ -158,17 +160,19 @@ export function ScriptsBody({
             </>
           )}
         </div>
-        <div className="shrink-0 text-xs tabular-nums">
-          {estimate.status === "ready" ? (
-            <>
-              约 <b className="text-credit text-sm">{estimate.credits}</b> 积分
-            </>
-          ) : estimate.status === "loading" ? (
-            <span className="text-muted-foreground">估算中…</span>
-          ) : estimate.status === "error" ? (
-            <span className="text-destructive">{estimate.message}</span>
-          ) : null}
-        </div>
+        {!hualongBillingEnabled && (
+          <div className="shrink-0 text-xs tabular-nums">
+            {estimate.status === "ready" ? (
+              <>
+                约 <b className="text-credit text-sm">{estimate.credits}</b> 积分
+              </>
+            ) : estimate.status === "loading" ? (
+              <span className="text-muted-foreground">估算中…</span>
+            ) : estimate.status === "error" ? (
+              <span className="text-destructive">{estimate.message}</span>
+            ) : null}
+          </div>
+        )}
       </div>
 
       {error && (

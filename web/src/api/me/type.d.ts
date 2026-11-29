@@ -19,6 +19,8 @@ export interface BackendMeDto {
   created_at: string;
   /** 邮箱验证时间（ISO）；null 表示没验证过 */
   email_verified_at: string | null;
+  /** 是否已绑定华龙账号；华龙计费模式下决定能否读取余额 */
+  hualong_bound: boolean;
 }
 
 /** 当前登录用户的资料 */
@@ -39,6 +41,8 @@ export interface MeDto {
   createdAt: string;
   /** 邮箱验证时间（ISO）；null 表示没验证过 */
   emailVerifiedAt: string | null;
+  /** 是否已绑定华龙账号 */
+  hualongBound: boolean;
 }
 
 /** 后端 GET /me/stats 的原始结构 */

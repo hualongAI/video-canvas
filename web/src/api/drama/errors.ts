@@ -1,4 +1,5 @@
 import { ApiError } from "@/utils/requests/request";
+import { preferHualongErrorMessage } from "@/utils/billing/errors";
 
 /** 短剧业务错误码（后端 errcode 67xxx 号段，契约 §8） */
 export const DRAMA_ERR = {
@@ -117,6 +118,12 @@ export function dramaErrorMessage(error: unknown, fallback = "操作失败，请
   if (!(error instanceof ApiError)) return fallback;
   const code = typeof error.code === "number" ? error.code : 0;
   const local = FALLBACK[code];
+  const billing = preferHualongErrorMessage(
+    error.message,
+    local ?? (error.message || fallback),
+    error.status,
+  );
+  if (billing !== (local ?? (error.message || fallback))) return billing;
   if (MSG_FIRST.has(code)) return error.message || local;
   return local ?? (error.message || fallback);
 }
@@ -124,6 +131,11 @@ export function dramaErrorMessage(error: unknown, fallback = "操作失败，请
 /** 进度卡上失败任务的说明：67xxx 用本地文案（67006 / 67002 后端 Msg 优先），其余用后端 Msg */
 export function jobFailureMessage(job: { errorCode: number; errorMessage: string }): string {
   const local = FALLBACK[job.errorCode];
+  const billing = preferHualongErrorMessage(
+    job.errorMessage,
+    local ?? (job.errorMessage || "任务失败"),
+  );
+  if (billing !== (local ?? (job.errorMessage || "任务失败"))) return billing;
   if (job.errorCode === DRAMA_ERR.stepNotReady || job.errorCode === DRAMA_ERR.sourceInvalid) {
     return job.errorMessage || local;
   }

@@ -1,7 +1,8 @@
 // 本文件是出片前的提示词转写：H3 这类模型有自己的写法（<Picture N> 标签、六段式），
 // 原稿（Seedance 写法，代码拼出）交给文本模型转写，输出不合格时带校验反馈重写一次。
 // 转写稿按格式存在脚本上，原稿指纹变了就过期，出片时自动重新转写；转写稿可以手改。
-// 扣费按文本模型实际用量，和转写稿写回在同一个事务里：转写失败不扣。
+// 画布积分模式按文本模型实际用量扣费，和转写稿写回在同一个事务里；华龙账户结算时金额为零，
+// 费用由华龙账户按实际用量结算。
 package service
 
 import (
@@ -107,7 +108,8 @@ func (s *MarketingService) ensureAdapted(ctx context.Context, userID uint64, c *
 	return out, nil
 }
 
-// callAdapt 调文本模型转写，最多两次：第一次不合格时把校验原因交给模型修正；只收通过校验那一次的钱。
+// callAdapt 调文本模型转写，最多两次：第一次不合格时把校验原因交给模型修正；
+// 画布积分模式只收通过校验那一次，华龙账户结算时画布应收为零。
 func (s *MarketingService) callAdapt(ctx context.Context, userID uint64, textModel string, in marketing.AdaptInput, reserve int) (string, int, error) {
 	snap, err := s.pickTextModel(ctx, textModel, needAny)
 	if err != nil {
@@ -123,7 +125,7 @@ func (s *MarketingService) callAdapt(ctx context.Context, userID uint64, textMod
 		if err != nil {
 			return "", 0, err
 		}
-		res, err := s.caller.Complete(callCtx, snap, []llmgateway.Message{{Role: "user", Text: prompt}})
+		res, err := completeBillableText(callCtx, s.caller, s.billing, userID, snap, []llmgateway.Message{{Role: "user", Text: prompt}})
 		if err != nil {
 			// 上游返回了错误就带出原文；没有原文（网络断开、超时）用统一文案
 			logger.Warn("营销出片转写调用失败", zap.String("model", snap.Model.Key), zap.Error(err))
@@ -136,7 +138,11 @@ func (s *MarketingService) callAdapt(ctx context.Context, userID uint64, textMod
 		out, err := marketing.DecodeAdapt(res.Text)
 		if err == nil {
 			if err = marketing.ValidateAdapt(in, out); err == nil {
-				return out, adaptCost(snap, utf8.RuneCountInString(prompt), res), nil
+				credits := adaptCost(snap, utf8.RuneCountInString(prompt), res)
+				if externalBilling(s.billing) {
+					credits = 0
+				}
+				return out, credits, nil
 			}
 		}
 		in.ValidationError = err.Error()
@@ -154,8 +160,11 @@ func adaptEstimate(snap *provider.Snapshot, in marketing.AdaptInput) int {
 }
 
 // checkAdaptBalance 调模型前检查可用积分（余额减冻结）够不够「转写预估 + reserve」；不够返回积分不足，不调模型。
-// 没有账户时按新账户初始积分惰性建立。
+// 没有账户时按新账户初始积分惰性建立；华龙账户结算时直接跳过。
 func (s *MarketingService) checkAdaptBalance(ctx context.Context, userID uint64, snap *provider.Snapshot, in marketing.AdaptInput, reserve int) error {
+	if externalBilling(s.billing) {
+		return nil
+	}
 	need := adaptEstimate(snap, in) + reserve
 	if need <= 0 {
 		return nil
@@ -181,6 +190,9 @@ func (s *MarketingService) checkAdaptBalance(ctx context.Context, userID uint64,
 
 // saveAdaptation 在锁住脚本的事务里存下一份转写稿并扣转写费。
 func (s *MarketingService) saveAdaptation(ctx context.Context, userID, scriptID uint64, promptFormat string, a model.MarketingAdaptation, credits int, note string) error {
+	if externalBilling(s.billing) {
+		credits = 0
+	}
 	return s.repo.WithTx(ctx, func(tx repository.MarketingTx) error {
 		sc, err := tx.Script(ctx, userID, scriptID, true)
 		if err != nil {

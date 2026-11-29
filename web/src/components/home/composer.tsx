@@ -31,6 +31,7 @@ import { useRemoteModels } from "@/hooks/use-models";
 import { TAP } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { useComposerStore } from "@/store/composer";
+import { useBillingStore } from "@/store/billing";
 import { useCreditsStore } from "@/store/credits";
 import { evaluateSend } from "@/utils/conversation/submission";
 
@@ -74,6 +75,7 @@ export function Composer({
   const setText = useComposerStore((state) => state.setText);
   const available = useCreditsStore((state) => state.credits?.available ?? null);
   const refreshCredits = useCreditsStore((state) => state.refresh);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
 
   const { models, status } = useRemoteModels(mode);
   /** 记住的模型已下线或没记过：取清单第一个（后台的排序） */
@@ -92,15 +94,24 @@ export function Composer({
   const current = CREATION_MODES.find((item) => item.id === mode) ?? CREATION_MODES[0];
 
   const state = useMemo(
-    () => evaluateSend({ model, text, params, refs, available, sending }),
-    [model, text, params, refs, available, sending],
+    () =>
+      evaluateSend({
+        model,
+        text,
+        params,
+        refs,
+        available,
+        sending,
+        ignoreBalance: hualongBillingEnabled,
+      }),
+    [model, text, params, refs, available, sending, hualongBillingEnabled],
   );
-  const showCredits = model && state.creditsTotal > 0;
+  const showCredits = !hualongBillingEnabled && model && state.creditsTotal > 0;
 
   /** 余额没拿到时拉一次：发送前要知道够不够 */
   useEffect(() => {
-    if (available === null) void refreshCredits();
-  }, [available, refreshCredits]);
+    if (!hualongBillingEnabled && available === null) void refreshCredits();
+  }, [available, hualongBillingEnabled, refreshCredits]);
 
   /** 输入框随内容长高，到 MAX_HEIGHT 为止 */
   useLayoutEffect(() => {

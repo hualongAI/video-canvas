@@ -36,9 +36,10 @@ const meSecret = "me-handler-secret"
 
 // meHRepo 同时实现 service.UserRepo（鉴权状态查询）与 service.MeRepo。
 type meHRepo struct {
-	mu     sync.Mutex
-	users  map[uint64]*model.User
-	ledger []model.MeLedgerItem
+	mu      sync.Mutex
+	users   map[uint64]*model.User
+	ledger  []model.MeLedgerItem
+	secrets map[string]bool
 }
 
 func (r *meHRepo) GetByID(_ context.Context, id uint64) (*model.User, error) {
@@ -52,6 +53,9 @@ func (r *meHRepo) GetByID(_ context.Context, id uint64) (*model.User, error) {
 	return &cp, nil
 }
 func (r *meHRepo) GetByUsername(context.Context, string) (*model.User, error) {
+	return nil, repository.ErrNotFound
+}
+func (r *meHRepo) GetByHualongUserID(context.Context, int64) (*model.User, error) {
 	return nil, repository.ErrNotFound
 }
 func (r *meHRepo) Update(_ context.Context, id uint64, fields map[string]any) error {
@@ -107,6 +111,11 @@ func (r *meHRepo) CountLedger(_ context.Context, userID uint64, _ []string) (int
 	}
 	return int64(len(r.ledger)), nil
 }
+func (r *meHRepo) HasSecret(_ context.Context, name string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.secrets[name], nil
+}
 
 type meHCanvas struct{}
 
@@ -160,7 +169,7 @@ func newMeHEnv(t *testing.T) *meHEnv {
 	repo := &meHRepo{users: map[uint64]*model.User{
 		1: {BaseModel: model.BaseModel{ID: 1, CreatedAt: time.Now().AddDate(-1, 0, 0)}, Username: "alice", Role: model.RoleUser, Status: model.UserStatusActive, Password: mustBcrypt(t, "Old-Pass-2025")},
 		2: {BaseModel: model.BaseModel{ID: 2, CreatedAt: time.Now()}, Username: "bob", Role: model.RoleUser, Status: model.UserStatusActive, Password: mustBcrypt(t, "Bob-Pass-2025")},
-	}}
+	}, secrets: map[string]bool{}}
 	store := &meHStore{objects: map[string][]byte{}}
 	conns := &meHConns{}
 	userSvc := service.NewUserService(service.UserDeps{Repo: repo, Cache: cache.NewUserCache(nil), JWTSecret: meSecret, JWTIssuer: "test", JWTExpireHours: 1})
@@ -239,10 +248,13 @@ func TestMeHandler_GetAndPatch(t *testing.T) {
 	r.want(t, 200, 0)
 	var v map[string]any
 	_ = json.Unmarshal(r.Data, &v)
-	for _, k := range []string{"id", "username", "nickname", "email", "role", "avatar_url", "created_at", "email_verified_at"} {
+	for _, k := range []string{"id", "username", "nickname", "email", "role", "avatar_url", "created_at", "email_verified_at", "hualong_bound"} {
 		if _, ok := v[k]; !ok {
 			t.Fatalf("MeView 缺字段 %s：%s", k, r.Raw)
 		}
+	}
+	if v["hualong_bound"] != false {
+		t.Fatalf("未绑定华龙时应为 false：%s", r.Raw)
 	}
 	e.json(http.MethodGet, "/api/v1/me", nil, "").want(t, 401, errcode.ErrUnauthorized.Code)
 
@@ -253,6 +265,28 @@ func TestMeHandler_GetAndPatch(t *testing.T) {
 	e.json(http.MethodPatch, "/api/v1/me", map[string]any{"nickname": strings.Repeat("a", 33)}, e.token).want(t, 400, errcode.ErrInvalidParams.Code)
 	e.json(http.MethodPatch, "/api/v1/me", map[string]any{"nickname": "a\nb"}, e.token).want(t, 400, errcode.ErrInvalidParams.Code)
 	e.json(http.MethodPatch, "/api/v1/me", "oops", e.token).want(t, 400, errcode.ErrInvalidParams.Code)
+}
+
+func TestMeHandler_HualongBoundRequiresIdentityAndStoredKey(t *testing.T) {
+	e := newMeHEnv(t)
+	hualongID := int64(42)
+	e.repo.users[1].HualongUserID = &hualongID
+
+	r := e.json(http.MethodGet, "/api/v1/me", nil, e.token)
+	r.want(t, 200, 0)
+	var view model.MeView
+	_ = json.Unmarshal(r.Data, &view)
+	if view.HualongBound {
+		t.Fatalf("只有身份没有密钥时不应显示已绑定：%s", r.Raw)
+	}
+
+	e.repo.secrets[service.UserGatewaySecretName(1)] = true
+	r = e.json(http.MethodPatch, "/api/v1/me", map[string]any{"nickname": "小爱"}, e.token)
+	r.want(t, 200, 0)
+	_ = json.Unmarshal(r.Data, &view)
+	if !view.HualongBound {
+		t.Fatalf("身份和密钥都存在时应显示已绑定：%s", r.Raw)
+	}
 }
 
 func TestMeHandler_ChangePassword(t *testing.T) {

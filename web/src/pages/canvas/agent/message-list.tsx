@@ -19,6 +19,7 @@ import { runStatusText } from "@/constants/agent";
 import type { AgentController } from "@/hooks/use-agent-controller";
 import { DURATION, EASE_OUT, SPRING } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import { describePageContext } from "@/utils/admin/assistant/page-context";
 import { parseMessage } from "@/utils/agent/chips";
 import { contextUsage, formatTokens } from "@/utils/agent/context-usage";
@@ -645,6 +646,7 @@ function StatusCard({
   ctl: AgentController;
 }) {
   const text = runStatusText(item.status, item.title, item.hint);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const canResume = ["interrupted", "budget_exhausted", "step_limit", "timeout"].includes(
     item.status,
   );
@@ -659,7 +661,7 @@ function StatusCard({
       actions={
         resumable && (
           <>
-            {item.status === "budget_exhausted" && (
+            {!hualongBillingEnabled && item.status === "budget_exhausted" && (
               <Button size="sm" variant="outline" onClick={() => void ctl.resume(item.runId, 20)}>
                 追加 20 积分并继续
               </Button>

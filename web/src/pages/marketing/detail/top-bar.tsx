@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { useMarketingOptions } from "@/hooks/use-marketing-options";
 import { cn } from "@/lib/utils";
 import { CreditsPill } from "@/pages/canvas/chrome/top-right-bar";
+import { useBillingStore } from "@/store/billing";
 import { platformName, STEP_NAME } from "@/utils/marketing/options";
 import { methodLabel, renderAllState } from "@/utils/marketing/script";
 import { splitStepLevels, STEP_STATUS_LABEL } from "@/utils/marketing/status";
@@ -114,7 +115,8 @@ export function TopBar({
   onComposer: () => void;
 }) {
   const { platforms } = useMarketingOptions();
-  const all = round ? renderAllState(round, available) : null;
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
+  const all = round ? renderAllState(round, hualongBillingEnabled ? null : available) : null;
   const settings = round?.settings;
   const PlatformIcon = settings
     ? (PLATFORM_ICON[settings.platform] ?? PLATFORM_ICON.generic)
@@ -234,7 +236,9 @@ export function TopBar({
         >
           {actions.busy[`render-all:${round.id}`] ? <Loader2 className="animate-spin" /> : <Play />}
           全部出片
-          <span className="tabular-nums opacity-70">✦{all.credits}</span>
+          {!hualongBillingEnabled && (
+            <span className="tabular-nums opacity-70">✦{all.credits}</span>
+          )}
         </Button>
       )}
       <Button

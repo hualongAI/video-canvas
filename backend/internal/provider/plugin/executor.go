@@ -367,7 +367,7 @@ func (e *Executor) check(ctx context.Context, rt *provider.ChannelRuntime, draft
 	if rt == nil {
 		return nil, terminalErr(codeInvalidSnapshot, "缺少渠道运行时", nil)
 	}
-	o, err := e.newOperation(ctx, rt, nil, provider.TaskRef{})
+	o, err := e.newOperation(ctx, rt, nil, provider.TaskRef{UseChannelKey: true})
 	if err != nil {
 		return nil, err
 	}
@@ -407,7 +407,7 @@ func (e *Executor) Import(ctx context.Context, rt *provider.ChannelRuntime, args
 	if rt == nil {
 		return nil, terminalErr(codeInvalidSnapshot, "缺少渠道运行时", nil)
 	}
-	o, err := e.newOperation(ctx, rt, nil, provider.TaskRef{})
+	o, err := e.newOperation(ctx, rt, nil, provider.TaskRef{UseChannelKey: true})
 	if err != nil {
 		return nil, err
 	}
@@ -664,7 +664,7 @@ func (o *operation) classifyHTTPError(ctx context.Context, resp hookResponse) er
 				if msg := clipUpstream(o.red.str(c.Message)); msg != "" {
 					upstream = msg
 				}
-				return &provider.Error{Class: c.Class, Code: c.Code, Message: c.Message, Upstream: upstream}
+				return &provider.Error{Class: c.Class, Code: c.Code, Message: c.Message, Upstream: o.callerKeyHTTPMessage(resp.Status, upstream)}
 			}
 		}
 	}
@@ -673,15 +673,15 @@ func (o *operation) classifyHTTPError(ctx context.Context, resp hookResponse) er
 	if strings.Contains(text, "balance") || strings.Contains(text, "insufficient") ||
 		strings.Contains(text, "quota") || strings.Contains(text, "credit") ||
 		strings.Contains(text, "余额") || strings.Contains(text, "额度") {
-		return &provider.Error{Class: provider.ClassProviderBalance, Code: code, Message: "上游余额或额度不足", Upstream: upstream}
+		return &provider.Error{Class: provider.ClassProviderBalance, Code: code, Message: "上游余额或额度不足", Upstream: o.callerKeyHTTPMessage(resp.Status, upstream)}
 	}
 	if resp.Status == http.StatusTooManyRequests || resp.Status >= 500 {
 		e := retryableErr(code, "上游暂时不可用", nil)
-		e.Upstream = upstream
+		e.Upstream = o.callerKeyHTTPMessage(resp.Status, upstream)
 		return e
 	}
 	e := terminalErr(code, "上游拒绝请求", nil)
-	e.Upstream = upstream
+	e.Upstream = o.callerKeyHTTPMessage(resp.Status, upstream)
 	return e
 }
 

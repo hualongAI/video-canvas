@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -33,6 +34,10 @@ func (h *MeHandler) Get(c *gin.Context) {
 		response.Fail(c, err)
 		return
 	}
+	if err := h.decorateHualongBound(c.Request.Context(), currentUserID(c), v); err != nil {
+		response.Fail(c, err)
+		return
+	}
 	response.OK(c, v)
 }
 
@@ -44,6 +49,10 @@ func (h *MeHandler) Patch(c *gin.Context) {
 	}
 	v, err := h.svc.UpdateProfile(c.Request.Context(), currentUserID(c), &req)
 	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	if err := h.decorateHualongBound(c.Request.Context(), currentUserID(c), v); err != nil {
 		response.Fail(c, err)
 		return
 	}
@@ -89,6 +98,10 @@ func (h *MeHandler) UploadAvatar(c *gin.Context) {
 			response.Fail(c, err)
 			return
 		}
+		if err := h.decorateHualongBound(c.Request.Context(), currentUserID(c), v); err != nil {
+			response.Fail(c, err)
+			return
+		}
 		response.OK(c, v)
 		return
 	}
@@ -101,7 +114,21 @@ func (h *MeHandler) DeleteAvatar(c *gin.Context) {
 		response.Fail(c, err)
 		return
 	}
+	if err := h.decorateHualongBound(c.Request.Context(), currentUserID(c), v); err != nil {
+		response.Fail(c, err)
+		return
+	}
 	response.OK(c, v)
+}
+
+// decorateHualongBound 给所有返回 MeView 的接口补齐华龙绑定状态。
+func (h *MeHandler) decorateHualongBound(ctx context.Context, userID uint64, view *model.MeView) error {
+	bound, err := h.svc.HualongBound(ctx, userID)
+	if err != nil {
+		return err
+	}
+	view.HualongBound = bound
+	return nil
 }
 
 // ChangePassword 修改密码（PUT /me/password），成功返回给当前设备续签的 token。

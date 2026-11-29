@@ -39,6 +39,8 @@ export type SendArgs = {
   available: number | null;
   /** 是否正在发送：发送期间不能重复提交 */
   sending: boolean;
+  /** 华龙计费模式跳过画布积分余额的前端拦截，交给后端判断华龙余额 */
+  ignoreBalance?: boolean;
 };
 
 /** 发送前的判断结果 */
@@ -127,7 +129,7 @@ export function evaluateSend(args: SendArgs): SendState {
   const result = { input: built.input, count, creditsEach, creditsTotal };
 
   // 5. 余额：拿到了余额又不够才拦；还没拿到时交给后端兜底
-  if (available !== null && creditsTotal > available)
+  if (!args.ignoreBalance && available !== null && creditsTotal > available)
     return blocked(`余额不足（需 ${creditsTotal}，可用 ${available}）`, "bad", result);
 
   return { canSend: true, hint: null, tone: null, ...result };

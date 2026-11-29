@@ -8,6 +8,7 @@ import type {
 } from "@/api/conversation/type";
 import { cancelGenerationTask, createGenerationTask } from "@/api/generation-task";
 import type { CreateTaskItem, CreateTaskRequest, TaskView } from "@/api/generation-task/type";
+import { useBillingStore } from "@/store/billing";
 import { useCreditsStore } from "@/store/credits";
 import { useTasksStore } from "@/store/tasks";
 import { cancelableTaskIds } from "@/utils/tasks/status";
@@ -38,7 +39,9 @@ export function acceptTasks(views: ReadonlyArray<TaskView | null | undefined>) {
   for (const view of views) {
     if (view) handleTaskView(view, "reconcile");
   }
-  void useCreditsStore.getState().refresh();
+  const billing = useBillingStore.getState();
+  if (billing.hualongBillingEnabled) void billing.refreshBalance();
+  else void useCreditsStore.getState().refresh();
 }
 
 /**

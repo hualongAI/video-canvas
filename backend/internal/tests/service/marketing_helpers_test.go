@@ -261,22 +261,24 @@ func mktVideoSnapshot() *provider.Snapshot {
 
 // mktEnv 汇总一次测试用到的服务与 fake。
 type mktEnv struct {
-	t        *testing.T
-	db       *gorm.DB
-	repo     *repository.MarketingRepository
-	taskRepo *repository.GenerationTaskRepository
-	svc      *MarketingService
-	taskSvc  *GenerationTaskService
-	models   *stepfake.Models
-	caller   *mktCaller
-	assets   *mktAssets
-	canvases *mktCanvases
-	queue    *mktQueue
-	bc       *fakeTaskBroadcaster
-	user     uint64
-	initial  int
-	reg      *stepkit.Registry
-	resolver *stepkit.Resolver
+	t         *testing.T
+	db        *gorm.DB
+	repo      *repository.MarketingRepository
+	taskRepo  *repository.GenerationTaskRepository
+	svc       *MarketingService
+	taskSvc   *GenerationTaskService
+	models    *stepfake.Models
+	caller    *mktCaller
+	assets    *mktAssets
+	canvases  *mktCanvases
+	queue     *mktQueue
+	bc        *fakeTaskBroadcaster
+	user      uint64
+	initial   int
+	reg       *stepkit.Registry
+	resolver  *stepkit.Resolver
+	billing   BillingMode
+	svcCaller stepkit.Caller
 }
 
 // newMktEnv 组装环境：文本模型 text-a（能看图、能看视频，每次调用 2 积分），视频模型 video-a；用户初始积分 initial。
@@ -485,7 +487,30 @@ func wantMktCode(t *testing.T, err error, code int) {
 
 // rebuild 用当前依赖重新组装营销服务（换截帧能力时用），并重新挂上任务观察者。
 func (e *mktEnv) rebuild(frames MarketingFrames) {
-	e.svc = NewMarketingService(MarketingDeps{Repo: e.repo, Steps: e.reg, Resolver: e.resolver, Caller: e.caller, Models: e.models, Assets: e.assets,
-		Tasks: e.taskSvc, Canvases: e.canvases, Frames: frames, Credits: stepfake.Policy{Initial: e.initial}, Broadcaster: e.bc})
+	caller := e.svcCaller
+	if caller == nil {
+		caller = e.caller
+	}
+	e.svc = NewMarketingService(MarketingDeps{Repo: e.repo, Steps: e.reg, Resolver: e.resolver, Caller: caller, Models: e.models, Assets: e.assets,
+		Tasks: e.taskSvc, Canvases: e.canvases, Frames: frames, Credits: stepfake.Policy{Initial: e.initial}, Billing: e.billing, Broadcaster: e.bc})
 	e.taskSvc.SetTaskObserver(e.svc)
+}
+
+type mktGatewayStreamer struct {
+	caller *mktCaller
+	mu     sync.Mutex
+	keys   []string
+}
+
+func (s *mktGatewayStreamer) Stream(ctx context.Context, target llmgateway.Target, req llmgateway.Request, _ func(llmgateway.Event)) (*llmgateway.Result, error) {
+	s.mu.Lock()
+	s.keys = append(s.keys, target.APIKey)
+	s.mu.Unlock()
+	return s.caller.Complete(ctx, nil, req.Messages)
+}
+
+func (s *mktGatewayStreamer) usedKeys() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.keys...)
 }

@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DURATION, EASE_OUT } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import {
   episodeEditState,
   MAX_JOB_EPISODES,
@@ -295,9 +296,10 @@ function NextStepPill({
 }) {
   const { drama, jobs } = useWorkspace();
   const step = nextStep(drama, jobs);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const estimate = useEstimate(
     drama.id,
-    step.kind === "scripts"
+    !hualongBillingEnabled && step.kind === "scripts"
       ? { step: "scripts", episodes: step.episodes.slice(0, MAX_JOB_EPISODES) }
       : null,
   );
@@ -317,7 +319,7 @@ function NextStepPill({
             {step.kind === "scripts" ? (
               <>
                 <span className="tabular-nums">{step.episodes.length} 集还没有剧本</span>
-                {estimate.status === "ready" && (
+                {!hualongBillingEnabled && estimate.status === "ready" && (
                   <span className="text-muted-foreground text-xs tabular-nums">
                     {step.episodes.length > MAX_JOB_EPISODES && `前 ${MAX_JOB_EPISODES} 集 `}约{" "}
                     <span className="text-credit">{estimate.credits}</span> 积分
@@ -369,6 +371,7 @@ export function ScriptArea({
 }) {
   const { drama } = useWorkspace();
   const { analyzing, showAnalyzing } = useAnalyzing();
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   /** 写剧本弹窗：从浮条打开用默认选择，从某一集的空状态打开预选这一集 */
   const [scripts, setScripts] = useState<{ open: boolean; initial?: number[] }>({ open: false });
 
@@ -386,7 +389,8 @@ export function ScriptArea({
               role="alert"
               className="bg-destructive/10 text-destructive mx-auto mt-4 w-full max-w-3xl rounded-lg px-4 py-2 text-sm"
             >
-              上一步任务失败了，可以在上方重试，失败不扣积分。
+              上一步任务失败了，可以在上方重试
+              {!hualongBillingEnabled && "，失败不扣积分"}。
             </div>
           )}
           {/* 窄屏没有左侧分集栏：顶部用标签切换大纲、人物和集 */}

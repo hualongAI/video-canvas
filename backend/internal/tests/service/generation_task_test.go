@@ -495,8 +495,18 @@ type taskSvcEnv struct {
 	now      time.Time
 }
 
+type fakeBillingMode bool
+
+// ExternalBilling 模拟华龙账户结算开关。
+func (m fakeBillingMode) ExternalBilling() bool { return bool(m) }
+
 // newTaskSvcEnv 组装任务服务；limits 决定并发上限与初始积分（生产里来自系统设置，库里没有值时回落到代码常量）。
 func newTaskSvcEnv(limits TaskLimits) *taskSvcEnv {
+	return newTaskSvcEnvWithBilling(limits, nil)
+}
+
+// newTaskSvcEnvWithBilling 组装带计费模式的任务服务。
+func newTaskSvcEnvWithBilling(limits TaskLimits, billing BillingMode) *taskSvcEnv {
 	env := &taskSvcEnv{
 		repo:     newFakeTaskRepo(),
 		registry: &fakeTaskRegistry{snap: fakeTaskSnapshot(model.KindVideo, 10)},
@@ -506,7 +516,7 @@ func newTaskSvcEnv(limits TaskLimits) *taskSvcEnv {
 		now:      time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC),
 	}
 	env.svc = NewGenerationTaskService(GenerationTaskDeps{
-		Repo: env.repo, Registry: env.registry, Executor: env.exec, Assets: env.assets, Broadcaster: env.bc, Limits: limits,
+		Repo: env.repo, Registry: env.registry, Executor: env.exec, Assets: env.assets, Broadcaster: env.bc, Limits: limits, Billing: billing,
 	},
 		WithTaskClock(func() time.Time { return env.now }),
 	)
@@ -1737,6 +1747,150 @@ func TestGenerationTaskService_GetCredits(t *testing.T) {
 				t.Fatalf("got=%+v err=%v want=%+v", got, err, tt.want)
 			}
 		})
+	}
+}
+
+func TestGenerationTaskService_ExternalBillingSkipsOwnCredits(t *testing.T) {
+	const user = uint64(1)
+	ctx := context.Background()
+
+	t.Run("创建任务不建账户、不冻结、不写流水，任务积分为零", func(t *testing.T) {
+		env := newTaskSvcEnvWithBilling(defaultTaskLimits(), fakeBillingMode(true))
+		view, err := createSingle(ctx, env.svc, user, "external", validCreateReq())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if view.Credits != 0 {
+			t.Fatalf("外部计费任务不应冻结画布积分：%+v", view)
+		}
+		if len(env.repo.credits) != 0 || len(env.repo.ledger) != 0 {
+			t.Fatalf("外部计费不应创建或改动积分账户/流水：credits=%+v ledger=%+v", env.repo.credits, env.repo.ledger)
+		}
+		if len(env.repo.enqueued) != 1 || env.repo.tasks[view.ID].Credits != 0 {
+			t.Fatalf("任务与队列仍应正常创建：enqueued=%v task=%+v", env.repo.enqueued, env.repo.tasks[view.ID])
+		}
+	})
+
+	t.Run("GetCredits 返回零且不惰性建账户", func(t *testing.T) {
+		env := newTaskSvcEnvWithBilling(defaultTaskLimits(), fakeBillingMode(true))
+		env.repo.errs["EnsureCredit"] = errors.New("不应创建账户")
+		env.repo.errs["GetCredit"] = errors.New("不应读取账户")
+		got, err := env.svc.GetCredits(ctx, user)
+		if err != nil || got == nil || *got != (model.CreditView{}) {
+			t.Fatalf("外部计费应直接返回零积分：got=%+v err=%v", got, err)
+		}
+		if len(env.repo.credits) != 0 {
+			t.Fatalf("不应创建账户：%+v", env.repo.credits)
+		}
+	})
+
+	t.Run("并发上限仍然生效", func(t *testing.T) {
+		env := newTaskSvcEnvWithBilling(&fakeLimits{initial: 50, defMax: 1}, fakeBillingMode(true))
+		env.repo.addTask(model.GenerationTask{UserID: user, Status: model.TaskRunning})
+		_, err := createSingle(ctx, env.svc, user, "", validCreateReq())
+		assertTaskCode(t, err, errcode.ErrTooManyTasks.Code)
+	})
+}
+
+func TestGenerationTaskService_ExternalBillingTerminalTransitionsDoNotSettle(t *testing.T) {
+	const user = uint64(1)
+	ctx := context.Background()
+
+	t.Run("成功", func(t *testing.T) {
+		env, task := newExternalTerminalEnv(t, model.TaskFinalizing)
+		applied, err := env.svc.Complete(ctx, task, nil, nil)
+		if err != nil || !applied {
+			t.Fatalf("applied=%v err=%v", applied, err)
+		}
+		if got := env.repo.tasks[task.ID]; got.ChargedCredits == nil || *got.ChargedCredits != 0 {
+			t.Fatalf("完成任务的实扣积分应为 0：%+v", got)
+		}
+		assertExternalTaskUntouched(t, env, task)
+	})
+
+	t.Run("失败、超时、取消都不退款", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			status string
+			run    func(*taskSvcEnv, *model.GenerationTask) (bool, error)
+		}{
+			{"失败", model.TaskRunning, func(env *taskSvcEnv, task *model.GenerationTask) (bool, error) {
+				return env.svc.Fail(ctx, task, "provider_error", "上游失败")
+			}},
+			{"超时", model.TaskPending, func(env *taskSvcEnv, task *model.GenerationTask) (bool, error) {
+				return env.svc.Expire(ctx, task)
+			}},
+			{"强制取消", model.TaskRunning, func(env *taskSvcEnv, task *model.GenerationTask) (bool, error) {
+				_, err := env.svc.CancelForced(ctx, user, task.ID)
+				return err == nil, err
+			}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				env, task := newExternalTerminalEnv(t, tc.status)
+				applied, err := tc.run(env, task)
+				if err != nil || !applied {
+					t.Fatalf("applied=%v err=%v", applied, err)
+				}
+				assertExternalTaskUntouched(t, env, task)
+			})
+		}
+	})
+}
+
+func newExternalTerminalEnv(t *testing.T, status string) (*taskSvcEnv, *model.GenerationTask) {
+	t.Helper()
+	env := newTaskSvcEnvWithBilling(defaultTaskLimits(), fakeBillingMode(true))
+	env.repo.addCredit(1, 50, 10)
+	task := env.repo.addTask(model.GenerationTask{UserID: 1, Status: status, Credits: 0})
+	return env, task
+}
+
+// 切换到外部计费前已冻结画布积分的任务，终态仍要按任务自身的冻结额结算并解冻，不能因为当前模式而悬空。
+func TestGenerationTaskService_ExternalBillingStillSettlesTasksFrozenBeforeSwitch(t *testing.T) {
+	const user = uint64(1)
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name   string
+		status string
+		run    func(*taskSvcEnv, *model.GenerationTask) (bool, error)
+	}{
+		{"失败", model.TaskRunning, func(env *taskSvcEnv, task *model.GenerationTask) (bool, error) {
+			return env.svc.Fail(ctx, task, "provider_error", "上游失败")
+		}},
+		{"成功", model.TaskFinalizing, func(env *taskSvcEnv, task *model.GenerationTask) (bool, error) {
+			return env.svc.Complete(ctx, task, nil, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTaskSvcEnvWithBilling(defaultTaskLimits(), fakeBillingMode(true))
+			env.repo.addCredit(user, 50, 10)
+			task := env.repo.addTask(model.GenerationTask{UserID: user, Status: tc.status, Credits: 10})
+			applied, err := tc.run(env, task)
+			if err != nil || !applied {
+				t.Fatalf("applied=%v err=%v", applied, err)
+			}
+			if acc := env.repo.credits[user]; acc.Frozen != 0 {
+				t.Fatalf("切换前冻结的积分必须解冻：%+v", acc)
+			}
+			if len(env.repo.ledger) == 0 {
+				t.Fatalf("切换前冻结的任务终态应写结算/退款流水：ledger=%+v", env.repo.ledger)
+			}
+		})
+	}
+}
+
+func assertExternalTaskUntouched(t *testing.T, env *taskSvcEnv, task *model.GenerationTask) {
+	t.Helper()
+	if acc := env.repo.credits[1]; acc.Balance != 50 || acc.Frozen != 10 {
+		t.Fatalf("外部计费终态不能改动画布积分：%+v", acc)
+	}
+	if len(env.repo.ledger) != 0 {
+		t.Fatalf("外部计费终态不能写结算或退款流水：%+v", env.repo.ledger)
+	}
+	if got := env.repo.tasks[task.ID]; !model.IsTerminalStatus(got.Status) {
+		t.Fatalf("任务仍应进入终态：%+v", got)
 	}
 }
 

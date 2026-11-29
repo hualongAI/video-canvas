@@ -22,6 +22,7 @@ import (
 )
 
 // Create 提交生成任务：冻结快照 → 校验输入与素材 → 按定价算出每个任务的积分 → 按节点顺序逐个创建任务。
+// 华龙账户结算模式下每个任务的积分为 0，不检查余额、不冻结或写积分流水。
 // 选了生成数量 N（fanout 参数）时，一次请求拆成 N 个独立任务，第 i 个任务绑定 node_ids[i]；
 // node_ids 允许重复：N 个任务可以都绑同一个节点（多个结果归并到一个节点，见 docs/design/多结果归并），响应按下标逐项对应；
 // 每个任务各自一个事务、各自冻结，某个失败（积分不足、并发已满……）只让这个节点得到错误，不回滚已创建的任务。
@@ -66,6 +67,9 @@ func (s *GenerationTaskService) Create(ctx context.Context, userID uint64, idemp
 		return nil, errcode.ErrInvalidParams.WithMsg(fmt.Sprintf("node_ids 的数量（%d）必须等于生成数量（%d）", len(nodes), n))
 	}
 	one := max(modelcfg.Quote(snap.Model.Pricing, caps, modelcfg.SpecFromInput(input, caps.System)), 0)
+	if externalBilling(s.billing) {
+		one = 0
+	}
 	if name := modelcfg.FanoutParam(caps); name != "" {
 		delete(input, name)
 	}
@@ -206,7 +210,7 @@ func taskItems(nodes []string, tasks []*model.GenerationTask, errs []error) *mod
 	return &model.CreateGenerationTaskResp{Items: items}
 }
 
-// SubmitTest 创建运营试跑任务（管理端 test-run 用）：is_test=true，不冻结也不扣积分，
+// SubmitTest 创建运营试跑任务（管理端 test-run 用）：is_test=true，平台付费并使用渠道 Key，不冻结也不扣积分，
 // 不校验并发上限，状态变化也不推送给普通用户。快照由调用者传入，这样可以用未发布的草稿配置试跑。
 func (s *GenerationTaskService) SubmitTest(ctx context.Context, userID uint64, snap *provider.Snapshot, input map[string]any) (*model.GenerationTaskView, error) {
 	key, _ := ctx.Value(testRunKey{}).(string)
@@ -316,14 +320,21 @@ func (s *GenerationTaskService) fillTask(task *model.GenerationTask, snap *provi
 	return nil
 }
 
-// insertAndFreeze 在单个事务里：锁账户 → 幂等复查 → 校验余额与排队上限 → 插入任务 → 冻结积分 → 写 freeze 流水 → 入队。
+// insertAndFreeze 在单个事务里完成幂等复查、排队上限校验、任务插入与入队。
+// 画布积分模式还会锁账户、校验余额、冻结积分并写 freeze 流水；华龙账户结算模式下任务积分为 0，
+// 不创建或改动积分账户，只锁同用户的生成队列以保证排队上限在并发下仍然成立。
 // 任何一步失败整体回滚，不会出现“积分冻结了但任务没创建”。命中幂等键（事务内复查或唯一索引冲突）时返回已存在的任务。
 func (s *GenerationTaskService) insertAndFreeze(ctx context.Context, task *model.GenerationTask) (*model.GenerationTask, error) {
 	userID, key, credits := task.UserID, task.IdempotencyKey, task.Credits
-	// 事务外先读初始积分与并发上限：它们是设置读取，不属于积分事务，也避免在持有账户行锁时多做查询
-	initial, err := s.initialCredits(ctx)
-	if err != nil {
-		return nil, err
+	external := externalBilling(s.billing)
+	// 1. 事务外读取所需设置。外部计费不读初始积分，避免因积分设置故障阻断用户请求。
+	initial := 0
+	var err error
+	if !external {
+		initial, err = s.initialCredits(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	maxActive, err := s.maxActiveTasks(ctx, userID)
 	if err != nil {
@@ -335,69 +346,18 @@ func (s *GenerationTaskService) insertAndFreeze(ctx context.Context, task *model
 	}
 	var existing *model.GenerationTask
 	err = s.repo.WithTx(ctx, func(tx repository.GenerationTaskTx) error {
-		// 0. 片段媒体先锁短剧项目，再锁账户；与短剧任务采用同一顺序，防止同集并发与死锁。
-		if strings.HasPrefix(task.NodeID, "seg:") {
-			if existing, err = s.findIdempotent(ctx, tx, userID, key); err != nil || existing != nil {
-				return err
-			}
-			if err := guardDramaGeneration(ctx, tx, task); err != nil {
-				return err
-			}
-		}
-		// 0b. 营销脚本出片：先看幂等，再锁营销项目与脚本行（校验归属、没有在出片或重写、旁白无问题），顺序同删除项目与改脚本。
-		if strings.HasPrefix(task.NodeID, model.MarketingNodePrefix) {
-			if existing, err = s.findIdempotent(ctx, tx, userID, key); err != nil || existing != nil {
-				return err
-			}
-			if err := GuardMarketingGeneration(ctx, tx, task); err != nil {
-				return err
-			}
-		}
-		// 1. 惰性创建积分账户（初始积分来自系统设置，缺省 config；真正建出新账户时仓储会在同一事务补写 initial 流水），
-		//    再对账户行加锁：同一个用户的并发提交在这里被串行化，余额与并发数的检查因此不会被并发穿透
-		if err := tx.EnsureCredit(ctx, userID, initial); err != nil {
+		// 2. 片段和营销任务先锁各自项目；顺序与项目删除、改写保持一致，防止并发死锁。
+		if existing, err = s.checkGenerationGuards(ctx, tx, task); err != nil || existing != nil {
 			return err
 		}
-		acc, err := tx.LockCredit(ctx, userID)
-		if err != nil {
+		if external {
+			existing, err = s.insertExternalTask(ctx, tx, task, maxActive, multiplier)
 			return err
 		}
-		// 2. 加锁后再查一次幂等键：快速路径到这里之间可能已有同 key 的请求提交成功，命中就直接返回它，不冻结积分
-		if existing, err = s.findIdempotent(ctx, tx, userID, key); err != nil || existing != nil {
-			return err
-		}
-		// 3. 可用余额 = 余额 - 冻结，不足返回 402；未完成的任务数（含排队等名额的）不能超过“并发上限 × 排队倍数”，超过返回 429。
-		//    并发上限本身不在这里拦：超出并发的任务照常创建、排队，等前面的完成后才拿到用户名额（见 AcquireSlot）
-		if acc.Balance-acc.Frozen < credits {
-			return errcode.ErrInsufficientCredits
-		}
-		active, err := tx.CountActive(ctx, userID)
-		if err != nil {
-			return err
-		}
-		if active >= int64(maxActive)*int64(multiplier) {
-			return errcode.ErrTooManyTasks
-		}
-		// 4. 插入任务。即使前面的复查漏掉了（理论上不会），(user_id, idempotency_key) 唯一索引也会拦住：
-		//    inserted=false 时回滚整个事务（此时还没动积分），由外层去取已存在的任务
-		inserted, err := tx.InsertTask(ctx, task)
-		if err != nil {
-			return err
-		}
-		if !inserted {
-			return errIdempotentConflict
-		}
-		// 5. 冻结积分并写 freeze 流水（流水需要任务 id，所以在插入任务之后）
-		if err := tx.AddCredit(ctx, userID, 0, credits); err != nil {
-			return err
-		}
-		if _, err = tx.InsertLedger(ctx, &model.CreditLedger{UserID: userID, TaskID: model.TaskIDPtr(task.ID), Type: model.LedgerFreeze, Amount: credits}); err != nil {
-			return err
-		}
-		// 6. 在同一个事务里入队：任务、积分冻结、队列里的 job 要么一起成功，要么一起回滚，不会出现有任务没有 job
-		return tx.EnqueueTask(ctx, task)
+		existing, err = s.insertFrozenTask(ctx, tx, task, initial, credits, maxActive, multiplier)
+		return err
 	})
-	// 7. 幂等冲突：事务已回滚，取赢家的任务返回；其它错误原样返回（errcode 直接透传给前端）
+	// 3. 幂等冲突：事务已回滚，取赢家的任务返回；其它错误原样返回（errcode 直接透传给前端）
 	if errors.Is(err, errIdempotentConflict) {
 		return s.repo.FindByIdempotencyKey(ctx, userID, key)
 	}
@@ -405,6 +365,99 @@ func (s *GenerationTaskService) insertAndFreeze(ctx context.Context, task *model
 		return nil, err
 	}
 	return existing, nil
+}
+
+// checkGenerationGuards 在创建事务内先做片段与营销项目的业务锁和幂等检查。
+func (s *GenerationTaskService) checkGenerationGuards(ctx context.Context, tx repository.GenerationTaskTx, task *model.GenerationTask) (*model.GenerationTask, error) {
+	switch {
+	case strings.HasPrefix(task.NodeID, "seg:"):
+		if existing, err := s.findIdempotent(ctx, tx, task.UserID, task.IdempotencyKey); err != nil || existing != nil {
+			return existing, err
+		}
+		return nil, guardDramaGeneration(ctx, tx, task)
+	case strings.HasPrefix(task.NodeID, model.MarketingNodePrefix):
+		if existing, err := s.findIdempotent(ctx, tx, task.UserID, task.IdempotencyKey); err != nil || existing != nil {
+			return existing, err
+		}
+		return nil, GuardMarketingGeneration(ctx, tx, task)
+	default:
+		return nil, nil
+	}
+}
+
+// insertExternalTask 在华龙账户结算模式下创建任务：不碰积分账户，只锁同用户生成队列、校验上限、插入并入队。
+func (s *GenerationTaskService) insertExternalTask(ctx context.Context, tx repository.GenerationTaskTx, task *model.GenerationTask,
+	maxActive, multiplier int) (*model.GenerationTask, error) {
+	if locker, ok := tx.(interface {
+		LockTaskUser(ctx context.Context, userID uint64) error
+	}); ok {
+		if err := locker.LockTaskUser(ctx, task.UserID); err != nil {
+			return nil, err
+		}
+	}
+	if existing, err := s.findIdempotent(ctx, tx, task.UserID, task.IdempotencyKey); err != nil || existing != nil {
+		return existing, err
+	}
+	if err := checkTaskQueueLimit(ctx, tx, task.UserID, maxActive, multiplier); err != nil {
+		return nil, err
+	}
+	inserted, err := tx.InsertTask(ctx, task)
+	if err != nil {
+		return nil, err
+	}
+	if !inserted {
+		return nil, errIdempotentConflict
+	}
+	return nil, tx.EnqueueTask(ctx, task)
+}
+
+// insertFrozenTask 在画布积分模式下创建任务：锁账户、复核余额与队列上限、冻结积分、写流水并入队。
+func (s *GenerationTaskService) insertFrozenTask(ctx context.Context, tx repository.GenerationTaskTx, task *model.GenerationTask,
+	initial, credits, maxActive, multiplier int) (*model.GenerationTask, error) {
+	if err := tx.EnsureCredit(ctx, task.UserID, initial); err != nil {
+		return nil, err
+	}
+	acc, err := tx.LockCredit(ctx, task.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if existing, err := s.findIdempotent(ctx, tx, task.UserID, task.IdempotencyKey); err != nil || existing != nil {
+		return existing, err
+	}
+	if acc.Balance-acc.Frozen < credits {
+		return nil, errcode.ErrInsufficientCredits
+	}
+	if err := checkTaskQueueLimit(ctx, tx, task.UserID, maxActive, multiplier); err != nil {
+		return nil, err
+	}
+	inserted, err := tx.InsertTask(ctx, task)
+	if err != nil {
+		return nil, err
+	}
+	if !inserted {
+		return nil, errIdempotentConflict
+	}
+	if err := tx.AddCredit(ctx, task.UserID, 0, credits); err != nil {
+		return nil, err
+	}
+	if _, err := tx.InsertLedger(ctx, &model.CreditLedger{
+		UserID: task.UserID, TaskID: model.TaskIDPtr(task.ID), Type: model.LedgerFreeze, Amount: credits,
+	}); err != nil {
+		return nil, err
+	}
+	return nil, tx.EnqueueTask(ctx, task)
+}
+
+// checkTaskQueueLimit 校验未完成任务没有超过“并发上限 × 排队倍数”；超出的请求返回 429。
+func checkTaskQueueLimit(ctx context.Context, tx repository.GenerationTaskTx, userID uint64, maxActive, multiplier int) error {
+	active, err := tx.CountActive(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if active >= int64(maxActive)*int64(multiplier) {
+		return errcode.ErrTooManyTasks
+	}
+	return nil
 }
 
 // prepareInput 校验并规范化输入，补上宿主注入的文本参数，并确认参考素材都属于该用户、种类与大小合规。

@@ -57,6 +57,15 @@ func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*model.U
 	return &u, nil
 }
 
+// GetByHualongUserID 按华龙用户 ID 查询画布账号；不存在返回 ErrNotFound。
+func (r *UserRepository) GetByHualongUserID(ctx context.Context, id int64) (*model.User, error) {
+	var u model.User
+	if err := r.db.WithContext(ctx).Where("hualong_user_id = ?", id).First(&u).Error; err != nil {
+		return nil, translate(err)
+	}
+	return &u, nil
+}
+
 // List 分页查询用户（id 倒序），同时返回总数。
 func (r *UserRepository) List(ctx context.Context, offset, limit int) ([]model.User, int64, error) {
 	var (

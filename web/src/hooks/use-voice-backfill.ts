@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useReactFlow } from "@xyflow/react";
+import { useBillingStore } from "@/store/billing";
 import { canvasNotice } from "@/utils/pet/notice";
 
 import { useTask, useTasksStore } from "@/store/tasks";
@@ -25,18 +26,25 @@ export function useVoiceBackfill(id: string, data: CanvasNodeData): VoiceTaskVie
   const phase = state.phase;
   const asset = state.phase === "done" ? state.asset : null;
   const refunded = state.phase === "canceled" ? state.refunded : true;
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
 
   useEffect(() => {
     if (!taskId) return;
     if (asset) {
       updateNodeData(id, (node) => applyVoiceResult(node.data, asset));
     } else if (phase === "canceled") {
-      canvasNotice("info", `已取消生成声音，${refunded ? "积分已退回" : "积分不退回"}`, {
-        id: `voice-canceled:${taskId}`,
-      });
+      canvasNotice(
+        "info",
+        hualongBillingEnabled
+          ? "已取消生成声音"
+          : `已取消生成声音，${refunded ? "积分已退回" : "积分不退回"}`,
+        {
+          id: `voice-canceled:${taskId}`,
+        },
+      );
       updateNodeData(id, { voiceTaskId: undefined });
     }
-  }, [asset, id, phase, refunded, taskId, updateNodeData]);
+  }, [asset, hualongBillingEnabled, id, phase, refunded, taskId, updateNodeData]);
 
   useEffect(() => {
     if (!taskId || useTasksStore.getState().tasks[taskId]) return;

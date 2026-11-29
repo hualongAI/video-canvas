@@ -286,10 +286,12 @@ const batchRange = (from: number, to: number, word: string) =>
  * 自定义提示词导致失败 → 重试 + 改用内置重试）。
  * @param drama 短剧的规划相关字段
  * @param jobs 任务卡
+ * @param hualongBillingEnabled 是否使用华龙账户计费
  */
 export function planningRow(
   drama: PlanningDrama,
   jobs: readonly DramaJob[],
+  hualongBillingEnabled = false,
 ): PlanningRowView | null {
   if (drama.phase === "done") return null;
   const word = unitWord(drama.unitKind);
@@ -326,7 +328,7 @@ export function planningRow(
         kind: "paused",
         tone: "error",
         title: "分集规划暂停",
-        reason: "积分不足，充值后继续",
+        reason: hualongBillingEnabled ? "华龙余额不足，请充值后继续" : "积分不足，充值后继续",
         actions: ["resume"],
       };
     case "failed":
@@ -334,7 +336,7 @@ export function planningRow(
         kind: "paused",
         tone: "error",
         title: "分集规划暂停",
-        reason: `${reasonOr("规划失败")} · 失败不扣积分`,
+        reason: `${reasonOr("规划失败")}${hualongBillingEnabled ? "" : " · 失败不扣积分"}`,
         actions: ["retry"],
       };
     case "context":
@@ -342,7 +344,7 @@ export function planningRow(
         kind: "paused",
         tone: "error",
         title: "分集规划暂停",
-        reason: `${reasonOr("模型上下文不足")} · 失败不扣积分`,
+        reason: `${reasonOr("模型上下文不足")}${hualongBillingEnabled ? "" : " · 失败不扣积分"}`,
         actions: ["retry"],
       };
     case "custom_prompt":

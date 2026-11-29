@@ -100,6 +100,7 @@ type MarketingDeps struct {
 	Canvases    MarketingCanvasCreator
 	Frames      MarketingFrames  // 截帧与镜头切点；可为 nil
 	Credits     StepCreditPolicy // 新账户初始积分
+	Billing     BillingMode      // 外部计费模式（华龙账户结算）；为 nil 时沿用画布积分
 	Broadcaster ws.Broadcaster   // 为 nil 时不推送
 	Now         func() time.Time // 时钟，默认 time.Now
 }
@@ -109,7 +110,6 @@ type MarketingService struct {
 	repo     MarketingRepo
 	steps    *stepkit.Registry
 	resolver *stepkit.Resolver
-	runner   *stepkit.Runner
 	caller   stepkit.Caller // 出片前转写提示词直接调文本模型（不走环节）
 	models   provider.Registry
 	assets   MarketingAssets
@@ -117,6 +117,7 @@ type MarketingService struct {
 	canvases MarketingCanvasCreator
 	frames   MarketingFrames
 	credits  StepCreditPolicy
+	billing  BillingMode
 	bc       ws.Broadcaster
 	now      func() time.Time
 	adapting sync.Map // 进行中的转写：脚本 id + 格式，同一份同时只转一次
@@ -124,8 +125,8 @@ type MarketingService struct {
 
 // NewMarketingService 创建营销服务；Broadcaster 为 nil 时换成空实现。
 func NewMarketingService(d MarketingDeps) *MarketingService {
-	s := &MarketingService{repo: d.Repo, steps: d.Steps, resolver: d.Resolver, runner: stepkit.NewRunner(d.Caller), caller: d.Caller, models: d.Models,
-		assets: d.Assets, tasks: d.Tasks, canvases: d.Canvases, frames: d.Frames, credits: d.Credits, bc: d.Broadcaster, now: d.Now}
+	s := &MarketingService{repo: d.Repo, steps: d.Steps, resolver: d.Resolver, caller: d.Caller, models: d.Models,
+		assets: d.Assets, tasks: d.Tasks, canvases: d.Canvases, frames: d.Frames, credits: d.Credits, billing: d.Billing, bc: d.Broadcaster, now: d.Now}
 	if s.bc == nil {
 		s.bc = ws.NopBroadcaster{}
 	}

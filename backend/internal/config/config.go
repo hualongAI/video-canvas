@@ -34,6 +34,8 @@ type Gateway struct {
 	AuthClientID     string `mapstructure:"auth_client_id"`
 	AuthClientSecret string `mapstructure:"auth_client_secret"`
 	AuthRedirectURI  string `mapstructure:"auth_redirect_uri"`
+	// RechargeURL 画布里「去华龙充值」跳转的地址；为空时用 base_url + /dashboard（主站登录后进入控制台）
+	RechargeURL string `mapstructure:"recharge_url"`
 }
 
 // DefaultUpdateRepo 是检查新版本用的 GitHub 仓库。

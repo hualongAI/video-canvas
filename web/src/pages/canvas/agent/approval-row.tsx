@@ -21,6 +21,7 @@ import type {
 import type { AgentController } from "@/hooks/use-agent-controller";
 import { cn } from "@/lib/utils";
 import { useAgentHighlight } from "@/store/agent-highlight";
+import { useBillingStore } from "@/store/billing";
 import {
   adminChangeResult,
   adminChangePayload,
@@ -51,6 +52,7 @@ const safeResultLink = (url?: string) =>
  * 答过的提问是「↳ 问题 回答」，跳过的提问是「↳ 跳过了这个问题」。
  */
 export function ApprovalRow({ approvalId, ctl }: { approvalId: string; ctl: AgentController }) {
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const approval = ctl.state.approvals[approvalId];
   if (!approval) return null;
   // 运行正停在这条审批上：完整的交互卡片（过期、运行已结束而仍待决定的单子只读，走下面的一行）
@@ -161,6 +163,7 @@ export function ApprovalRow({ approvalId, ctl }: { approvalId: string; ctl: Agen
     if (state === "failed") icon = <X className="text-destructive" />;
   }
   const quote =
+    !hualongBillingEnabled &&
     !approval.kind.startsWith("admin_") &&
     approval.kind !== "ask" &&
     approval.kind !== "delete" &&

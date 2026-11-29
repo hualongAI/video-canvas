@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -91,7 +92,10 @@ func (o *operation) loadSecret(ctx context.Context) (string, error) {
 		return "", terminalErr(codeHostMisconfigured, "宿主未配置凭证解析器", nil)
 	}
 	// 用户密钥模式：优先当前任务用户的华龙网关密钥（未绑定=明确失败，不回落渠道 Key）
-	if o.e.opts.UseCallerKey && o.task.UserID != 0 {
+	if o.e.opts.UseCallerKey && !o.task.UseChannelKey {
+		if o.task.UserID == 0 {
+			return "", terminalErr(codeSecretUnavailable, "缺少用户身份，无法使用华龙账号计费", nil)
+		}
 		uk, uerr := o.e.opts.Secrets.Get(ctx, provider.UserGatewaySecretName(o.task.UserID))
 		if uerr != nil || strings.TrimSpace(uk) == "" {
 			return "", terminalErr(codeSecretUnavailable, "尚未绑定华龙账号，请用华龙账号登录后再试", redactError(uerr, o.red.str))
@@ -108,6 +112,26 @@ func (o *operation) loadSecret(ctx context.Context) (string, error) {
 	o.secret, o.secretLoaded = s, true
 	o.red.add(s)
 	return s, nil
+}
+
+// callerKeyHTTPMessage 给用户密钥模式的常见网关状态补一句可执行的中文说明，并保留已脱敏的上游原文。
+func (o *operation) callerKeyHTTPMessage(status int, upstream string) string {
+	if !o.e.opts.UseCallerKey || o.task.UseChannelKey {
+		return upstream
+	}
+	head := map[int]string{
+		http.StatusUnauthorized:    "华龙账户密钥无效或已过期，请重新登录后再试",
+		http.StatusPaymentRequired: "华龙账户余额不足，请充值后再试",
+		http.StatusForbidden:       "华龙账户无权使用该模型，请检查账户或联系华龙客服",
+		http.StatusTooManyRequests: "华龙账户请求过于频繁，请稍后再试",
+	}[status]
+	if head == "" {
+		return upstream
+	}
+	if upstream == "" || upstream == fmt.Sprintf("上游返回 HTTP %d", status) {
+		return head
+	}
+	return head + "；上游原文：" + upstream
 }
 
 // loadSecretKey 取渠道的 Secret Key（可选的第二凭证）并登记脱敏；没设置或取不到返回空串，不算错误。

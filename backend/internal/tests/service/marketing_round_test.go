@@ -14,6 +14,7 @@ import (
 	"video-canvas/internal/pkg/errcode"
 	"video-canvas/internal/pkg/logger"
 	. "video-canvas/internal/service"
+	"video-canvas/internal/stepkit"
 )
 
 // ledgerSum 汇总用户营销环节某类流水的金额。
@@ -54,6 +55,65 @@ func TestMarketing_CreateProject_FreezesPerStepAndEnqueues(t *testing.T) {
 	}
 	if v.Title != "未命名商品" {
 		t.Fatalf("事实卡出来之前的标题：%q", v.Title)
+	}
+}
+
+func TestMarketing_ExternalBillingSkipsCanvasCredits(t *testing.T) {
+	env := newMktEnv(t, 100)
+	streamer := &mktGatewayStreamer{caller: env.caller}
+	billing := &testBillingMode{external: true, key: "sk-user"}
+	env.billing = billing
+	env.svcCaller = &stepkit.GatewayCaller{Streamer: streamer}
+	env.rebuild(nil)
+
+	v := env.createProject(mktSettings())
+	if v.Rounds[0].Frozen != 0 {
+		t.Fatalf("外部计费轮次冻结额应为 0：%+v", v.Rounds[0])
+	}
+	var stepFrozen int
+	if err := env.db.Model(&model.MarketingStepRun{}).Where("round_id = ?", uint64(v.Rounds[0].ID)).
+		Select("COALESCE(SUM(frozen), 0)").Scan(&stepFrozen).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stepFrozen != 0 {
+		t.Fatalf("外部计费环节冻结额应为 0：%d", stepFrozen)
+	}
+	env.runRound(&v.Rounds[0])
+	r := env.round(v.ID, v.Rounds[0].ID)
+	if r.Status != model.MarketingRoundReady || len(r.Scripts) != 2 {
+		t.Fatalf("外部计费仍应完成写脚本：%+v", r)
+	}
+	if r.Frozen != 0 || r.Charged != 0 {
+		t.Fatalf("外部计费轮次金额应归零：%+v", r)
+	}
+	for _, step := range r.Steps {
+		if step.Charged != 0 {
+			t.Fatalf("外部计费环节金额应归零：%+v", step)
+		}
+	}
+	var credits, ledgers int64
+	if err := env.db.Model(&model.UserCredit{}).Where("user_id = ?", env.user).Count(&credits).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.Model(&model.CreditLedger{}).Where("user_id = ?", env.user).Count(&ledgers).Error; err != nil {
+		t.Fatal(err)
+	}
+	if credits != 0 || ledgers != 0 {
+		t.Fatalf("外部计费不应创建账户或流水：credits=%d ledgers=%d", credits, ledgers)
+	}
+	for _, key := range streamer.usedKeys() {
+		if key != "sk-user" {
+			t.Fatalf("营销文本调用应使用用户华龙 Key：%v", streamer.usedKeys())
+		}
+	}
+	if users := billing.resolvedUsers(); len(users) == 0 {
+		t.Fatal("营销文本调用应解析请求用户的华龙 Key")
+	} else {
+		for _, userID := range users {
+			if userID != env.user {
+				t.Fatalf("营销文本调用使用了错误用户：got=%d want=%d", userID, env.user)
+			}
+		}
 	}
 }
 

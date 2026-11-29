@@ -126,7 +126,7 @@ func newAgentRuntime(cfg *config.Config, d agentDeps) (*agentRuntime, error) {
 	web, _ := AgentWebAccess(ac, d.ipAllowed)
 	bridge := agentsvc.NewAgentBridge(agentsvc.BridgeDeps{
 		Admin: d.admin,
-		Repo:  d.repo, Canvas: d.canvas, Agent: d.agent, Billing: agentsvc.NewAgentBilling(d.repo),
+		Repo:  d.repo, Canvas: d.canvas, Agent: d.agent, Billing: agentsvc.NewAgentBilling(d.repo, agentsvc.WithExternalBilling(externalBillingOf(d.userGW))),
 		Registry: d.registry, Secrets: d.secrets, UserGW: d.userGW, Tasks: d.tasks, Assets: d.assets, AssetLinks: d.assetLinks, Frames: d.frames, FrameStore: d.frameStore, Streamer: llmgateway.New(llmgateway.Options{IPAllowed: d.ipAllowed, Observer: llmlog.Observer{}, AllowedHosts: hualong.Hosts()}), Skills: d.skills, Web: web, RunUsage: d.repo,
 		Drama: d.drama, DramaSegments: d.segments, DramaApprovalKey: []byte(ac.ServiceToken),
 	})
@@ -175,4 +175,12 @@ type assetFrameStore struct{ assets *service.AssetService }
 
 func (s assetFrameStore) SaveFrame(ctx context.Context, userID uint64, fileName string, png []byte) (*model.AssetView, error) {
 	return s.assets.Upload(ctx, userID, service.UploadInput{FileName: fileName, Size: int64(len(png)), Body: bytes.NewReader(png)})
+}
+
+// externalBillingOf 把华龙网关联动的外部计费开关交给 Agent 计费；未注入时为 nil（沿用画布积分）。
+func externalBillingOf(gw agentsvc.UserKeySource) func() bool {
+	if gw == nil {
+		return nil
+	}
+	return gw.UserKeyEnabled
 }

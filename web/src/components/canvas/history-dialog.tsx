@@ -28,6 +28,7 @@ import { useCanvasHistoryContext } from "@/hooks/use-canvas-history";
 import { useNow } from "@/hooks/use-now";
 import { SPRING } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import { useNodeHistoryStore } from "@/store/node-history";
 import { useTasksStore } from "@/store/tasks";
 import type { CanvasEdge, CanvasNode, NodeOutput } from "@/types";
@@ -193,8 +194,9 @@ function PendingTile({ title }: { title: string }) {
   );
 }
 
-/** 生成失败的格：原因 + 积分已退回，不可点；失败任务不进历史，关掉弹窗再开、或下一批开始后就不显示了 */
+/** 生成失败的格：显示原因；画布积分模式额外标出退回，华龙计费模式不展示积分 */
 function FailedTile({ message }: { message: string }) {
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   return (
     <div
       aria-label={`生成失败：${message}`}
@@ -204,7 +206,7 @@ function FailedTile({ message }: { message: string }) {
         <CircleX className="text-destructive size-5" />
         <b className="font-medium">生成失败</b>
         <span className="text-muted-foreground line-clamp-3">{message}</span>
-        <span className="text-muted-foreground">积分已退回</span>
+        {!hualongBillingEnabled && <span className="text-muted-foreground">积分已退回</span>}
       </div>
     </div>
   );

@@ -73,3 +73,10 @@ func (r *UserRepository) AvatarStorageID(ctx context.Context, key string) (uint6
 	}
 	return u.AvatarStorageID, nil
 }
+
+// HasSecret 按名称判断 ai_secrets 中是否已有凭证；只返回存在性，不读取密文。
+func (r *UserRepository) HasSecret(ctx context.Context, name string) (bool, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&model.AISecret{}).Where("name = ?", name).Count(&count).Error
+	return count > 0, err
+}

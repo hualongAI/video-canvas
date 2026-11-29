@@ -6,9 +6,11 @@ import { toast } from "sonner";
 import { cancelJob, pausePlanning, resumePlanning, retryBuiltin, submitJob } from "@/api/drama";
 import { dramaErrorMessage, jobFailureMessage } from "@/api/drama/errors";
 import type { DramaJob } from "@/api/drama/type";
+import { HualongErrorAction } from "@/components/billing/hualong-error-action";
 import { Button } from "@/components/ui/button";
 import { TaskIdTag } from "@/components/task-id-tag";
 import { DURATION, EASE_OUT, SPRING } from "@/lib/motion";
+import { useBillingStore } from "@/store/billing";
 import { useDramaJobsStore } from "@/store/drama";
 import { cn } from "@/lib/utils";
 import { durationLabel } from "@/utils/drama/start-settings";
@@ -66,6 +68,7 @@ function JobRow({ job }: { job: DramaJob }) {
   const [busy, setBusy] = useState(false);
   const canceller = useCancelJob(job);
   const active = isActiveJob(job);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
 
   const retry = async () => {
     const episodes = retryEpisodes(job, drama.episodes);
@@ -124,7 +127,10 @@ function JobRow({ job }: { job: DramaJob }) {
             <span className="text-destructive min-w-0 flex-1">
               <span className="block truncate">
                 <b className="font-medium">{jobTitle(job)}失败</b>
-                <span className="ml-2 text-xs">{jobFailureMessage(job)} · 失败不扣积分</span>
+                <span className="ml-2 text-xs">
+                  {jobFailureMessage(job)}
+                  {!hualongBillingEnabled && " · 失败不扣积分"}
+                </span>
               </span>
               {/* 用户把任务 ID 发给运维，运维按它在服务器日志里查到这次运行（run_id 与它相同） */}
               <TaskIdTag id={job.id} />
@@ -133,6 +139,7 @@ function JobRow({ job }: { job: DramaJob }) {
               <RotateCw />
               重试
             </Button>
+            <HualongErrorAction message={job.errorMessage} />
             <Button
               variant="ghost"
               size="icon-xs"
@@ -156,6 +163,8 @@ function JobRow({ job }: { job: DramaJob }) {
  */
 function PlanningRow() {
   const { drama, jobs, refresh } = useWorkspace();
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
+  const hualongSiteUrl = useBillingStore((state) => state.hualongSiteUrl);
   const [busy, setBusy] = useState(false);
   /** 当前时间，每 30 秒更新一次：只用来估「还需多久」 */
   const [now, setNow] = useState(() => Date.now());
@@ -163,7 +172,7 @@ function PlanningRow() {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(timer);
   }, []);
-  const row = planningRow(drama, jobs);
+  const row = planningRow(drama, jobs, hualongBillingEnabled);
   if (!row) return null;
 
   const run = async (task: () => Promise<void>, failure: string) => {
@@ -225,6 +234,16 @@ function PlanningRow() {
                 {row.reason}
               </span>
             </span>
+            {hualongBillingEnabled && row.reason?.startsWith("华龙余额不足") && hualongSiteUrl && (
+              <Button
+                variant="outline"
+                size="xs"
+                nativeButton={false}
+                render={<a href={hualongSiteUrl} target="_blank" rel="noreferrer noopener" />}
+              >
+                去华龙充值
+              </Button>
+            )}
             {row.actions.map((action) => (
               <Button
                 key={action}

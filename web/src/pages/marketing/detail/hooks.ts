@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { quoteMarketing } from "@/api/marketing";
 import type { Project, Round, Script } from "@/api/marketing/type";
 import { useMarketingStore } from "@/store/marketing";
+import { useBillingStore } from "@/store/billing";
 import { useWorkbenchStore } from "@/store/marketing-workbench";
 import { useTasksStore } from "@/store/tasks";
 import { marketingNodeId } from "@/utils/marketing/task-node";
@@ -37,9 +38,10 @@ export function useCurrentShot(shots: readonly { start: number; end: number }[])
 /** 重写跟拍版的积分：拆解有改动时按本轮设置问一次预估，没问到就不显示数字 */
 export function useRefollowCost(project: Project, round: Round): number | null {
   const [cost, setCost] = useState<number | null>(null);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const dirty = round.reverseDirty;
   useEffect(() => {
-    if (!dirty) return;
+    if (!dirty || hualongBillingEnabled) return;
     let alive = true;
     quoteMarketing({ projectId: project.id, hasRef: true, settings: round.settings })
       .then((quote) => {
@@ -49,8 +51,8 @@ export function useRefollowCost(project: Project, round: Round): number | null {
     return () => {
       alive = false;
     };
-  }, [dirty, project.id, round.settings]);
-  return dirty ? cost : null;
+  }, [dirty, hualongBillingEnabled, project.id, round.settings]);
+  return dirty && !hualongBillingEnabled ? cost : null;
 }
 
 /** 当前轮次与选中的脚本（选中原片时 script 为 null） */

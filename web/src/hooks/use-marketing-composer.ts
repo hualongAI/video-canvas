@@ -8,6 +8,7 @@ import type { MarketingAngle, PlatformOption, Project } from "@/api/marketing/ty
 import type { ModelInfo } from "@/api/model/type";
 import { useMarketingOptions } from "@/hooks/use-marketing-options";
 import { useRemoteModels } from "@/hooks/use-models";
+import { useBillingStore } from "@/store/billing";
 import { useCreditsStore } from "@/store/credits";
 import { useMarketingStore } from "@/store/marketing";
 import { useMarketingComposerStore, type MarketingSlot } from "@/store/marketing-composer";
@@ -68,6 +69,7 @@ export function useMarketingComposer(project?: Project) {
   const sending = useMarketingComposerStore((state) => state.sending);
   const available = useCreditsStore((state) => state.credits?.available ?? null);
   const refreshCredits = useCreditsStore((state) => state.refresh);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
 
   const video = useRemoteModels("video");
   const text = useRemoteModels("agent");
@@ -143,7 +145,7 @@ export function useMarketingComposer(project?: Project) {
     [videoModel, project?.id, hasRef, draft, hasModelImage],
   );
   useEffect(() => {
-    if (!videoModel || !quoteKey) return;
+    if (hualongBillingEnabled || !videoModel || !quoteKey) return;
     let alive = true;
     const timer = window.setTimeout(() => {
       quoteMarketing({
@@ -160,12 +162,12 @@ export function useMarketingComposer(project?: Project) {
     };
     // quoteKey 已经包含了 draft / 模型 / 参考的全部变化
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [quoteKey]);
+  }, [hualongBillingEnabled, quoteKey]);
 
   /** 余额没拿到时拉一次：发送前要知道够不够 */
   useEffect(() => {
-    if (available === null) void refreshCredits();
-  }, [available, refreshCredits]);
+    if (!hualongBillingEnabled && available === null) void refreshCredits();
+  }, [available, hualongBillingEnabled, refreshCredits]);
 
   const state = useMemo(
     () =>
@@ -180,7 +182,7 @@ export function useMarketingComposer(project?: Project) {
           videoModel,
           visionModels: vision,
           credits,
-          available,
+          available: hualongBillingEnabled ? null : available,
           sending,
           scripting,
         },
@@ -197,6 +199,7 @@ export function useMarketingComposer(project?: Project) {
       vision,
       credits,
       available,
+      hualongBillingEnabled,
       sending,
       scripting,
       draft,
@@ -415,13 +418,23 @@ export function useMarketingComposer(project?: Project) {
         store.clearAfterProject();
         navigate(`/marketing/${created.id}`);
       }
-      void refreshCredits();
+      if (hualongBillingEnabled) void useBillingStore.getState().refreshBalance();
+      else void refreshCredits();
     } catch {
       // 请求层已弹错误提示（积分不足 40001、正在写脚本 68007 等），保留草稿方便重试
     } finally {
       useMarketingComposerStore.getState().setSending(false);
     }
-  }, [state.canSend, videoModel, hasRef, project, navigate, clearProducts, refreshCredits]);
+  }, [
+    state.canSend,
+    videoModel,
+    hasRef,
+    project,
+    navigate,
+    clearProducts,
+    refreshCredits,
+    hualongBillingEnabled,
+  ]);
 
   return {
     dock,
@@ -441,7 +454,7 @@ export function useMarketingComposer(project?: Project) {
     textModels: vision,
     textStatus: text.status,
     credits,
-    available,
+    available: hualongBillingEnabled ? null : available,
     state,
     sending,
     addProductFiles,

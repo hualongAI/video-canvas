@@ -73,6 +73,9 @@ func (s *DramaSegmentService) Adapt(ctx context.Context, userID, sid uint64, req
 		endAdapt(run, err)
 		return nil, err
 	}
+	if adapter, ok := s.adapter.(BillingMode); ok && externalBilling(adapter) {
+		credits = 0
+	}
 	// 4. 写回时重新按项目→片段加锁；不再比较 revision：转写期间用户可能又改了原稿（自动保存会推高 revision），
 	//    这时照样存下结果，指纹记的是转写时的原稿，前端据此显示「已过期」，不白白丢掉一次转写；
 	//    扣费和写回同一个事务：要么转写稿存下并扣费，要么都不发生
@@ -140,9 +143,9 @@ func adaptKey(sid uint64, format string) string {
 	return strconv.FormatUint(sid, 10) + ":" + format
 }
 
-// chargeAdapt 在账户锁内扣转写费：实扣封顶在可用积分（余额减冻结），不扣成负数、不动进行中任务冻结的积分；
+// chargeAdapt 在画布积分模式扣转写费：实扣封顶在可用积分（余额减冻结），不扣成负数、不动进行中任务冻结的积分；
 // 和 Agent 对话一样成对写一条冻结流水和一条结算流水（金额相同、冻结额不变），后台对账等式保持成立。
-// 应收为 0（免费模型）或账户不存在时不写流水。
+// 应收为 0（免费模型或华龙账户结算）或账户不存在时不写流水。
 func chargeAdapt(ctx context.Context, tx repository.DramaTx, userID, sid uint64, credits int, note string) error {
 	if credits <= 0 {
 		return nil

@@ -152,3 +152,60 @@ module.exports = {
 		})
 	}
 }
+
+func TestExecutorUserKeyModeRejectsMissingUser(t *testing.T) {
+	const code = `module.exports = {
+  buildSubmitRequest: function(ctx) { return {method: "POST", path: "/run", json: {}}; },
+  parseSubmitResponse: function(ctx, resp) { return {immediate: {status: "succeeded", outputs: [{type: "text", text: "ok"}]}}; }
+};`
+	called := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer upstream.Close()
+	exec := plugin.New(plugin.Options{
+		Runner: plugin.NewInProcessRunnerClient(pluginrunner.NewServer(pluginrunner.Options{}).Handler()),
+		Codes:  codeStore{"code": code}, Secrets: mapSecrets{"channel:test-channel": "shared-key"},
+		IPAllowed: allowLoopback, UseCallerKey: true,
+	})
+	snap := testSnapshot(upstream.URL, code, modelcfg.KindText, pluginmeta.Auth{Type: pluginmeta.AuthBearer})
+	_, err := exec.Submit(context.Background(), snap, provider.SubmitInput{Task: provider.TaskRef{ID: 1}, Input: map[string]any{"prompt": "hi"}})
+	if err == nil || called {
+		t.Fatalf("缺少用户身份时不能使用公共密钥调用模型: err=%v called=%v", err, called)
+	}
+}
+
+func TestExecutorUserKeyModeAdminRunUsesChannelKey(t *testing.T) {
+	const code = `module.exports = {
+  buildSubmitRequest: function(ctx) { return {method: "POST", path: "/run", json: {}}; },
+  parseSubmitResponse: function(ctx, resp) { return {immediate: {status: "succeeded", outputs: [{type: "text", text: "ok"}]}}; }
+};`
+	var authorization string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer upstream.Close()
+	exec := plugin.New(plugin.Options{
+		Runner: plugin.NewInProcessRunnerClient(pluginrunner.NewServer(pluginrunner.Options{}).Handler()),
+		Codes:  codeStore{"code": code},
+		Secrets: mapSecrets{
+			"channel:test-channel": "shared-channel-key",
+			"user-gwkey:9":         "user-key",
+		},
+		IPAllowed: allowLoopback, UseCallerKey: true,
+	})
+	snap := testSnapshot(upstream.URL, code, modelcfg.KindText, pluginmeta.Auth{Type: pluginmeta.AuthBearer})
+	_, err := exec.Submit(context.Background(), snap, provider.SubmitInput{
+		Task: provider.TaskRef{ID: 1, UserID: 9, UseChannelKey: true}, Input: map[string]any{"prompt": "hi"},
+	})
+	if err != nil {
+		t.Fatalf("管理员试跑应使用渠道密钥：%v", err)
+	}
+	if authorization != "Bearer shared-channel-key" {
+		t.Fatalf("管理员试跑使用了错误密钥：%q", authorization)
+	}
+}

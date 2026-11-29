@@ -4,7 +4,13 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Clapperboard } from "lucide-react";
 import { toast } from "sonner";
 
-import { getAuthConfig, hualongStart, login, type AuthConfig } from "@/api/auth";
+import {
+  getAuthConfig,
+  hualongStart,
+  isHualongOnlyLogin,
+  login,
+  type AuthConfig,
+} from "@/api/auth";
 import { Logo } from "@/components/brand/logo";
 import { ShowcaseCaption } from "@/components/showcase/showcase-caption";
 import { ShowcaseLayers } from "@/components/showcase/showcase-layers";
@@ -21,7 +27,7 @@ import { ApiError } from "@/utils/requests/request";
 import { formatPageTitle } from "@/utils/page-title";
 import { getToken, setToken } from "@/utils/storage/token";
 
-import { AuthPanel, type AuthMode } from "./auth-panel";
+import { AuthPanel, HualongOnlyLogin, type AuthMode } from "./auth-panel";
 import { IdeaDock } from "./idea-dock";
 import { LoginStage } from "./login-stage";
 import { WordSwapTitle } from "./word-swap-title";
@@ -95,6 +101,7 @@ export default function Login() {
   const registerOpen = config?.register_enabled === true;
   const registerClosedHint = wantsRegister && config !== null && !registerOpen;
   const activeMode: AuthMode = mode === "register" && registerOpen ? "register" : "login";
+  const hualongOnly = isHualongOnlyLogin(config);
 
   /** 展开卡片：开始创作优先引到注册（注册开着时），顶栏「登录」永远是登录 */
   const openCard = (target: AuthMode) => {
@@ -168,84 +175,105 @@ export default function Login() {
             {BRAND_SLOGAN}
           </span>
         </div>
-        <div className="flex gap-2">
-          <motion.button
-            type="button"
-            whileTap={TAP}
-            onClick={() => openCard("login")}
-            className="hover:bg-stage-glass focus-visible:ring-on-stage/60 h-9 rounded-full px-3.5 outline-none focus-visible:ring-2"
-          >
-            登录
-          </motion.button>
-          {registerOpen && (
+        {!hualongOnly && (
+          <div className="flex gap-2">
             <motion.button
               type="button"
               whileTap={TAP}
-              onClick={() => openCard("register")}
-              className="bg-stage-glass border-stage-glass-border hover:bg-stage-glass/80 focus-visible:ring-on-stage/60 h-9 rounded-full border px-4 font-medium backdrop-blur-xl outline-none focus-visible:ring-2 max-md:hidden"
+              onClick={() => openCard("login")}
+              className="hover:bg-stage-glass focus-visible:ring-on-stage/60 h-9 rounded-full px-3.5 outline-none focus-visible:ring-2"
             >
-              免费注册
+              登录
             </motion.button>
-          )}
-        </div>
+            {registerOpen && (
+              <motion.button
+                type="button"
+                whileTap={TAP}
+                onClick={() => openCard("register")}
+                className="bg-stage-glass border-stage-glass-border hover:bg-stage-glass/80 focus-visible:ring-on-stage/60 h-9 rounded-full border px-4 font-medium backdrop-blur-xl outline-none focus-visible:ring-2 max-md:hidden"
+              >
+                免费注册
+              </motion.button>
+            )}
+          </div>
+        )}
       </header>
 
       {/* 卡片展开时标题上移、缩小，副标题和角标淡出，把位置让给卡片 */}
       <div className="absolute inset-0 z-[5] flex flex-col items-center justify-center px-4 pb-[10svh]">
-        <span
-          className={cn(
-            "bg-stage-glass border-stage-glass-border text-on-stage-muted inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs tracking-[0.12em] backdrop-blur-md transition-opacity duration-200",
-            cardOpen && "pointer-events-none opacity-0",
-          )}
-        >
-          <Clapperboard className="size-3.5" />
-          AI 视频创作画布
-        </span>
-        <WordSwapTitle
-          className={cn(
-            "mt-5 text-center text-[clamp(40px,5.8vw,78px)] leading-[1.06] font-semibold tracking-[-0.035em] [text-shadow:0_2px_30px_oklch(0_0_0/0.35)]",
-            "transition-transform duration-[440ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
-            cardOpen && "-translate-y-3 scale-[0.86]",
-          )}
-        />
-        <p
-          className={cn(
-            "text-on-stage-muted mx-auto mt-4 max-w-[560px] text-center text-[15px] leading-relaxed transition-opacity duration-200 md:text-[16.5px]",
-            cardOpen && "pointer-events-none opacity-0",
-          )}
-        >
-          写下脑海里的画面，AI 帮你拆分镜、生成镜头，在一张画布上连成故事。
-        </p>
-        <div className="mt-9">
-          <IdeaDock
-            open={cardOpen}
-            idea={idea}
-            title={activeMode === "login" ? "登录" : "加入华龙"}
-            onIdeaChange={setIdea}
-            onStart={() => openCard(registerOpen ? "register" : "login")}
-            onClose={closeCard}
-          >
-            <AuthPanel
-              mode={activeMode}
-              config={config}
-              registerOpen={registerOpen}
-              registerClosedHint={registerClosedHint}
-              username={username}
-              password={password}
+        {hualongOnly ? (
+          <section className="dark text-foreground w-[min(420px,calc(100vw-32px))] rounded-[28px] bg-[oklch(0.17_0_0/0.72)] p-6 shadow-[0_24px_60px_-24px_oklch(0_0_0/0.75)] ring-1 ring-white/12 backdrop-blur-2xl backdrop-saturate-150">
+            <div className="flex items-center gap-2.5">
+              <Logo size={38} bright />
+              <div>
+                <p className="text-on-stage-muted text-xs tracking-[0.12em]">华龙算力</p>
+                <h1 className="text-xl font-semibold tracking-tight">登录</h1>
+              </div>
+            </div>
+            <HualongOnlyLogin
               loading={loading}
-              loginError={loginError}
-              onModeChange={setMode}
-              onUsernameChange={setUsername}
-              onPasswordChange={setPassword}
-              onSubmit={handleSubmit}
-              onRegistered={handleRegistered}
-              onHualongLogin={handleHualongLogin}
+              error={loginError}
+              onLogin={() => void handleHualongLogin()}
             />
-          </IdeaDock>
-        </div>
+          </section>
+        ) : (
+          <>
+            <span
+              className={cn(
+                "bg-stage-glass border-stage-glass-border text-on-stage-muted inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs tracking-[0.12em] backdrop-blur-md transition-opacity duration-200",
+                cardOpen && "pointer-events-none opacity-0",
+              )}
+            >
+              <Clapperboard className="size-3.5" />
+              AI 视频创作画布
+            </span>
+            <WordSwapTitle
+              className={cn(
+                "mt-5 text-center text-[clamp(40px,5.8vw,78px)] leading-[1.06] font-semibold tracking-[-0.035em] [text-shadow:0_2px_30px_oklch(0_0_0/0.35)]",
+                "transition-transform duration-[440ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+                cardOpen && "-translate-y-3 scale-[0.86]",
+              )}
+            />
+            <p
+              className={cn(
+                "text-on-stage-muted mx-auto mt-4 max-w-[560px] text-center text-[15px] leading-relaxed transition-opacity duration-200 md:text-[16.5px]",
+                cardOpen && "pointer-events-none opacity-0",
+              )}
+            >
+              写下脑海里的画面，AI 帮你拆分镜、生成镜头，在一张画布上连成故事。
+            </p>
+            <div className="mt-9">
+              <IdeaDock
+                open={cardOpen}
+                idea={idea}
+                title={activeMode === "login" ? "登录" : "加入华龙"}
+                onIdeaChange={setIdea}
+                onStart={() => openCard(registerOpen ? "register" : "login")}
+                onClose={closeCard}
+              >
+                <AuthPanel
+                  mode={activeMode}
+                  config={config}
+                  registerOpen={registerOpen}
+                  registerClosedHint={registerClosedHint}
+                  username={username}
+                  password={password}
+                  loading={loading}
+                  loginError={loginError}
+                  onModeChange={setMode}
+                  onUsernameChange={setUsername}
+                  onPasswordChange={setPassword}
+                  onSubmit={handleSubmit}
+                  onRegistered={handleRegistered}
+                  onHualongLogin={handleHualongLogin}
+                />
+              </IdeaDock>
+            </div>
+          </>
+        )}
       </div>
 
-      {player.current && (
+      {!hualongOnly && player.current && (
         <footer className="absolute inset-x-4 bottom-5 z-[5] flex flex-col items-stretch gap-3.5 md:inset-x-8 md:bottom-7 md:flex-row md:items-end md:justify-between md:gap-6">
           <ShowcaseCaption
             item={player.current}

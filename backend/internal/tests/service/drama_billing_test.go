@@ -3,13 +3,44 @@ package service_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"video-canvas/internal/drama"
 	"video-canvas/internal/model"
 	"video-canvas/internal/service"
 )
+
+type testBillingMode struct {
+	mu       sync.Mutex
+	external bool
+	key      string
+	err      error
+	users    []uint64
+}
+
+func (b *testBillingMode) ExternalBilling() bool { return b.external }
+
+func (b *testBillingMode) ResolveUserKey(_ context.Context, userID uint64) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.users = append(b.users, userID)
+	return b.key, b.err
+}
+
+func (b *testBillingMode) resolvedUsers() []uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]uint64(nil), b.users...)
+}
+
+type failingCreditPolicy struct{}
+
+func (failingCreditPolicy) InitialCredits(context.Context) (int, error) {
+	return 0, errors.New("外部计费不应读取画布初始积分")
+}
 
 // 积分流水必须满足 freeze = settle + refund，且失败任务整笔退回、不扣费。
 func TestDramaLedgerConservation(t *testing.T) {
@@ -51,6 +82,33 @@ func TestDramaLedgerConservation(t *testing.T) {
 				t.Fatalf("重复投递改变了余额: %+v", r.credit)
 			}
 		})
+	}
+}
+
+func TestDramaExternalBillingSkipsCanvasCredits(t *testing.T) {
+	r := newDramaMemory()
+	r.credit.Balance = 0
+	dramaAddEpisode(r, 1, "")
+	billing := &testBillingMode{external: true}
+	e := &dramaTextStreamer{outputs: []string{`{"script_md":"外部计费剧本"}`}}
+	s, _ := dramaTestServiceWithOptions(r, e, nil, billing, failingCreditPolicy{}, nil)
+
+	j, err := s.CreateJob(context.Background(), 7, 1, &model.DramaJobReq{Step: "scripts", Episodes: []int{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.jobs[0].FrozenCredits; got != 0 {
+		t.Fatalf("外部计费任务冻结额应为 0：%d", got)
+	}
+	if err := s.HandleDrama(context.Background(), 7, 1, uint64(j.ID)); err != nil {
+		t.Fatal(err)
+	}
+	job := r.jobs[0]
+	if job.Status != "succeeded" || job.FrozenCredits != 0 || job.Credits != 0 {
+		t.Fatalf("应保留成功状态且金额归零：%+v", job)
+	}
+	if r.credit.Balance != 0 || r.credit.Frozen != 0 || len(r.ledger) != 0 {
+		t.Fatalf("外部计费不应动画布账户或流水：credit=%+v ledger=%+v", r.credit, r.ledger)
 	}
 }
 

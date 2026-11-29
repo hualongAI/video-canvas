@@ -4,11 +4,14 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"video-canvas/internal/provider"
 	"video-canvas/internal/provider/modelcfg"
+	"video-canvas/internal/provider/plugin"
 	"video-canvas/internal/provider/pluginmeta"
+	"video-canvas/internal/provider/pluginrunner"
 )
 
 // 上游非 2xx 时，宿主要把上游返回的错误原文（遮掉渠道 Key）带进 provider.Error.Upstream，最终给用户看；
@@ -61,6 +64,47 @@ module.exports = {
 			}
 			if got := provider.UpstreamOf(err); got != tc.upstream {
 				t.Fatalf("上游原文应是 %q，实际 %q（%v）", tc.upstream, got, err)
+			}
+		})
+	}
+}
+
+func TestExecutorUserKeyModeMapsGatewayStatusErrors(t *testing.T) {
+	const code = `module.exports = {
+  buildSubmitRequest: function(ctx) { return {method: "POST", path: "/run", json: {x: 1}}; },
+  parseSubmitResponse: function(ctx, resp) { return {providerTaskId: "id"}; }
+};`
+	cases := []struct {
+		status int
+		want   string
+	}{
+		{http.StatusUnauthorized, "密钥无效"},
+		{http.StatusPaymentRequired, "余额不足"},
+	}
+	for _, tc := range cases {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"error":{"message":"gateway rejected"}}`))
+			}))
+			defer upstream.Close()
+			exec := plugin.New(plugin.Options{
+				Runner:    plugin.NewInProcessRunnerClient(pluginrunner.NewServer(pluginrunner.Options{}).Handler()),
+				Codes:     codeStore{"code": code},
+				Secrets:   mapSecrets{"user-gwkey:9": "user-key"},
+				IPAllowed: allowLoopback, UseCallerKey: true,
+			})
+			snap := testSnapshot(upstream.URL, code, modelcfg.KindImage, pluginmeta.Auth{Type: pluginmeta.AuthBearer})
+			snap.Plugin.Meta.Endpoints = map[string]pluginmeta.Endpoint{modelcfg.KindImage: {Mode: pluginmeta.ModeAsync}}
+			_, err := exec.Submit(context.Background(), snap, provider.SubmitInput{
+				Task: provider.TaskRef{ID: 1, UserID: 9}, Input: map[string]any{"prompt": "x"},
+			})
+			if err == nil {
+				t.Fatal("应返回网关错误")
+			}
+			got := provider.UpstreamOf(err)
+			if !strings.Contains(got, tc.want) || !strings.Contains(got, "gateway rejected") {
+				t.Fatalf("用户密钥模式的网关错误应给出清晰中文并保留原文：%q", got)
 			}
 		})
 	}

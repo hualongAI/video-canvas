@@ -120,7 +120,7 @@ func saveDramaOutline(ctx context.Context, tx repository.DramaTx, p *model.Drama
 	return ready, nil
 }
 
-// finishTx 任务终态与积分结算同事务，失败释放冻结额且不扣费。
+// finishTx 任务终态与积分结算同事务；华龙账户结算时只落任务记录，金额保持为零。
 func (s *DramaService) finishTx(ctx context.Context, tx repository.DramaTx, j *model.DramaJob, status string, code int, message string, cost int, output any) error {
 	if !dramaActive(j.Status) {
 		return nil
@@ -129,8 +129,10 @@ func (s *DramaService) finishTx(ctx context.Context, tx repository.DramaTx, j *m
 	if e := finishStoryboardStatus(ctx, tx, j, status); e != nil {
 		return e
 	}
-	if e := settleDramaCredit(ctx, tx, j, status, cost); e != nil {
-		return e
+	if !externalBilling(s.billing) {
+		if e := settleDramaCredit(ctx, tx, j, status, cost); e != nil {
+			return e
+		}
 	}
 	now := time.Now()
 	fields := map[string]any{"status": status, "credits": cost, "error_code": code, "error_message": message, "finished_at": now}
@@ -157,7 +159,7 @@ func (s *DramaService) finishTx(ctx context.Context, tx repository.DramaTx, j *m
 	return nil
 }
 
-// settleDramaCredit 保持freeze = settle + refund，和现有积分对账语义一致。
+// settleDramaCredit 在画布积分模式保持 freeze = settle + refund。
 func settleDramaCredit(ctx context.Context, tx repository.DramaTx, j *model.DramaJob, status string, cost int) error {
 	if j.Step == "compose" {
 		return nil

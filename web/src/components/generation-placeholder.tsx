@@ -4,6 +4,7 @@ import { Loader2, RotateCcw, TriangleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TaskIdTag } from "@/components/task-id-tag";
+import { HualongErrorAction } from "@/components/billing/hualong-error-action";
 import { cn } from "@/lib/utils";
 
 type PlaceholderBoxProps = {
@@ -119,6 +120,7 @@ export function FailedPlaceholder({
       <TriangleAlert className="size-4 shrink-0" />
       <p className="line-clamp-3 break-words">{message}</p>
       {refunded && <p className="text-muted-foreground">积分已退回</p>}
+      <HualongErrorAction message={message} />
       <TaskIdTag id={taskRef} className="nodrag nowheel" />
       {onRetry && (
         <span title={retryHint}>

@@ -14,6 +14,7 @@ import { useCanvasHistoryContext } from "@/hooks/use-canvas-history";
 import { useImageSize } from "@/hooks/use-image-size";
 import { toModelOption, useRemoteModels } from "@/hooks/use-models";
 import { DURATION, EASE_OUT } from "@/lib/motion";
+import { useBillingStore } from "@/store/billing";
 import { useCreditsStore } from "@/store/credits";
 import { useOutpaintStore } from "@/store/outpaint";
 import type { CanvasEdge, CanvasNode, CanvasNodeData } from "@/types";
@@ -60,6 +61,7 @@ export function OutpaintOverlay({ id, data }: { id: string; data: CanvasNodeData
   const paneBusy = usePaneBusy();
   const zoom = useStore((state: ReactFlowState) => state.transform[2]);
   const availableCredits = useCreditsStore((state) => state.credits?.available ?? null);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const remote = useRemoteModels("image");
 
   // 原图节点此刻的大小（画布坐标）：正文按宽高比撑开，标题行在卡片外，所以就是图的大小
@@ -121,7 +123,11 @@ export function OutpaintOverlay({ id, data }: { id: string; data: CanvasNodeData
   }, [caps, model, preview]);
 
   const firstError = preview ? Object.values(preview.built.errors)[0] : undefined;
-  const lowCredits = !!price && availableCredits !== null && price.total > availableCredits;
+  const lowCredits =
+    !hualongBillingEnabled &&
+    !!price &&
+    availableCredits !== null &&
+    price.total > availableCredits;
   const blockedReason =
     remote.status === "loading" || remote.status === "idle"
       ? "正在加载模型清单"
@@ -206,7 +212,7 @@ export function OutpaintOverlay({ id, data }: { id: string; data: CanvasNodeData
             credits={price?.total}
             creditsIsMax={price?.isMax}
             creditsDetail={price?.detail}
-            availableCredits={availableCredits}
+            availableCredits={hualongBillingEnabled ? null : availableCredits}
             onSubmit={submit}
             canSubmit={!blockedReason}
             hint={blockedReason ?? "开始扩图"}

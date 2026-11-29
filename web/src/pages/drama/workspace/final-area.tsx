@@ -6,6 +6,7 @@ import { finalFileName } from "@/components/drama/final-file";
 import { Button } from "@/components/ui/button";
 import { VideoPlayer } from "@/components/video-player";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import { segmentKey, useDramaSegmentsStore } from "@/store/drama-segments";
 import { downloadMedia } from "@/utils/canvas/download";
 import {
@@ -49,6 +50,7 @@ export function FinalArea({
     useDramaSegmentsStore((state) => state.byEpisode[segmentKey(drama.id, no)]) ?? NO_SEGMENTS;
   const { compose, pending } = useCompose(drama.id);
   const [saving, setSaving] = useState(false);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
 
   // 片段读自片段接口：进到成片页（或换集）时拉一次，之后靠推送保持新鲜
   useEffect(() => {
@@ -173,7 +175,8 @@ export function FinalArea({
         <div className="px-4 pt-4 pb-2">
           <h3 className="text-[15px] font-semibold">合成整集</h3>
           <p className="text-muted-foreground mt-0.5 text-xs">
-            按片段顺序拼接采用的版本，统一到项目比例 · 不扣积分
+            按片段顺序拼接采用的版本，统一到项目比例
+            {!hualongBillingEnabled && " · 不扣积分"}
           </p>
         </div>
         <div className="grid min-h-0 flex-1 content-start gap-3.5 overflow-y-auto px-4 pb-4">
@@ -267,7 +270,12 @@ export function FinalArea({
               className="w-full"
               variant={state === "fresh" ? "outline" : "default"}
               disabled={!check.enabled || composing}
-              title={check.reason ?? "按顺序拼接各片段采用的视频，不扣积分"}
+              title={
+                check.reason ??
+                (hualongBillingEnabled
+                  ? "按顺序拼接各片段采用的视频"
+                  : "按顺序拼接各片段采用的视频，不扣积分")
+              }
               onClick={() => void compose(no)}
             >
               {composing ? <Loader2 className="animate-spin" /> : <Combine />}

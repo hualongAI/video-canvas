@@ -55,6 +55,9 @@ func (s *StepAdminService) HandleStepTrial(ctx context.Context, trialID uint64) 
 	if err := s.finishTrial(ctx, t, out); err != nil {
 		return err
 	}
+	if externalBilling(s.billing) {
+		out.charge = false
+	}
 	fields := []zap.Field{zap.String("step", t.StepKey), zap.Bool("passed", out.passed), zap.Bool("charged", out.charge)}
 	if out.errMsg != "" {
 		fields = append(fields, zap.String("error_message", out.errMsg))
@@ -94,7 +97,8 @@ func (s *StepAdminService) executeTrial(ctx context.Context, t *model.StepTrial)
 	}
 	runCtx, cancel := context.WithTimeout(ctx, stepTrialTimeout)
 	defer cancel()
-	res, err := s.runner.Run(runCtx, st, method, snap, input)
+	caller := billableTextCaller{caller: s.caller, billing: s.billing, userID: t.CreatedBy}
+	res, err := stepkit.NewRunner(caller).Run(runCtx, st, method, snap, input)
 	return classifyRun(res, snap, err), nil
 }
 
@@ -152,11 +156,11 @@ func clipTrialError(err error) string {
 	return string(r)
 }
 
-// finishTrial 在一个事务里写回结果并结算积分：成功按用量扣费、多冻结的退回，失败全额退回。
+// finishTrial 在一个事务里写回结果并结算画布积分；华龙账户结算时结果照常落库、金额为零。
 // 事务内重新加锁读试跑，已经结束就什么都不做，保证重复投递不会二次结算。
 func (s *StepAdminService) finishTrial(ctx context.Context, t *model.StepTrial, out *trialOutcome) error {
 	credits := 0
-	if out.charge && out.res != nil && out.snap != nil {
+	if !externalBilling(s.billing) && out.charge && out.res != nil && out.snap != nil {
 		credits = min(max(stepkit.Cost(out.snap, out.res), 0), t.Frozen)
 	}
 	fields, err := trialFields(out, credits, s.now())

@@ -20,9 +20,15 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type { NodeToolbarConfig, ToolbarAction, ToolbarTail } from "@/constants/node-toolbar";
+import {
+  showPaidMark,
+  type NodeToolbarConfig,
+  type ToolbarAction,
+  type ToolbarTail,
+} from "@/constants/node-toolbar";
 import { DURATION, EASE_OUT_CSS, ms } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import { visibleTail, type ToolbarGate } from "@/utils/canvas/node-toolbar-state";
 
 /**
@@ -63,11 +69,12 @@ function PaidMark() {
 
 /** 一个功能按钮的内容：图标、文字（窄屏收起）、积分星、下拉箭头 */
 function ActionBody({ action }: { action: ToolbarAction }) {
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   return (
     <>
       <action.icon />
       <span className="max-md:hidden">{action.label}</span>
-      {action.paid && <PaidMark />}
+      {showPaidMark(action.paid, hualongBillingEnabled) && <PaidMark />}
       {action.menu && (
         <ChevronDown className="size-3.5! opacity-60 transition-transform duration-(--bar-fast) ease-(--bar-ease) group-data-popup-open/bar:rotate-180" />
       )}
@@ -88,6 +95,7 @@ function MenuAction({
   onGridPick?: (rows: number, cols: number) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   return (
     <DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger
@@ -137,7 +145,7 @@ function MenuAction({
                 >
                   <item.icon className="text-muted-foreground" />
                   {item.label}
-                  {item.paid && <PaidMark />}
+                  {showPaidMark(item.paid, hualongBillingEnabled) && <PaidMark />}
                 </DropdownMenuItem>
               ),
             )}

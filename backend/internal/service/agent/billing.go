@@ -29,15 +29,36 @@ type AgentBillingRepo interface {
 }
 
 // AgentBilling 是 Agent 每次大模型调用的计费：调用前预检预算和余额，调用后按实际用量扣费。
+// 华龙账户结算模式跳过预算和余额检查，并仍记录调用与用量，但应收和实扣都固定为 0。
 //
 // 不预先冻结，原因见 repository.SettleModelCall：调用结束后一次性扣，并发时可能略微透支，
 // 所以实扣额封顶在可用积分以内，差额记在调用上；预检把绝大多数「钱不够」的情况挡在调用之前。
 type AgentBilling struct {
 	repo AgentBillingRepo
+	// external 返回是否外部计费（华龙账户结算）；为 nil 时沿用画布积分
+	external func() bool
+}
+
+// AgentBillingOption 配置计费服务。
+type AgentBillingOption func(*AgentBilling)
+
+// WithExternalBilling 外部计费（华龙账户结算）：传 nil 或返回 false 时沿用画布积分；
+// 为 true 时 Preflight 不再检查画布积分与预算，Settle 仍记录调用与用量但不扣画布积分。
+func WithExternalBilling(external func() bool) AgentBillingOption {
+	return func(b *AgentBilling) { b.external = external }
 }
 
 // NewAgentBilling 创建计费服务。
-func NewAgentBilling(repo AgentBillingRepo) *AgentBilling { return &AgentBilling{repo: repo} }
+func NewAgentBilling(repo AgentBillingRepo, opts ...AgentBillingOption) *AgentBilling {
+	b := &AgentBilling{repo: repo}
+	for _, o := range opts {
+		o(b)
+	}
+	return b
+}
+
+// externalBilling 判断是否由华龙账户结算。
+func (b *AgentBilling) externalBilling() bool { return b.external != nil && b.external() }
 
 // CallOutcome 是一次调用的产出，结算按它算用量。
 type CallOutcome struct {
@@ -73,6 +94,9 @@ func (b *AgentBilling) Preflight(ctx context.Context, run *model.AgentRun, p mod
 	// 1. Agent 模型只能按 Token 计费，别的计费方式说明配置有问题，按模型不可用处理
 	if p.Billing != modelcfg.BillingToken || p.Token == nil {
 		return errcode.ErrAgentModelNA
+	}
+	if b.externalBilling() {
+		return nil
 	}
 	if run.Mode == model.AgentModeAdmin {
 		return nil
@@ -132,7 +156,7 @@ func (b *AgentBilling) SettleExternal(ctx context.Context, call *model.AgentMode
 			in.InputTokens, in.OutputTokens, in.CachedTokens = r.Usage.InputTokens, r.Usage.OutputTokens, r.Usage.CachedTokens
 		}
 		in.Credits = modelcfg.TokenCost(p, in.InputTokens, in.OutputTokens)
-		if out.Meta.Mode == model.AgentModeAdmin {
+		if out.Meta.Mode == model.AgentModeAdmin || b.externalBilling() {
 			in.Credits = 0
 		}
 	}

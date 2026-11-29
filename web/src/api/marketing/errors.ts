@@ -1,4 +1,5 @@
 import { ApiError } from "@/utils/requests/request";
+import { preferHualongErrorMessage } from "@/utils/billing/errors";
 
 /** 营销工作室业务错误码（后端 errcode 68xxx 号段，契约 §6） */
 export const MARKETING_ERR = {
@@ -50,3 +51,14 @@ export const isMarketingError = (error: unknown, code: number): boolean =>
 /** 内容已在别处修改（68009）：调用方据此载入最新版 */
 export const isMarketingConflict = (error: unknown): boolean =>
   isMarketingError(error, MARKETING_ERR.conflict);
+
+/**
+ * 营销接口错误的展示文案：华龙密钥/余额错误保留后端原文。
+ * @param error 请求错误
+ * @param fallback 本地兜底文案
+ * @returns 最终展示文案
+ */
+export const marketingErrorMessage = (error: unknown, fallback = "操作失败，请稍后重试") => {
+  if (!(error instanceof ApiError)) return fallback;
+  return preferHualongErrorMessage(error.message, error.message || fallback, error.status);
+};

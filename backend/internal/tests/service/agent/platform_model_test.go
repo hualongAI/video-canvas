@@ -158,6 +158,54 @@ func TestProxyModelPlatform_AccountAndModelErrors(t *testing.T) {
 	})
 }
 
+func TestProxyModelPlatform_ExternalBillingUsesUserKeyAndChargesZero(t *testing.T) {
+	userGW := &fakeUserKeySource{enabled: true, key: "user-key"}
+	b := newBridgeEnvWithBilling(t, nil, &fakeWeb{}, true, userGW)
+	b.bill.available = 0
+	rc := platformCtx(900114, "all")
+	_, callID, err := proxyPlatform(context.Background(), b, rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.str.tg.APIKey != "user-key" || userGW.userID != rc.UserID {
+		t.Fatalf("用户模型调用应使用本人华龙密钥：target=%+v resolvedUser=%d", b.str.tg, userGW.userID)
+	}
+	if len(b.bill.settled) != 1 || b.bill.settled[0].Credits != 0 || b.bill.settled[0].InputTokens == 0 {
+		t.Fatalf("应记录用量但应收为零：%+v", b.bill.settled)
+	}
+	usage, err := b.br.PlatformRunUsage(context.Background(), rc, callID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage.SpentCredits != 0 || usage.ContextTokens == 0 || usage.Call == nil ||
+		usage.Call.Credits != 0 || usage.Call.Charged != 0 || usage.Call.InputTokens == 0 {
+		t.Fatalf("外部计费的运行花费应为零，但仍保留上下文用量：%+v", usage)
+	}
+}
+
+func TestProxyModelPlatform_ExternalBillingAdminUsesChannelKey(t *testing.T) {
+	userGW := &fakeUserKeySource{enabled: true, key: "user-key"}
+	b := newBridgeEnvWithBilling(t, nil, &fakeWeb{}, true, userGW)
+	rc := platformCtx(900115, model.AgentModeAdmin)
+	rc.CanvasID = 0
+	if _, _, err := proxyPlatform(context.Background(), b, rc); err != nil {
+		t.Fatal(err)
+	}
+	if b.str.tg.APIKey != "sk-test" || userGW.userID != 0 {
+		t.Fatalf("管理员助手是平台级调用，必须使用渠道密钥：target=%+v resolvedUser=%d", b.str.tg, userGW.userID)
+	}
+}
+
+func TestResolveModelFor_ExternalBillingFailsClosedForSystemCaller(t *testing.T) {
+	userGW := &fakeUserKeySource{enabled: true, key: "user-key"}
+	b := newBridgeEnvWithBilling(t, nil, &fakeWeb{}, true, userGW)
+	snap, key, err := b.br.ResolveModelForTest(context.Background(), 0, "claude")
+	wantAgentCode(t, err, errcode.ErrAgentModelNA)
+	if snap != nil || key != "" || userGW.userID != 0 {
+		t.Fatalf("外部计费下系统调用不能回落到渠道密钥：snap=%+v key=%q resolvedUser=%d", snap, key, userGW.userID)
+	}
+}
+
 func TestProxyModelPlatform_UpstreamFailureStillSettlesWhatWasProduced(t *testing.T) {
 	b := newBridgeEnv(t)
 	b.str.script = func(_ context.Context, emit func(llmgateway.Event), raw func([]byte)) (*llmgateway.Result, error) {

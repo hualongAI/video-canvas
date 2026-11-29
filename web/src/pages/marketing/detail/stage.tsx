@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CircleX, Download, Film, Loader2, Play, RotateCcw } from "lucide-react";
 
 import type { Project, Script } from "@/api/marketing/type";
+import { HualongErrorAction } from "@/components/billing/hualong-error-action";
 import { ChromeButton, ChromePill } from "@/components/canvas/chrome/chrome";
 import { TaskIdTag } from "@/components/task-id-tag";
 import { VideoPlayer } from "@/components/video-player";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore, type WorkbenchControls } from "@/store/marketing-workbench";
+import { useBillingStore } from "@/store/billing";
 import { useMarketingOptions } from "@/hooks/use-marketing-options";
 import {
   failedTaskRef,
@@ -43,7 +45,8 @@ function ScriptState({
   actions: MarketingActions;
 }) {
   const progress = useRenderProgress(script);
-  const render = scriptRenderState(script, available);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
+  const render = scriptRenderState(script, hualongBillingEnabled ? null : available);
   const rendering = actions.busy[`render:${script.id}`];
   const renderButton = (label: string, icon: React.ReactNode) => (
     <button
@@ -55,7 +58,9 @@ function ScriptState({
     >
       {rendering ? <Loader2 className="size-4 animate-spin" /> : icon}
       {label}
-      <span className="tabular-nums opacity-65">✦{script.renderCredits}</span>
+      {!hualongBillingEnabled && (
+        <span className="tabular-nums opacity-65">✦{script.renderCredits}</span>
+      )}
     </button>
   );
 
@@ -122,6 +127,7 @@ function ScriptState({
         <b>出片失败</b>
         <span className="text-muted-foreground">{script.error || "原因未知"}</span>
         <TaskIdTag id={failedTaskRef(script)} />
+        <HualongErrorAction message={script.error || ""} />
         {renderButton("重试", <RotateCcw className="size-4" />)}
       </StateCard>
     );
@@ -154,6 +160,7 @@ export function Stage({
   actions: MarketingActions;
 }) {
   const { round, selection, script } = useWorkbenchTarget(project.id);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const takeIndex = useWorkbenchStore((state) => state.take);
   const { angles } = useMarketingOptions();
 
@@ -297,7 +304,8 @@ export function Stage({
           )}
         />
         <b>{round.status === "failed" ? round.error || "写脚本失败" : "已取消"}</b>
-        <span className="text-muted-foreground">积分已退回</span>
+        {!hualongBillingEnabled && <span className="text-muted-foreground">积分已退回</span>}
+        <HualongErrorAction message={round.error || ""} />
         {round.status === "failed" && failedStep && (
           <button
             type="button"

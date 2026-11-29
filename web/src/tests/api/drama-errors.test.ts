@@ -8,6 +8,7 @@ import {
   isRevisionConflict,
 } from "@/api/drama/errors";
 import { ApiError } from "@/utils/requests/request";
+import { useBillingStore } from "@/store/billing";
 
 const err = (code: number, status: number, msg = "后端文案") => new ApiError(msg, code, status);
 
@@ -60,6 +61,17 @@ describe("任务失败文案 jobFailureMessage", () => {
   test("其他错误用后端 Msg；Msg 为空用兜底", () => {
     expect(jobFailureMessage({ errorCode: 40001, errorMessage: "积分不足" })).toBe("积分不足");
     expect(jobFailureMessage({ errorCode: 0, errorMessage: "" })).toBe("任务失败");
+  });
+
+  test("华龙计费模式保留密钥与余额错误原文", () => {
+    useBillingStore.setState({ hualongBillingEnabled: true });
+    expect(
+      jobFailureMessage({
+        errorCode: DRAMA_ERR.outputInvalid,
+        errorMessage: "华龙密钥已失效，请重新用华龙账号登录",
+      }),
+    ).toBe("华龙密钥已失效，请重新用华龙账号登录");
+    useBillingStore.setState({ hualongBillingEnabled: false });
   });
 });
 

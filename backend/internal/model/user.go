@@ -22,6 +22,7 @@ type User struct {
 	Password        string     `gorm:"size:128;not null" json:"-"`                                                                       // bcrypt 哈希后的密码
 	Nickname        string     `gorm:"size:64" json:"nickname"`                                                                          // 昵称
 	Email           string     `gorm:"size:128;uniqueIndex:uk_users_email,where:email <> ''" json:"email"`                               // 邮箱，统一存小写；空串不参与唯一约束
+	HualongUserID   *int64     `gorm:"uniqueIndex:uk_users_hualong_user_id,where:hualong_user_id IS NOT NULL" json:"-"`                  // 华龙账号稳定 ID，未绑定时为空
 	Role            string     `gorm:"size:16;not null;default:user" json:"role"`                                                        // user / admin / super_admin
 	Status          string     `gorm:"size:16;not null;default:active" json:"status"`                                                    // active / disabled
 	MaxActiveTasks  *int       `json:"max_active_tasks"`                                                                                 // 单用户并发上限覆盖，空表示用全局默认
@@ -55,9 +56,12 @@ type SendRegisterCodeReq struct {
 
 // AuthConfigView 是 GET /auth/config 的响应。
 type AuthConfigView struct {
-	RegisterEnabled     bool `json:"register_enabled"`      // 当前是否开放注册
-	HualongAuthEnabled  bool `json:"hualong_auth_enabled"`  // 华龙账号（卫星授权）登录可用
-	EmailVerifyRequired bool `json:"email_verify_required"` // 注册是否需要邮箱验证码
+	RegisterEnabled       bool   `json:"register_enabled"`        // 当前是否开放注册
+	HualongAuthEnabled    bool   `json:"hualong_auth_enabled"`    // 华龙账号（卫星授权）登录可用
+	LocalLoginEnabled     bool   `json:"local_login_enabled"`     // 画布账号密码登录与注册是否可用；华龙登录启用时关闭
+	HualongBillingEnabled bool   `json:"hualong_billing_enabled"` // 生成请求是否使用用户华龙密钥计费
+	HualongSiteURL        string `json:"hualong_site_url"`        // 华龙主站地址，供余额和绑定入口跳转
+	EmailVerifyRequired   bool   `json:"email_verify_required"`   // 注册是否需要邮箱验证码
 }
 
 // LoginView 是登录 / 注册即登录的响应。

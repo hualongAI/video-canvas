@@ -276,13 +276,17 @@ func (s *DramaService) resolveModel(ctx context.Context, key string) (*provider.
 	return nil, errcode.ErrDramaNoTextModel
 }
 
-// enqueue 冻结费用并同事务创建业务任务与River job。
+// enqueue 在画布积分模式冻结费用并同事务创建业务任务与 River job；华龙账户结算时任务金额为零且不碰账户。
 func (s *DramaService) enqueue(ctx context.Context, tx repository.DramaTx, p *model.DramaProject, req *model.DramaJobReq, snap *provider.Snapshot, eps []model.DramaEpisode, initial int, approvalID *uint64) (*model.DramaJob, error) {
 	scope := []int{}
 	for _, ep := range eps {
 		scope = append(scope, ep.No)
 	}
-	j := &model.DramaJob{UserID: p.UserID, DramaID: p.ID, Step: req.Step, Episodes: scope, Status: "queued", FrozenCredits: dramaQuote(p, req.Step, eps, snap), Lane: "user", InputJSON: []byte(`{}`), Output: []byte(`{}`), ModelID: snap.ModelRevisionID}
+	frozen := dramaQuote(p, req.Step, eps, snap)
+	if externalBilling(s.billing) {
+		frozen = 0
+	}
+	j := &model.DramaJob{UserID: p.UserID, DramaID: p.ID, Step: req.Step, Episodes: scope, Status: "queued", FrozenCredits: frozen, Lane: "user", InputJSON: []byte(`{}`), Output: []byte(`{}`), ModelID: snap.ModelRevisionID}
 	j.ApprovalID = approvalID
 	if req.Step == "analyze" || req.Step == "plan" || req.Step == "outline" {
 		j.Lane = "pipeline"
@@ -343,8 +347,11 @@ func dramaEpisodeNumbers(eps []model.DramaEpisode) []int {
 	return scope
 }
 
-// freezeDrama 在账户锁内检查余额并创建冻结流水。
+// freezeDrama 在画布积分模式检查余额并创建冻结流水；华龙账户结算时只创建任务记录。
 func (s *DramaService) freezeDrama(ctx context.Context, tx repository.DramaTx, j *model.DramaJob, initial int) error {
+	if externalBilling(s.billing) {
+		return tx.InsertJob(ctx, j)
+	}
 	if e := tx.EnsureCredit(ctx, j.UserID, initial); e != nil {
 		return e
 	}

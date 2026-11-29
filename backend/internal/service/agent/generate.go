@@ -19,9 +19,12 @@ import (
 // maxGenerateItems 是一次 generate_media 最多申请几个节点。
 const maxGenerateItems = 8
 
+// externalBillingNotice 是华龙账户结算时给用户看的费用说明。
+const externalBillingNotice = "费用由华龙账户按实际用量结算"
+
 // AgentGenTasks 是 Agent 用到的生成任务能力：创建（批准后）和查询（task_get）。*GenerationTaskService 实现它。
 type AgentGenTasks interface {
-	// Create 提交生成任务，规则与用户在画布上点生成完全一致（校验、计价、冻结积分、并发上限）。
+	// Create 提交生成任务，规则与用户在画布上点生成完全一致（校验、计价、并发上限；外部计费不冻结积分）。
 	Create(ctx context.Context, userID uint64, idempotencyKey string, req *model.CreateGenerationTaskReq) (*model.CreateGenerationTaskResp, error)
 	// Get 查用户自己的一个任务。
 	Get(ctx context.Context, userID, id uint64) (*model.GenerationTaskView, error)
@@ -122,8 +125,12 @@ func (b *AgentBridge) toolGenerate(ctx context.Context, tc *toolCall) (*toolOut,
 	if err := b.requestApproval(ctx, tc, model.ApprovalGenerate, p, total); err != nil {
 		return nil, err
 	}
+	summary := fmt.Sprintf("申请生成 %d 个节点（预估 %d 积分）", len(p.Items), total)
+	if b.externalBilling() {
+		summary = fmt.Sprintf("申请生成 %d 个节点（%s）", len(p.Items), externalBillingNotice)
+	}
 	return &toolOut{content: "已提交给用户批准，等待决定。用户决定后你会收到结果；批准后任务才会创建并开始生成。", terminate: true,
-		summary: fmt.Sprintf("申请生成 %d 个节点（预估 %d 积分）", len(p.Items), total)}, nil
+		summary: summary}, nil
 }
 
 // precheck 预检一个节点能不能生成，通过时返回它的审批条目（含预估价）。不通过的原因是写给模型看的，说明怎么改。
@@ -160,6 +167,9 @@ func (b *AgentBridge) precheck(ctx context.Context, userID uint64, src *canvasgr
 		return GenerateItem{}, fail("%s的参数不合法：%s。请用 canvas_apply_ops 修正后再申请。", name, modelcfg.JoinFieldErrors(fieldErrs))
 	}
 	price := max(modelcfg.Quote(snap.Model.Pricing, caps, modelcfg.SpecFromInput(input, caps.System)), 0)
+	if b.externalBilling() {
+		price = 0
+	}
 	return GenerateItem{NodeID: src.NodeID, Label: src.Label, ModelKey: snap.Model.Key, ModelName: snap.Model.Label, Price: price, Count: 1}, nil
 }
 

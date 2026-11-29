@@ -47,6 +47,22 @@ func (s fakeSecrets) Get(_ context.Context, name string) (string, error) {
 	return "", errors.New("凭证尚未设置")
 }
 
+type fakeUserKeySource struct {
+	enabled bool
+	key     string
+	userID  uint64
+}
+
+func (s *fakeUserKeySource) UserKeyEnabled() bool { return s.enabled }
+
+func (s *fakeUserKeySource) ResolveUserKey(_ context.Context, userID uint64) (string, error) {
+	s.userID = userID
+	if s.key == "" {
+		return "", errors.New("用户未绑定华龙账号")
+	}
+	return s.key, nil
+}
+
 // fakeStreamer 扮演网关的透传入口：记下收到的目标和请求体，按脚本回放。
 type fakeStreamer struct {
 	script func(ctx context.Context, emit func(llmgateway.Event), raw func([]byte)) (*llmgateway.Result, error)
@@ -100,6 +116,12 @@ func newBridgeEnvWithSkills(t *testing.T, lib SkillLibrary) *bridgeEnv {
 // newBridgeEnvWith 同 newBridgeEnv，可以指定技能库和联网能力（web 传 nil 表示没有联网能力）。
 func newBridgeEnvWith(t *testing.T, lib SkillLibrary, web provider.WebAccess) *bridgeEnv {
 	t.Helper()
+	return newBridgeEnvWithBilling(t, lib, web, false, nil)
+}
+
+// newBridgeEnvWithBilling 同 newBridgeEnvWith，并可指定外部计费与用户密钥源。
+func newBridgeEnvWithBilling(t *testing.T, lib SkillLibrary, web provider.WebAccess, external bool, userGW UserKeySource) *bridgeEnv {
+	t.Helper()
 	e := newAgentEnv(t)
 	bill := &fakeBillingRepo{available: 100}
 	caps := billingCaps
@@ -113,9 +135,15 @@ func newBridgeEnvWith(t *testing.T, lib SkillLibrary, web provider.WebAccess) *b
 	}}
 	str := &fakeStreamer{script: okStream("好的", llmgateway.Usage{InputTokens: 1_000_000, OutputTokens: 100_000})}
 	now := e.now
+	var billingOptions []AgentBillingOption
+	var admin *AdminAssistantService
+	if external {
+		billingOptions = append(billingOptions, WithExternalBilling(func() bool { return true }))
+		admin = NewAdminAssistantService(AdminAssistantDeps{Users: newAdminFake()})
+	}
 	br := NewAgentBridge(BridgeDeps{
-		Repo: e.repo, Canvas: NewAgentCanvasService(e.repo, e.bc), Agent: e.svc, Billing: NewAgentBilling(bill),
-		Registry: reg, Secrets: fakeSecrets{"channel:ch1": "sk-test"}, Streamer: str, Skills: lib, Web: web,
+		Admin: admin, Repo: e.repo, Canvas: NewAgentCanvasService(e.repo, e.bc), Agent: e.svc, Billing: NewAgentBilling(bill, billingOptions...),
+		Registry: reg, Secrets: fakeSecrets{"channel:ch1": "sk-test"}, UserGW: userGW, Streamer: str, Skills: lib, Web: web,
 		Now: func() time.Time { return now }, RunUsage: &fakeRunUsage{bill: bill},
 	})
 	return &bridgeEnv{agentEnv: e, bill: bill, reg: reg, str: str, br: br, now: &now, webAccess: web}

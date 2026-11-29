@@ -124,6 +124,10 @@ func (b *AgentBridge) ResolveApproval(ctx context.Context, rc RunContext, kind s
 	if err != nil {
 		return nil, err
 	}
+	if b.externalBilling() {
+		// 外部结算不应用画布积分预算，避免历史运行花费或旧报价形成错误拦截。
+		run.BudgetCredits = 0
+	}
 	out, err := b.d.Agent.resolveDecision(&model.AgentApproval{Kind: kind, PayloadJSON: datatypes.JSON(payload)}, run, &req)
 	if err != nil {
 		return nil, err
@@ -192,6 +196,6 @@ func (b *AgentBridge) ExecuteApproval(ctx context.Context, rc RunContext, kind s
 			res.Status = ExecFailed
 		}
 	}
-	res.OutcomeText = approvalOutcomeText(rec, out)
+	res.OutcomeText = approvalOutcomeText(rec, out, b.externalBilling())
 	return res, nil
 }

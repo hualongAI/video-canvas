@@ -12,6 +12,7 @@ const ME: MeDto = {
   avatarUrl: null,
   createdAt: "2025-03-12T00:00:00Z",
   emailVerifiedAt: null,
+  hualongBound: false,
 };
 
 describe("当前用户 store", () => {

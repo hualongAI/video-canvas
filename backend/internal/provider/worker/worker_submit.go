@@ -91,7 +91,7 @@ func submittedState(res *provider.SubmitResult) json.RawMessage {
 
 // submittedRef 是刚提交成功、还没落库的上游任务的引用，用于“提交期间任务被取消”时尽力取消上游。
 func submittedRef(t *model.GenerationTask, providerTaskID string, state json.RawMessage) provider.TaskRef {
-	return provider.TaskRef{ID: t.ID, UserID: t.UserID, ProviderTaskID: providerTaskID, State: state}
+	return provider.TaskRef{ID: t.ID, UserID: t.UserID, UseChannelKey: t.IsTest, ProviderTaskID: providerTaskID, State: state}
 }
 
 // onSubmitted 上游已异步受理：记录上游任务 id 与插件 state，安排第一次查询。

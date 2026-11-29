@@ -15,6 +15,7 @@ import { ViewControls } from "@/pages/canvas/chrome/view-controls";
 import { openShortcuts } from "@/pages/canvas/shortcuts-state";
 import { DURATION, EASE_OUT } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import { useCharacterDetail } from "@/store/character-detail";
 import { usePromptEditor } from "@/store/prompt-editor";
 import {
@@ -116,6 +117,8 @@ function LibraryFloat({ items }: { items: AssetItem[] }) {
 
 /** 批量生成按钮里的积分估算；估不出来（没有定价）就不显示 */
 function Credits({ value }: { value: number }) {
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
+  if (hualongBillingEnabled) return null;
   if (value <= 0) return null;
   return (
     <>

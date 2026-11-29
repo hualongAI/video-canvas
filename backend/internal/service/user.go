@@ -22,6 +22,8 @@ type UserRepo interface {
 	GetByID(ctx context.Context, id uint64) (*model.User, error)
 	// GetByUsername 按用户名查询用户，不存在返回 repository.ErrNotFound。
 	GetByUsername(ctx context.Context, username string) (*model.User, error)
+	// GetByHualongUserID 按华龙用户 ID 查询，不存在返回 repository.ErrNotFound。
+	GetByHualongUserID(ctx context.Context, id int64) (*model.User, error)
 	// Update 按 id 更新指定字段，用户不存在返回 repository.ErrNotFound。
 	Update(ctx context.Context, id uint64, fields map[string]any) error
 	// Count 统计用户数。

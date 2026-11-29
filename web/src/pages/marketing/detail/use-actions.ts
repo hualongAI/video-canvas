@@ -27,6 +27,7 @@ import type {
   UpdateRoundSettingsInput,
 } from "@/api/marketing/type";
 import { useCreditsStore } from "@/store/credits";
+import { useBillingStore } from "@/store/billing";
 import { useMarketingStore } from "@/store/marketing";
 import { reloadMarketingProject } from "@/utils/marketing/events";
 
@@ -71,14 +72,20 @@ export function useMarketingActions(project: Project) {
       useMarketingStore.getState().applyScript(project.id, script.roundId, script),
     [project.id],
   );
-  const refreshCredits = () => void useCreditsStore.getState().refresh();
+  const refreshCredits = () => {
+    const billing = useBillingStore.getState();
+    if (billing.hualongBillingEnabled) void billing.refreshBalance();
+    else void useCreditsStore.getState().refresh();
+  };
 
   /** 取消写脚本中的轮次，冻结积分退回 */
   const cancelRound = (round: Round) =>
     run(`cancel:${round.id}`, async () => {
       applyRound(await cancelMarketingRound(round.id));
       refreshCredits();
-      toast.info("已取消，积分已退回");
+      toast.info(
+        useBillingStore.getState().hualongBillingEnabled ? "已取消" : "已取消，积分已退回",
+      );
     });
 
   /** 重试一个失败的环节，只重跑它 */

@@ -13,6 +13,7 @@ import (
 	"video-canvas/internal/model"
 	"video-canvas/internal/pkg/errcode"
 	"video-canvas/internal/pkg/logger"
+	"video-canvas/internal/provider"
 	"video-canvas/internal/provider/modelcfg"
 	"video-canvas/internal/service"
 )
@@ -55,7 +56,15 @@ type PrepareRequest struct {
 // runSetup 组装模型、系统提示词和工具声明。模型不可用、渠道 Key 没设置、模型配置里没有上下文规格都按「Agent 模型不可用」处理。
 // 技能目录读不出来（数据库故障）不拦住运行，退化成没有目录，模型仍能 skill_search / skill_read。
 func (b *AgentBridge) runSetup(ctx context.Context, run *model.AgentRun, modelKey, mode string, disabled []string) (*RunSetup, error) {
-	snap, _, err := b.resolveModel(ctx, modelKey)
+	var (
+		snap *provider.Snapshot
+		err  error
+	)
+	if mode == model.AgentModeAdmin {
+		snap, _, err = b.resolveChannelModel(ctx, modelKey)
+	} else {
+		snap, _, err = b.resolveModelFor(ctx, run.UserID, modelKey)
+	}
 	if err != nil {
 		return nil, err
 	}

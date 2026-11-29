@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import { deleteAvatar, getMe, patchMe, uploadAvatar } from "@/api/me";
 import type { MeDto } from "@/api/me/type";
+import { useBillingStore } from "@/store/billing";
 
 /** 当前用户资料的加载状态 */
 export type MeStatus = "idle" | "loading" | "ready" | "error";
@@ -50,7 +51,9 @@ export function createMeStore(overrides: Partial<MeApi> = {}) {
       inflight ??= (async () => {
         set((state) => ({ status: state.me ? state.status : "loading" }));
         try {
-          set({ me: await api.getMe(), status: "ready" });
+          const me = await api.getMe();
+          set({ me, status: "ready" });
+          useBillingStore.getState().setHualongBound(me.hualongBound);
         } catch {
           set({ status: "error" });
         } finally {
@@ -59,7 +62,10 @@ export function createMeStore(overrides: Partial<MeApi> = {}) {
       })();
       return inflight;
     },
-    setMe: (me) => set({ me, status: "ready" }),
+    setMe: (me) => {
+      set({ me, status: "ready" });
+      useBillingStore.getState().setHualongBound(me.hualongBound);
+    },
     updateNickname: async (nickname) => {
       set({ me: await api.patchMe({ nickname }), status: "ready" });
     },

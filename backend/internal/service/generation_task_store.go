@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -229,6 +230,7 @@ func (s *GenerationTaskService) Retry(ctx context.Context, t *model.GenerationTa
 }
 
 // Complete 完成转存并结算积分。Token 计费按 usage 结算：扣 min(实际, 冻结)，差额退回；没有 usage 按冻结额扣并记日志。
+// 华龙账户结算模式下 charged_credits 固定为 0，不写画布积分流水。
 func (s *GenerationTaskService) Complete(ctx context.Context, t *model.GenerationTask, outputs []model.TaskOutput, usage *modelcfg.Usage) (bool, error) {
 	if outputs == nil {
 		outputs = []model.TaskOutput{}
@@ -272,6 +274,9 @@ func (s *GenerationTaskService) writeCanvasCover(ctx context.Context, t *model.G
 
 // settleAmount 按任务快照里的定价算成功时实际扣的积分（不超过冻结额）。快照解析失败时按冻结额扣，不让用户少付也不多付。
 func (s *GenerationTaskService) settleAmount(t *model.GenerationTask, usage *modelcfg.Usage) int {
+	if s.externalTask(t) {
+		return 0
+	}
 	var snap provider.Snapshot
 	if err := json.Unmarshal(t.ConfigSnapshot, &snap); err != nil {
 		logger.Warn("解析任务快照失败，按冻结额结算", logger.GenRun(t.ID), zap.Error(err))
@@ -283,7 +288,7 @@ func (s *GenerationTaskService) settleAmount(t *model.GenerationTask, usage *mod
 	return max(modelcfg.Settle(snap.Model.Pricing, t.Credits, usage), 0)
 }
 
-// Fail 把非终态任务置为失败并退回积分。
+// Fail 把非终态任务置为失败并退回画布积分；外部计费模式不写退款流水。
 func (s *GenerationTaskService) Fail(ctx context.Context, t *model.GenerationTask, errorCode, message string) (bool, error) {
 	return s.FailWithUpstream(ctx, t, errorCode, message, "")
 }
@@ -294,7 +299,7 @@ func (s *GenerationTaskService) Fail(ctx context.Context, t *model.GenerationTas
 func (s *GenerationTaskService) FailWithUpstream(ctx context.Context, t *model.GenerationTask, errorCode, message, upstream string) (bool, error) {
 	extra := map[string]any{
 		"error_code":    errorCode,
-		"error_message": message,
+		"error_message": s.failureMessage(message),
 	}
 	if upstream != "" {
 		extra[repository.EventDetailKey] = map[string]any{"upstream": clipUTF8(upstream, upstreamLimit)}
@@ -319,13 +324,14 @@ func clipUTF8(s string, n int) string {
 	return s[:cut]
 }
 
-// Expire 把超时任务置为 expired 并退回积分。
+// Expire 把超时任务置为 expired 并退回画布积分；外部计费模式只改状态和文案。
 func (s *GenerationTaskService) Expire(ctx context.Context, t *model.GenerationTask) (bool, error) {
 	// 从没调用过上游（pending 且没有过提交重试）就超时，说明是在排队：文案要让用户知道不是生成失败
 	msg := taskMsgTimeout
 	if t.Status == model.TaskPending && t.PollAttempts == 0 {
 		msg = taskMsgQueueTimeout
 	}
+	msg = s.timeoutMessage(t, msg)
 	updated, applied, err := s.finish(ctx, t.ID, model.ActiveTaskStatuses, model.TaskExpired, map[string]any{
 		"error_code":              TaskErrTimeout,
 		"error_message":           msg,
@@ -344,6 +350,7 @@ const taskMsgCancelFinalizing = "结果已生成，正在保存，无法取消"
 // Cancel 用户取消任务。还没提交给平台的（pending 且没有提交时间，界面上的「排队中」）取消后全额退回积分；
 // 已经进入生成（同步请求已发出、平台已受理或正在生成）平台会照常产生费用，取消后冻结的积分全额扣除、不退，
 // 并尽力通知平台取消上游任务。转存中结果已经到手，不允许取消，等任务自己出结果。
+// 外部计费模式不结算或退回画布积分，只按上游是否已开始生成给出费用说明。
 func (s *GenerationTaskService) Cancel(ctx context.Context, userID, id uint64) (*model.GenerationTaskView, error) {
 	return s.cancel(ctx, userID, id, false)
 }
@@ -389,7 +396,10 @@ func (s *GenerationTaskService) cancel(ctx context.Context, userID, id uint64, f
 		"error_message":           taskMsgCanceled,
 		repository.EventDetailKey: detail,
 	}
-	if charged {
+	if s.externalTask(t) {
+		extra["error_message"] = s.cancelMessage(t)
+		detail["external_billing"] = true
+	} else if charged {
 		extra["error_message"] = taskMsgCanceledCharged
 		extra["charged_credits"] = t.Credits
 		detail["charged"] = true
@@ -444,7 +454,7 @@ func (s *GenerationTaskService) cancelProvider(ctx context.Context, t *model.Gen
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), executorCancelTimeout)
 	defer cancel()
 	err := s.executor.Cancel(cctx, &snap, provider.TaskRef{
-		ID: t.ID, UserID: t.UserID, ProviderTaskID: t.ProviderTaskID,
+		ID: t.ID, UserID: t.UserID, UseChannelKey: t.IsTest, ProviderTaskID: t.ProviderTaskID,
 	})
 	if err != nil && !errors.Is(err, provider.ErrCancelUnsupported) {
 		logger.Warn("通知上游取消任务失败", logger.GenRun(t.ID), zap.String("channel", t.Provider), zap.Error(err))
@@ -477,8 +487,10 @@ func (s *GenerationTaskService) finish(ctx context.Context, id uint64, from []st
 		if t.IsTest {
 			return nil
 		}
-		if err := settleLedger(ctx, tx, t, target); err != nil {
-			return err
+		if !s.externalTask(t) {
+			if err := settleLedger(ctx, tx, t, target); err != nil {
+				return err
+			}
 		}
 		// Agent 发起的任务：结束的通知和结算同一个事务提交，不会出现“任务结束了但没人通知 Agent”
 		if t.AgentRunID != 0 {
@@ -506,6 +518,39 @@ func chargeOf(t *model.GenerationTask, target string) int {
 		charge = min(max(*t.ChargedCredits, 0), t.Credits)
 	}
 	return charge
+}
+
+// externalTask 判断任务是否按外部（华龙账户）计费创建：当前为外部计费模式且任务没有冻结画布积分。
+// 切换模式前已冻结积分的在途任务（Credits>0）仍按画布积分结算和解冻，避免冻结额悬空。
+func (s *GenerationTaskService) externalTask(t *model.GenerationTask) bool {
+	return externalBilling(s.billing) && t.Credits == 0
+}
+
+// failureMessage 把工作进程按画布积分生成的固定失败文案改成外部结算口径；上游原文不变。
+func (s *GenerationTaskService) failureMessage(message string) string {
+	if !externalBilling(s.billing) {
+		return message
+	}
+	return strings.ReplaceAll(message, "积分已退回", "费用以华龙账户实际扣费为准")
+}
+
+// timeoutMessage 返回超时文案：外部结算时不再声称退回画布积分。
+func (s *GenerationTaskService) timeoutMessage(t *model.GenerationTask, message string) string {
+	if !s.externalTask(t) {
+		return message
+	}
+	if t.Status == model.TaskPending && t.PollAttempts == 0 {
+		return taskMsgExternalQueueTimeout
+	}
+	return taskMsgExternalTimeout
+}
+
+// cancelMessage 返回取消文案：外部结算时区分排队未调用与已进入生成。
+func (s *GenerationTaskService) cancelMessage(t *model.GenerationTask) string {
+	if t.Status != model.TaskPending || t.SubmittedAt != nil {
+		return taskMsgExternalCancelStarted
+	}
+	return taskMsgExternalCancelPending
 }
 
 // settleLedger 写结算 / 退款流水并解冻：成功时扣 charged_credits（没有则扣冻结额），多冻结的部分再写一笔 refund；

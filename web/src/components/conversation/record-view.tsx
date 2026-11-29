@@ -36,6 +36,7 @@ import { isModelOffline, useRecordActions, useRecordTasks } from "@/hooks/use-re
 import { useRemoteModels } from "@/hooks/use-models";
 import { TAP } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import { useConversationRecordsStore } from "@/store/conversation-records";
 import { downloadMedia } from "@/utils/canvas/download";
 import { recordActive, recordCredits } from "@/utils/conversation/cell";
@@ -146,6 +147,7 @@ export function RecordView({
   /** 排队、生成中才给「取消」，转存中结果已到手，取消不了 */
   const cancelable = tasks.some(isCancelableTask);
   const credits = recordCredits(tasks);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const model = models.find((item) => item.key === record.modelId);
   const offline = isModelOffline(
     record,
@@ -195,7 +197,7 @@ export function RecordView({
           )}
           {summary && <span className={META_ITEM}>{summary}</span>}
           {refCount > 0 && <span className={META_ITEM}>参考 {refCount} 个</span>}
-          {tasks.length > 0 && (
+          {!hualongBillingEnabled && tasks.length > 0 && (
             <span
               className={cn(META_ITEM, "inline-flex items-center gap-0.5")}
               title={credits.frozen ? "已冻结，完成后按实际结算" : "实际扣费，失败已退回"}
@@ -331,7 +333,9 @@ export function RecordView({
         title="删除这条记录？"
         description={
           active
-            ? "其中进行中的生成会被取消，积分退回。已经生成的素材仍保留在资产里。"
+            ? hualongBillingEnabled
+              ? "其中进行中的生成会被取消。已经生成的素材仍保留在资产里。"
+              : "其中进行中的生成会被取消，积分退回。已经生成的素材仍保留在资产里。"
             : "已经生成的素材仍保留在资产里。"
         }
         confirmLabel="删除"

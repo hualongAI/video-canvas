@@ -37,6 +37,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import { useWorkbenchStore, type WorkbenchTab } from "@/store/marketing-workbench";
 import { useMarketingOptions } from "@/hooks/use-marketing-options";
 import { angleName, PRODUCT_ROLE_NAME } from "@/utils/marketing/options";
@@ -187,6 +188,7 @@ export function ReverseInspector({
   actions: MarketingActions;
 }) {
   const step = stepRunOf(round.steps, "reverse");
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const reverse = round.reverse;
   const cost = useRefollowCost(project, round);
   const controls = useWorkbenchStore((state) => state.controls);
@@ -195,7 +197,12 @@ export function ReverseInspector({
   const editable = reverseEditable(round);
   const saving = actions.busy[`reverse:${round.id}`];
   const follow = round.scripts.find((item) => item.kind === "follow");
-  const refollow = refollowState(round, null, available, cost);
+  const refollow = refollowState(
+    round,
+    null,
+    hualongBillingEnabled ? null : available,
+    hualongBillingEnabled ? null : cost,
+  );
   const refollowing = actions.busy[`refollow:${round.id}`];
 
   const commit = (
@@ -422,7 +429,9 @@ export function ReverseInspector({
             >
               {refollowing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
               按拆解重写跟拍版
-              {cost !== null && <span className="tabular-nums opacity-70">✦{cost}</span>}
+              {!hualongBillingEnabled && cost !== null && (
+                <span className="tabular-nums opacity-70">✦{cost}</span>
+              )}
             </Button>
           )}
         </div>
@@ -451,10 +460,11 @@ export function ScriptInspector({
   const current = useCurrentShot(script.shots);
   const scrolled = useScrolledAt();
   const [canvasOpen, setCanvasOpen] = useState(false);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
 
   const follow = script.kind === "follow";
   const busy = isScriptBusy(script.status);
-  const render = scriptRenderState(script, available);
+  const render = scriptRenderState(script, hualongBillingEnabled ? null : available);
   const rendering = actions.busy[`render:${script.id}`];
   const playing = script.status === "done" && !!controls;
   const flagsByShot = new Map<number, string[]>();
@@ -664,7 +674,9 @@ export function ScriptInspector({
             <Play />
           )}
           {render.again ? "重出" : "出片"}
-          <span className="tabular-nums opacity-70">✦{script.renderCredits}</span>
+          {!hualongBillingEnabled && (
+            <span className="tabular-nums opacity-70">✦{script.renderCredits}</span>
+          )}
         </Button>
       </div>
       <CanvasDialog

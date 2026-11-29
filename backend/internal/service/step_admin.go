@@ -63,6 +63,7 @@ type StepAdminDeps struct {
 	Skills   stepkit.SkillLibrary // 导入技能库
 	Models   provider.Registry    // 文本模型清单与快照
 	Credits  StepCreditPolicy     // 新账户初始积分
+	Billing  BillingMode          // 外部计费模式（华龙账户结算）；为 nil 时沿用画布积分
 	Audit    AdminAuditWriter     // 管理员审计；为空不写
 	Stats    StepStats            // 失败率统计；为空按 0
 	Caller   stepkit.Caller       // 调用文本模型
@@ -72,15 +73,16 @@ type StepAdminDeps struct {
 // StepAdminService 是环节协议层的后台业务：环节列表与详情、试跑、设为生效；
 // 同时给业务包提供取当前生效方法的 Resolver，以及 River 试跑任务的执行入口 HandleStepTrial。
 type StepAdminService struct {
-	reg    *stepkit.Registry
-	repo   StepRepo
-	skills stepkit.SkillLibrary
-	models provider.Registry
-	credit StepCreditPolicy
-	audit  AdminAuditWriter
-	stats  StepStats
-	runner *stepkit.Runner
-	now    func() time.Time
+	reg     *stepkit.Registry
+	repo    StepRepo
+	skills  stepkit.SkillLibrary
+	models  provider.Registry
+	credit  StepCreditPolicy
+	billing BillingMode
+	audit   AdminAuditWriter
+	stats   StepStats
+	caller  stepkit.Caller
+	now     func() time.Time
 
 	fallbackSeen sync.Map // 已经审计过的「环节 + 原因」，同一进程内每种兜底只审计一次
 }
@@ -91,8 +93,8 @@ func NewStepAdminService(d StepAdminDeps) *StepAdminService {
 	if now == nil {
 		now = time.Now
 	}
-	return &StepAdminService{reg: d.Registry, repo: d.Repo, skills: d.Skills, models: d.Models, credit: d.Credits,
-		audit: d.Audit, stats: d.Stats, runner: stepkit.NewRunner(d.Caller), now: now}
+	return &StepAdminService{reg: d.Registry, repo: d.Repo, skills: d.Skills, models: d.Models, credit: d.Credits, billing: d.Billing,
+		audit: d.Audit, stats: d.Stats, caller: d.Caller, now: now}
 }
 
 // skillIndex 是一次请求内的技能快照：按名字和 id 索引，避免逐个环节查库。

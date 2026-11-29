@@ -8,6 +8,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useRemoteModels } from "@/hooks/use-models";
 import { SPRING } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import type { Chip } from "@/utils/agent/chips";
 
 import { AGENT_ICON_BTN, AGENT_POP } from "./styles";
@@ -26,6 +27,7 @@ function ModelList({
   onPick: (chip: Chip) => void;
 }) {
   const { options, status } = useRemoteModels(kind);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   if (status === "loading" || status === "idle")
     return <p className="text-muted-foreground px-3 py-6 text-center text-xs">加载中…</p>;
   if (options.length === 0)
@@ -55,7 +57,7 @@ function ModelList({
                 <span className="text-muted-foreground block truncate text-xs">{m.hint}</span>
               )}
             </span>
-            {m.priceLabel && (
+            {!hualongBillingEnabled && m.priceLabel && (
               <span className="text-credit shrink-0 text-xs tabular-nums">{m.priceLabel}</span>
             )}
             <Plus className="text-muted-foreground size-4 shrink-0" />

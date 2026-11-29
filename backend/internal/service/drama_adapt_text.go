@@ -22,7 +22,8 @@ import (
 const adaptTimeout = 50 * time.Second
 
 // AdaptSegment 用项目文本模型把片段原稿转写成 format 写法，输出不合格时带校验反馈重写一次；
-// 返回转写稿和应收积分。计费口径与其他短剧文本步骤相同：按模型定价和实际用量，只算通过校验的那一次。
+// 返回转写稿和画布应收积分。华龙账户结算时应收为零，费用由华龙账户按实际用量结算；
+// 画布计费按模型定价和实际用量，只算通过校验的那一次。
 // 这里只算钱不动账户：扣费和写回转写稿在片段服务的同一个事务里完成，转写失败就不扣。
 func (s *DramaService) AdaptSegment(ctx context.Context, p *model.DramaProject, format string, in drama.AdaptInput) (string, int, error) {
 	// 1. 跟随项目文本模型；选的模型停用时回落到第一个可用的 Agent 模型（与流水线一致）
@@ -31,7 +32,7 @@ func (s *DramaService) AdaptSegment(ctx context.Context, p *model.DramaProject, 
 		return "", 0, err
 	}
 	in.Style = s.dramaVariables(p)["style"].(string)
-	// 2. 调模型前按预估费用检查可用积分：不够就不调，免得做完了扣不到钱
+	// 2. 画布积分模式先检查可用积分；华龙账户结算跳过账户预检。
 	if err = s.checkAdaptCredits(ctx, p.UserID, snap, format, in); err != nil {
 		return "", 0, err
 	}
@@ -63,7 +64,11 @@ func (s *DramaService) AdaptSegment(ctx context.Context, p *model.DramaProject, 
 		if err == nil {
 			out := decoded.(drama.AdaptOutput).Prompt
 			if err = drama.ValidateAdapt(format, in.Source, out, in.Seconds); err == nil {
-				return out, adaptCost(snap, chars, res), nil
+				credits := adaptCost(snap, chars, res)
+				if externalBilling(s.billing) {
+					credits = 0
+				}
+				return out, credits, nil
 			}
 		}
 		logger.Ctx(ctx).Warn("片段转写输出不合格", logger.Event(logger.EventRunStep), zap.String("call_id", callID), zap.Int("try", try),
@@ -74,8 +79,11 @@ func (s *DramaService) AdaptSegment(ctx context.Context, p *model.DramaProject, 
 }
 
 // checkAdaptCredits 按提示词字数预估一次调用的费用，可用积分（余额减冻结）不够返回积分不足；
-// 没有账户时按新账户初始积分惰性建立，和提交短剧任务一致。
+// 没有账户时按新账户初始积分惰性建立；华龙账户结算时直接跳过。
 func (s *DramaService) checkAdaptCredits(ctx context.Context, userID uint64, snap *provider.Snapshot, format string, in drama.AdaptInput) error {
+	if externalBilling(s.billing) {
+		return nil
+	}
 	prompt, err := drama.AdaptPrompt(format, in)
 	if err != nil {
 		return errcode.ErrDramaAdaptFormat

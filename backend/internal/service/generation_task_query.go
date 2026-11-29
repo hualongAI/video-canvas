@@ -163,9 +163,13 @@ func (s *GenerationTaskService) ViewsByIDs(ctx context.Context, userID uint64, i
 	return views, nil
 }
 
-// GetCredits 返回当前用户的积分。账户不存在时按配置的初始积分惰性创建后再返回。
+// GetCredits 返回当前用户的积分。账户不存在时按配置的初始积分惰性创建后再返回；外部计费直接返回零。
 func (s *GenerationTaskService) GetCredits(ctx context.Context, userID uint64) (*model.CreditView, error) {
-	// 1. 惰性创建账户：已存在时是空操作，不会覆盖余额；初始积分来自系统设置（缺省 config），
+	// 1. 华龙账户结算时画布积分不参与模型调用，直接返回零且不惰性创建账户。
+	if externalBilling(s.billing) {
+		return &model.CreditView{}, nil
+	}
+	// 2. 惰性创建账户：已存在时是空操作，不会覆盖余额；初始积分来自系统设置（缺省 config），
 	//    真正建出新账户时仓储在同一事务补写 initial 流水
 	initial, err := s.initialCredits(ctx)
 	if err != nil {
@@ -174,7 +178,7 @@ func (s *GenerationTaskService) GetCredits(ctx context.Context, userID uint64) (
 	if err := s.repo.EnsureCredit(ctx, userID, initial); err != nil {
 		return nil, err
 	}
-	// 2. 读取账户；可用 = 余额 - 冻结
+	// 3. 读取账户；可用 = 余额 - 冻结
 	acc, err := s.repo.GetCredit(ctx, userID)
 	if err != nil {
 		return nil, err

@@ -7,12 +7,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useBillingStore } from "@/store/billing";
 import { useMeStore } from "@/store/me";
 import {
   displayName,
+  isProfileTabVisible,
   joinedText,
   parseProfileTab,
   type ProfileTab,
+  resolveVisibleProfileTab,
 } from "@/utils/profile/profile-rules";
 
 import { CreditsTab } from "./credits-tab";
@@ -114,11 +117,20 @@ export default function ProfilePage() {
   const tab = parseProfileTab(params.get("tab"));
   const fetchMe = useMeStore((state) => state.fetchMe);
   const hasMe = useMeStore((state) => !!state.me);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
+  const localLoginEnabled = useBillingStore((state) => state.localLoginEnabled);
+  const visibleTabs = TABS.filter((item) => isProfileTabVisible(item.value, localLoginEnabled));
+  const visibleTab = resolveVisibleProfileTab(tab, localLoginEnabled);
 
   /** 启动时已经拉过；直接打开这一页又恰好还没拉到时补一次 */
   useEffect(() => {
     if (!hasMe) void fetchMe();
   }, [hasMe, fetchMe]);
+
+  /** 本地登录关闭后，旧的 ?tab=security 地址也收回到概览 */
+  useEffect(() => {
+    if (tab === "security" && !localLoginEnabled) setParams({}, { replace: true });
+  }, [localLoginEnabled, setParams, tab]);
 
   const goTab = (next: ProfileTab) => {
     if (next === tab) return;
@@ -128,11 +140,11 @@ export default function ProfilePage() {
   return (
     <div className="mx-auto grid w-full max-w-260 gap-5 px-4 pt-1 pb-24 md:px-6">
       <IdentityCard onEdit={() => goTab("profile")} />
-      <Tabs value={tab} onValueChange={(value) => goTab(parseProfileTab(String(value)))}>
+      <Tabs value={visibleTab} onValueChange={(value) => goTab(parseProfileTab(String(value)))}>
         <TabsList variant="line" aria-label="个人中心">
-          {TABS.map((item) => (
+          {visibleTabs.map((item) => (
             <TabsTrigger key={item.value} value={item.value} className="px-3">
-              {item.label}
+              {item.value === "credits" && hualongBillingEnabled ? "计费" : item.label}
             </TabsTrigger>
           ))}
         </TabsList>
@@ -145,9 +157,11 @@ export default function ProfilePage() {
         <TabsContent value="profile" className="pt-3">
           <ProfileFormTab />
         </TabsContent>
-        <TabsContent value="security" className="pt-3">
-          <SecurityTab />
-        </TabsContent>
+        {localLoginEnabled && (
+          <TabsContent value="security" className="pt-3">
+            <SecurityTab />
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   );

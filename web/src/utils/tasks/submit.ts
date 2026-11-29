@@ -1,6 +1,7 @@
 import type { CreateTaskItem } from "@/api/generation-task/type";
 import type { CanvasNodeData, NodeKind } from "@/types";
 import { readOutputs } from "@/utils/canvas/outputs";
+import { preferHualongErrorMessage } from "@/utils/billing/errors";
 
 /** 提交失败后要在提交处就地告诉用户的话 */
 export type SubmitErrorInfo = {
@@ -27,7 +28,10 @@ export function describeSubmitError(error: unknown): SubmitErrorInfo {
 
   switch (e.code) {
     case SUBMIT_ERROR_CODE.insufficientCredits:
-      return { kind: "credits", message: "积分不足，无法生成" };
+      return {
+        kind: "credits",
+        message: preferHualongErrorMessage(msg, "积分不足，无法生成", status),
+      };
     case SUBMIT_ERROR_CODE.tooManyTasks:
       return { kind: "limit", message: "排队任务已达上限，请等前面的任务完成后再试" };
     case SUBMIT_ERROR_CODE.modelUnavailable:
@@ -37,7 +41,11 @@ export function describeSubmitError(error: unknown): SubmitErrorInfo {
     case SUBMIT_ERROR_CODE.assetNotFound:
       return { kind: "asset", message: "所选素材不存在或已失效，请重新选择" };
   }
-  if (status === 402) return { kind: "credits", message: "积分不足，无法生成" };
+  if (status === 402)
+    return {
+      kind: "credits",
+      message: preferHualongErrorMessage(msg, "积分不足，无法生成", status),
+    };
   if (status === 429)
     return { kind: "limit", message: "排队任务已达上限，请等前面的任务完成后再试" };
   if (e.code === "NETWORK_ERROR" || e.code === "TIMEOUT") {

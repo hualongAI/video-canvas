@@ -3,6 +3,7 @@ import { Loader2 } from "lucide-react";
 import { VideoModelMenu } from "@/components/drama/video-model-menu";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import { formatLabel } from "@/utils/drama/adaptation";
 import { hasVideo } from "@/utils/drama/segments";
 
@@ -28,11 +29,15 @@ function useBlockedReason(): string | null {
  */
 export function GenerateControls() {
   const { selected, credits, availableCredits, actions, submitting, video } = useStudio();
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const blocked = useBlockedReason();
   const busy = !!selected && (submitting.has(selected.id) || selected.status === "running");
   const out = !!selected && hasVideo(selected);
   const lowCredits =
-    credits !== undefined && availableCredits !== null && credits > availableCredits;
+    !hualongBillingEnabled &&
+    credits !== undefined &&
+    availableCredits !== null &&
+    credits > availableCredits;
 
   return (
     <div className="flex items-center gap-1.5">
@@ -55,7 +60,7 @@ export function GenerateControls() {
       >
         {busy && <Loader2 className="animate-spin" />}
         {out ? "再生成一次" : "立即生成"}
-        {credits !== undefined && (
+        {!hualongBillingEnabled && credits !== undefined && (
           <>
             <span aria-hidden className="opacity-50">
               ·

@@ -1,0 +1,33 @@
+import { describe, expect, spyOn, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { HualongBillingCard } from "@/pages/profile/hualong-billing-card";
+import service from "@/utils/requests/service";
+
+describe("个人中心华龙计费卡", () => {
+  test("画布密码用户能看到绑定按钮，POST /me/hualong/bind 返回授权地址", async () => {
+    const post = spyOn(service, "post").mockResolvedValue({
+      authorize_url: "https://hualong.example/authorize?state=x",
+    });
+    const { bindHualong } = await import("@/api/me");
+    const result = await bindHualong();
+    const html = renderToStaticMarkup(
+      <HualongBillingCard
+        state={{
+          enabled: true,
+          bound: false,
+          siteUrl: "https://hualong.example",
+          balance: null,
+          balanceStatus: "idle",
+          error: null,
+        }}
+      />,
+    );
+
+    expect(html).toContain("由华龙账户计费");
+    expect(html).toContain("绑定华龙账号");
+    expect(post).toHaveBeenCalledWith("/me/hualong/bind");
+    expect(result.authorize_url).toBe("https://hualong.example/authorize?state=x");
+    post.mockRestore();
+  });
+});

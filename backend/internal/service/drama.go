@@ -93,6 +93,7 @@ type DramaDeps struct {
 	// Covers 和 CoverURL 给列表配封面；任一为空时列表不返回封面。
 	Covers   DramaCoverReader
 	CoverURL func(key string) string
+	Billing  BillingMode // 外部计费模式（华龙账户结算）；为 nil 时沿用画布积分
 }
 
 // DramaService 短剧项目和固定流水线的业务入口。
@@ -113,12 +114,16 @@ type DramaService struct {
 	assets       DramaComposeAssets
 	covers       DramaCoverReader
 	coverURL     func(key string) string
+	billing      BillingMode
 }
 
 // NewDramaService 创建短剧服务，不启动后台任务。
 func NewDramaService(d DramaDeps) *DramaService {
-	return &DramaService{settings: d.Settings, skills: d.Skills, repo: d.Repo, registry: d.Registry, streamer: d.Streamer, secrets: d.Secrets, outboundKey: d.OutboundKey, canvas: d.Canvas, bc: d.Broadcaster, credits: d.Credits, canvasAssets: d.CanvasAssets, segments: d.Segments, compose: d.Compose, assets: d.Assets, covers: d.Covers, coverURL: d.CoverURL}
+	return &DramaService{settings: d.Settings, skills: d.Skills, repo: d.Repo, registry: d.Registry, streamer: d.Streamer, secrets: d.Secrets, outboundKey: d.OutboundKey, canvas: d.Canvas, bc: d.Broadcaster, credits: d.Credits, canvasAssets: d.CanvasAssets, segments: d.Segments, compose: d.Compose, assets: d.Assets, covers: d.Covers, coverURL: d.CoverURL, billing: d.Billing}
 }
+
+// ExternalBilling 返回短剧文本调用是否由华龙账户结算；片段服务据此跳过自己的扣费点。
+func (s *DramaService) ExternalBilling() bool { return externalBilling(s.billing) }
 
 // Create 校验原文和风格，在同一事务建立项目、画布与首个研读任务。
 func (s *DramaService) Create(ctx context.Context, userID uint64, req *model.CreateDramaReq) (*model.DramaView, error) {
@@ -522,8 +527,11 @@ func dramaFailure(err error) (int, string) {
 	return errcode.ErrInternal.Code, errcode.ErrInternal.Msg
 }
 
-// dramaInitialCredits 只在业务事务外读取后台策略。
+// dramaInitialCredits 只在业务事务外读取后台策略；华龙账户结算时不读取也不建立画布积分账户。
 func (s *DramaService) dramaInitialCredits(ctx context.Context) (int, error) {
+	if externalBilling(s.billing) {
+		return 0, nil
+	}
 	if s.credits != nil {
 		return s.credits.InitialCredits(ctx)
 	}

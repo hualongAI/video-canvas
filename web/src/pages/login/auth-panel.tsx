@@ -1,7 +1,7 @@
 import type { FormEvent } from "react";
 import { ArrowRight, LoaderCircle, LockKeyhole, UserRound } from "lucide-react";
 
-import type { AuthConfig } from "@/api/auth";
+import { isHualongOnlyLogin, type AuthConfig } from "@/api/auth";
 import { Notice } from "@/components/admin-ui/notice";
 import { Segmented } from "@/components/home/segmented";
 import { Button } from "@/components/ui/button";
@@ -24,6 +24,50 @@ export const AUTH_ICON =
 
 /** 卡片里的主按钮：白色实心胶囊 */
 export const AUTH_SUBMIT = "mt-1 h-12 w-full justify-center rounded-full text-[15px]";
+
+/**
+ * 仅保留华龙账号登录时的卡片内容
+ * @param loading 是否正在发起授权
+ * @param error 发起授权失败时的提示
+ * @param onLogin 跳转华龙授权页
+ */
+export function HualongOnlyLogin({
+  loading,
+  error,
+  onLogin,
+}: {
+  loading: boolean;
+  error: string;
+  onLogin: () => void;
+}) {
+  return (
+    <div className="mt-4">
+      <p className="text-muted-foreground text-sm leading-relaxed">
+        使用华龙算力账号登录，生成费用从华龙账户扣除
+      </p>
+      <Button
+        type="button"
+        size="lg"
+        onClick={onLogin}
+        disabled={loading}
+        className="mt-4 h-12 w-full rounded-full text-[15px]"
+      >
+        {loading ? (
+          <>
+            <LoaderCircle className="size-4 animate-spin" /> 正在前往华龙...
+          </>
+        ) : (
+          "使用华龙账号登录"
+        )}
+      </Button>
+      {error && (
+        <p role="alert" className="text-destructive mt-3 text-center text-sm">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
 
 /**
  * 登录 / 注册卡片的内容（放在 IdeaDock 里）：注册开着时顶部是「登录 / 注册」分段，下面是对应表单。
@@ -66,6 +110,10 @@ export function AuthPanel({
   /** 华龙账号登录（卫星授权）：跳网关授权页 */
   onHualongLogin: () => void;
 }) {
+  if (isHualongOnlyLogin(config)) {
+    return <HualongOnlyLogin loading={loading} error={loginError} onLogin={onHualongLogin} />;
+  }
+
   return (
     <>
       {registerOpen && (
@@ -90,7 +138,12 @@ export function AuthPanel({
             </Notice>
           )}
           {config?.hualong_auth_enabled && (
-            <Button type="button" onClick={onHualongLogin} disabled={loading} className="mt-4 w-full">
+            <Button
+              type="button"
+              onClick={onHualongLogin}
+              disabled={loading}
+              className="mt-4 w-full"
+            >
               用华龙账号登录
             </Button>
           )}

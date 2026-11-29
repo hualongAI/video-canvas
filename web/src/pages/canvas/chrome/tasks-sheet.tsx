@@ -12,6 +12,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import { useTasksStore } from "@/store/tasks";
 import type { CanvasEdge, CanvasNode } from "@/types";
 import { taskKey } from "@/utils/tasks/status";
@@ -55,6 +56,7 @@ function TaskList({ onPicked }: { onPicked: () => void }) {
   const [ids] = useState(() => collectTaskIds(getNodes()));
   const [loading, setLoading] = useState(ids.length > 0);
   const tasks = useTasksStore((state) => state.tasks);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
 
   useEffect(() => {
     if (ids.length === 0) return;
@@ -123,9 +125,11 @@ function TaskList({ onPicked }: { onPicked: () => void }) {
               </span>
               <span className="flex shrink-0 flex-col items-end gap-0.5 text-xs">
                 <span className={cn("font-medium", status.tone)}>{status.label}</span>
-                <span className="text-muted-foreground font-mono tabular-nums">
-                  {view.charged_credits ?? view.credits} 积分
-                </span>
+                {!hualongBillingEnabled && (
+                  <span className="text-muted-foreground font-mono tabular-nums">
+                    {view.charged_credits ?? view.credits} 积分
+                  </span>
+                )}
               </span>
             </button>
           </li>

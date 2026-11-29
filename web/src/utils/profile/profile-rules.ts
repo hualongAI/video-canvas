@@ -34,6 +34,24 @@ export function parseProfileTab(value: string | null): ProfileTab {
 }
 
 /**
+ * 本地登录关闭（只保留华龙登录）后，「安全」tab 的修改密码没有意义，不再显示
+ * @param tab 目标 tab
+ * @param localLoginEnabled 画布账号密码登录是否可用
+ */
+export function isProfileTabVisible(tab: ProfileTab, localLoginEnabled: boolean): boolean {
+  return localLoginEnabled || tab !== "security";
+}
+
+/**
+ * 直达一个被隐藏的 tab（如旧的 ?tab=security 地址）时回到概览
+ * @param tab 地址栏解析出的 tab
+ * @param localLoginEnabled 画布账号密码登录是否可用
+ */
+export function resolveVisibleProfileTab(tab: ProfileTab, localLoginEnabled: boolean): ProfileTab {
+  return isProfileTabVisible(tab, localLoginEnabled) ? tab : "overview";
+}
+
+/**
  * 对外显示的名字：昵称为空时回落到用户名
  * @param me 当前用户；未加载时为 null
  */

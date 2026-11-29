@@ -7,10 +7,13 @@ import {
   avatarUploadError,
   avatarInitial,
   displayName,
+  isProfileTabVisible,
   joinedText,
   nicknameChanged,
   nicknameState,
   parseProfileTab,
+  PROFILE_TABS,
+  resolveVisibleProfileTab,
   successRate,
   validateAvatarFile,
 } from "@/utils/profile/profile-rules";
@@ -107,6 +110,18 @@ describe("身份卡与统计", () => {
     expect(parseProfileTab("xxx")).toBe("overview");
     expect(parseProfileTab(null)).toBe("overview");
   });
+
+  test("本地登录关闭时隐藏「安全」tab，直达旧的 ?tab=security 回到概览；本地登录可用时照常", () => {
+    expect(PROFILE_TABS.filter((tab) => isProfileTabVisible(tab, false))).toEqual([
+      "overview",
+      "credits",
+      "profile",
+    ]);
+    expect(PROFILE_TABS.filter((tab) => isProfileTabVisible(tab, true))).toEqual([...PROFILE_TABS]);
+    expect(resolveVisibleProfileTab("security", false)).toBe("overview");
+    expect(resolveVisibleProfileTab("security", true)).toBe("security");
+    expect(resolveVisibleProfileTab("credits", false)).toBe("credits");
+  });
 });
 
 describe("接口映射", () => {
@@ -131,6 +146,7 @@ describe("接口映射", () => {
       avatarUrl: null,
       createdAt: "2025-03-12T00:00:00Z",
       emailVerifiedAt: null,
+      hualongBound: false,
     });
   });
   test("统计：snake_case 转 camelCase", () => {

@@ -87,6 +87,12 @@ describe("evaluateSend：能不能发、为什么、花多少积分", () => {
     expect(evaluateSend({ ...base, available: null }).canSend).toBe(true);
   });
 
+  test("华龙计费模式跳过画布积分余额拦截，由后端校验华龙余额", () => {
+    expect(
+      evaluateSend({ ...base, params: { count: 4 }, available: 5, ignoreBalance: true }).canSend,
+    ).toBe(true);
+  });
+
   test("没有可用模型（清单没回来、加载失败、没配置）：不能发，也不提示（模型按钮自己会写明）", () => {
     const state = evaluateSend({ ...base, model: undefined });
     expect(state.canSend).toBe(false);

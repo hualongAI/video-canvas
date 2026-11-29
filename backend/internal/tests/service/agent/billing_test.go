@@ -109,6 +109,18 @@ func TestAgentBilling_Preflight(t *testing.T) {
 		perCall := modelcfg.Pricing{Billing: modelcfg.BillingPerCall, Unit: 5}
 		wantAgentCode(t, b.Preflight(ctx, billingRun(0), perCall, billingCaps, 10), errcode.ErrAgentModelNA)
 	})
+
+	t.Run("外部计费跳过预算和余额，但仍校验模型计费方式", func(t *testing.T) {
+		repo := &fakeBillingRepo{noAccount: true}
+		b := NewAgentBilling(repo, WithExternalBilling(func() bool { return true }))
+		run := billingRun(9999)
+		run.BudgetCredits = 1
+		if err := b.Preflight(ctx, run, billingPricing, billingCaps, 4000); err != nil {
+			t.Fatalf("外部计费不应检查画布预算或余额：%v", err)
+		}
+		perCall := modelcfg.Pricing{Billing: modelcfg.BillingPerCall, Unit: 5}
+		wantAgentCode(t, b.Preflight(ctx, run, perCall, billingCaps, 10), errcode.ErrAgentModelNA)
+	})
 }
 
 func TestAgentBilling_Settle(t *testing.T) {
@@ -215,6 +227,30 @@ func TestAgentBilling_Settle(t *testing.T) {
 		}
 		if n := len([]rune(repo.settled[0].Error)); n > 255 {
 			t.Errorf("错误原因要能存进 255 字的列: %d", n)
+		}
+	})
+
+	t.Run("外部计费保留 token 用量但应收、实扣和运行花费都是零", func(t *testing.T) {
+		repo := &fakeBillingRepo{available: 100}
+		b := NewAgentBilling(repo, WithExternalBilling(func() bool { return true }))
+		call, err := b.Begin(ctx, billingRun(0), "claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := &llmgateway.Result{Text: "好", Usage: llmgateway.Usage{InputTokens: 1_000_000, OutputTokens: 100_000, CachedTokens: 500_000}}
+		out, err := b.Settle(ctx, billingRun(0), call, billingPricing, CallOutcome{Result: res, InputChars: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := repo.settled[0]
+		if in.Credits != 0 || in.InputTokens != 1_000_000 || in.OutputTokens != 100_000 || in.CachedTokens != 500_000 {
+			t.Errorf("应记录用量但应收为 0：%+v", in)
+		}
+		if out.Credits != 0 || out.Charged != 0 || out.InputTokens != 1_000_000 {
+			t.Errorf("结算结果=%+v", out)
+		}
+		if repo.usageRunID != 0 || repo.usageCredit != 0 {
+			t.Errorf("外部计费不能把画布积分记入运行花费：%+v", repo)
 		}
 	})
 }

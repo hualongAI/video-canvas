@@ -1,17 +1,20 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import NumberFlow from "@number-flow/react";
 import { useNavigate } from "react-router";
 import {
+  ExternalLink,
   Keyboard,
   LogOut,
   Monitor,
   Moon,
   MoreHorizontal,
+  RefreshCw,
   Settings,
   ShieldCheck,
   Sparkle,
   Sun,
   User,
+  Wallet,
 } from "lucide-react";
 
 import {
@@ -41,6 +44,8 @@ import type { ThemeSetting } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/store";
 import { openPaymentStore } from "@/components/payment/payment-dialog";
+import { Button } from "@/components/ui/button";
+import { useBillingStore } from "@/store/billing";
 import { useCreditsStore } from "@/store/credits";
 import { useHasPendingOrder, usePaymentEnabled } from "@/store/payment";
 import { useMeStore } from "@/store/me";
@@ -87,10 +92,21 @@ export function useCanEnterAdmin() {
   return useMemo(() => canEnterAdmin(getRole()), []);
 }
 
-/** 积分按钮里的内容：实时连接状态点 + 积分图标 + 可用积分；有待支付订单时右上角挂一个小圆点 */
-function CreditsFace({ showPendingDot }: { showPendingDot: boolean }) {
-  const credits = useCreditsStore((state) => state.credits);
-  const connection = useWsStore((state) => state.connection);
+/**
+ * 积分模式的按钮内容，拆成纯展示便于验证两种计费模式。
+ * @param credits 画布积分
+ * @param connection 实时进度连接状态
+ * @param showPendingDot 是否显示待支付订单圆点
+ */
+export function CreditsFaceView({
+  credits,
+  connection,
+  showPendingDot,
+}: {
+  credits: { available: number } | null;
+  connection: ConnectionState;
+  showPendingDot: boolean;
+}) {
   const down = connection === "reconnecting" || connection === "closed";
   const pending = connection === "connecting" || connection === "idle";
   return (
@@ -122,21 +138,191 @@ function CreditsFace({ showPendingDot }: { showPendingDot: boolean }) {
   );
 }
 
+/** 积分按钮里接 store 的一层 */
+function CreditsFace({ showPendingDot }: { showPendingDot: boolean }) {
+  const credits = useCreditsStore((state) => state.credits);
+  const connection = useWsStore((state) => state.connection);
+  return (
+    <CreditsFaceView credits={credits} connection={connection} showPendingDot={showPendingDot} />
+  );
+}
+
 /** 积分按钮的公共样式 */
 const CREDITS_BUTTON_CLASS =
   "text-foreground relative h-9 gap-2 pr-3 pl-2.5 font-mono text-sm font-semibold";
+
+const HUALONG_BUTTON_CLASS = "text-foreground relative h-9 gap-2 pr-3 pl-2.5 text-sm font-semibold";
+
+const formatDollar = (value: number) =>
+  `$${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+
+/**
+ * 华龙计费模式的余额按钮内容。
+ * @param bound 当前画布账号是否已绑定华龙
+ * @param balance 华龙美元余额
+ * @param loading 余额是否正在加载
+ */
+export function HualongBalanceFaceView({
+  bound,
+  balance,
+  loading,
+}: {
+  bound: boolean;
+  balance: number | null;
+  loading: boolean;
+}) {
+  const balanceText = balance === null ? "—" : formatDollar(balance);
+  return (
+    <>
+      <Wallet className="text-credit size-4.5!" />
+      <span>{bound ? "华龙余额" : "华龙账户未绑定"}</span>
+      {bound && (
+        <span className="font-mono tabular-nums">
+          {loading && balance === null ? "…" : balanceText}
+        </span>
+      )}
+    </>
+  );
+}
+
+/** 华龙计费入口：余额、刷新、充值和绑定/重新登录状态都集中在这里 */
+function HualongBalanceMenu() {
+  const navigate = useNavigate();
+  const enabled = useBillingStore((state) => state.hualongBillingEnabled);
+  const bound = useBillingStore((state) => state.hualongBound);
+  const siteUrl = useBillingStore((state) => state.hualongSiteUrl);
+  const balance = useBillingStore((state) => state.balance);
+  const status = useBillingStore((state) => state.balanceStatus);
+  const error = useBillingStore((state) => state.balanceError);
+  const errorKind = useBillingStore((state) => state.balanceErrorKind);
+  const refreshBalance = useBillingStore((state) => state.refreshBalance);
+
+  useEffect(() => {
+    if (enabled && bound) void refreshBalance();
+  }, [bound, enabled, refreshBalance]);
+
+  if (!enabled) return null;
+
+  const unavailable = !bound || status === "error";
+  return (
+    <>
+      <Popover>
+        <PopoverTrigger
+          render={
+            <ChromeButton
+              aria-label={
+                bound
+                  ? `华龙余额，${balance === null ? "余额不可用" : formatDollar(balance)}`
+                  : "华龙余额，尚未绑定"
+              }
+              className={HUALONG_BUTTON_CLASS}
+            >
+              <HualongBalanceFaceView
+                bound={bound}
+                balance={balance}
+                loading={status === "loading"}
+              />
+            </ChromeButton>
+          }
+        />
+        <PopoverContent align="end" sideOffset={10} className="w-72 gap-0 rounded-xl p-0">
+          <div className="flex items-baseline gap-2 px-4 pt-4 pb-3">
+            {bound ? (
+              <>
+                <span className="font-mono text-2xl font-semibold tabular-nums">
+                  {balance === null ? "—" : <NumberFlow value={balance} />}
+                </span>
+                <span className="text-muted-foreground text-xs">华龙余额 · 美元</span>
+              </>
+            ) : (
+              <span className="text-sm font-medium">绑定华龙账号后即可查询余额</span>
+            )}
+          </div>
+          {unavailable && (
+            <p className="border-border text-destructive border-t px-4 py-3 text-xs">
+              {bound ? error || "华龙余额暂时不可用" : "当前画布账号尚未绑定华龙账号。"}
+            </p>
+          )}
+          <div className="border-border flex flex-wrap gap-2 border-t px-4 py-3">
+            {bound ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={status === "loading"}
+                onClick={() => void refreshBalance()}
+              >
+                <RefreshCw className={status === "loading" ? "animate-spin" : undefined} />
+                刷新
+              </Button>
+            ) : (
+              <Button size="sm" onClick={() => navigate("/profile?tab=credits")}>
+                绑定华龙账号
+              </Button>
+            )}
+            {bound && status === "error" && (
+              <Button variant="outline" size="sm" onClick={() => void logout()}>
+                重新用华龙账号登录
+              </Button>
+            )}
+            {siteUrl && (
+              <Button
+                variant="outline"
+                size="sm"
+                nativeButton={false}
+                render={<a href={siteUrl} target="_blank" rel="noreferrer noopener" />}
+              >
+                去华龙充值
+                <ExternalLink />
+              </Button>
+            )}
+          </div>
+          {errorKind === "unknown" && <span className="sr-only">{error}</span>}
+        </PopoverContent>
+      </Popover>
+      <ChromeTooltip label="刷新华龙余额" side="bottom">
+        <ChromeButton
+          aria-label="刷新华龙余额"
+          className="size-9 min-w-9 px-0"
+          disabled={!bound || status === "loading"}
+          onClick={() => void refreshBalance()}
+        >
+          <RefreshCw className={cn("size-4", status === "loading" && "animate-spin")} />
+        </ChromeButton>
+      </ChromeTooltip>
+      {siteUrl && (
+        <Button
+          variant="ghost"
+          size="sm"
+          nativeButton={false}
+          title="去华龙充值"
+          className="h-9 rounded-full px-2.5"
+          render={<a href={siteUrl} target="_blank" rel="noreferrer noopener" />}
+        >
+          充值
+          <ExternalLink />
+        </Button>
+      )}
+    </>
+  );
+}
 
 /**
  * 积分菜单（不带胶囊）：放进任意 ChromePill 里用。
  * 支付功能开启时，点它直接打开积分商城（余额、冻结信息在商城顶部）；没开启时保持原来的余额小卡片。
  */
 export function CreditsMenu() {
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const payEnabled = usePaymentEnabled();
   const hasPending = useHasPendingOrder();
   const credits = useCreditsStore((state) => state.credits);
   const refresh = useCreditsStore((state) => state.refresh);
   const connection = useWsStore((state) => state.connection);
   const down = connection === "reconnecting" || connection === "closed";
+
+  if (hualongBillingEnabled) return <HualongBalanceMenu />;
 
   if (payEnabled) {
     return (

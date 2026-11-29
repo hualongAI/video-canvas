@@ -114,6 +114,7 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		me.GET("/activity", h.Me.Activity)                // ?tz=Asia/Shanghai&year=2026
 		me.GET("/credits/ledger", h.Me.Ledger)            // ?type=all|task|admin&page=1&page_size=20
 		me.GET("/hualong/balance", h.User.HualongBalance) // 华龙余额（卫星登录用户）
+		me.POST("/hualong/bind", h.User.HualongBind)      // 现有画布账号显式绑定华龙账号
 
 		// 画布操作
 		canvas := auth.Group("/canvas")

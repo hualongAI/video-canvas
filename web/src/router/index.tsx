@@ -38,6 +38,8 @@ import MarketingDetail from "@/pages/marketing/detail";
 import MarketingList from "@/pages/marketing";
 import PayReturn from "@/pages/pay/return";
 import Profile from "@/pages/profile";
+import RegisterPage from "@/pages/register";
+import { useBillingStore } from "@/store/billing";
 import { useMeStore } from "@/store/me";
 import { getToken } from "@/utils/storage/token";
 
@@ -56,7 +58,10 @@ function RequireAuth() {
 
   /** 登录后进入应用、或带着有效令牌启动时，拉一次当前用户资料（侧栏、画布右上角、个人中心共用） */
   useEffect(() => {
-    if (loggedIn) void useMeStore.getState().fetchMe();
+    if (loggedIn) {
+      void useBillingStore.getState().refreshConfig();
+      void useMeStore.getState().fetchMe();
+    }
   }, [loggedIn]);
 
   if (!loggedIn) {
@@ -95,6 +100,11 @@ export const router = createBrowserRouter([
       {
         path: "/login/hualong",
         element: <HualongCallback />,
+      },
+      /** 老注册直链：按当前登录配置转到登录页注册视图或华龙登录 */
+      {
+        path: "/register",
+        element: <RegisterPage />,
       },
       /** 付款完成后渠道把浏览器跳回这里：不要求登录态已就绪，页面自己处理未登录 */
       {

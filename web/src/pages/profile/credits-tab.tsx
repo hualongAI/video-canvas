@@ -31,6 +31,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { DURATION, EASE_OUT_CSS, ms } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { useCreditsStore } from "@/store/credits";
+import { useBillingStore } from "@/store/billing";
 import { usePaymentEnabled } from "@/store/payment";
 import {
   DEFAULT_LEDGER_PAGE_SIZE,
@@ -45,6 +46,8 @@ import {
   parsePageSize,
   type AmountTone,
 } from "@/utils/profile/ledger";
+
+import { HualongBillingCard } from "./hualong-billing-card";
 
 /** 筛选项：对应后端 type=all|task|admin|recharge */
 const FILTERS: { value: LedgerFilter; label: string }[] = [
@@ -243,7 +246,7 @@ function LedgerRows({ data }: { data: LedgerPageDto }) {
  * 页码同步到 ?page=；切换筛选或每页条数回第 1 页；翻页时保留当前页并变淡；
  * 失败保留当前页，在分页条旁「加载失败，重试」；页码超出范围（流水被清理）时跳到末页。
  */
-export function CreditsTab() {
+function CreditsCenterContent() {
   const credits = useCreditsStore((state) => state.credits);
   const refreshCredits = useCreditsStore((state) => state.refresh);
   const payEnabled = usePaymentEnabled();
@@ -405,4 +408,12 @@ export function CreditsTab() {
       </section>
     </div>
   );
+}
+
+/**
+ * 个人中心计费页：华龙计费时只显示华龙余额与绑定状态，关闭时保留原画布积分中心。
+ */
+export function CreditsTab() {
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
+  return hualongBillingEnabled ? <HualongBillingCard /> : <CreditsCenterContent />;
 }

@@ -25,7 +25,13 @@ export interface AuthConfig {
   /** 注册是否需要邮箱验证码；false 表示全新环境的首个账号，免验证 */
   email_verify_required: boolean;
   /** 华龙账号（卫星授权）登录是否可用 */
-  hualong_auth_enabled?: boolean;
+  hualong_auth_enabled: boolean;
+  /** 是否允许画布本地密码登录与注册；缺省按 true 兼容旧后端 */
+  local_login_enabled?: boolean;
+  /** 是否切换为华龙账户计费；true 时画布积分不再作为余额展示 */
+  hualong_billing_enabled: boolean;
+  /** 华龙主站地址；用于余额不足时跳转充值 */
+  hualong_site_url: string;
 }
 
 /** 注册请求参数 */
@@ -44,6 +50,23 @@ export interface RegisterRequest {
 export type RegisterResponse = LoginResponse;
 
 /**
+ * 登录配置适配：旧后端没有 local_login_enabled 时按本地登录可用处理
+ * @param raw 后端原始登录配置
+ * @returns 补齐缺省值后的登录配置
+ */
+export const mapAuthConfig = (raw: AuthConfig): AuthConfig => ({
+  ...raw,
+  local_login_enabled: raw.local_login_enabled !== false,
+});
+
+/**
+ * 是否只允许华龙账号登录
+ * @param config 登录配置；尚未加载时为 null
+ */
+export const isHualongOnlyLogin = (config: AuthConfig | null) =>
+  config?.hualong_auth_enabled === true && config.local_login_enabled === false;
+
+/**
  * 用户登录
  * @param data 登录账号和密码
  * @returns 登录令牌及过期时间
@@ -54,15 +77,19 @@ export const login = (data: LoginRequest) => service.post<LoginResponse>("/auth/
  * 注册页配置：决定是否显示注册入口、是否需要验证码
  * @returns 注册开关与是否需要邮箱验证码
  */
-export const getAuthConfig = () => service.get<AuthConfig>("/auth/config");
+export const getAuthConfig = async () =>
+  mapAuthConfig(await service.get<AuthConfig>("/auth/config"));
 
 /**
  * 华龙账号登录：取网关授权页地址（浏览器整页跳转）
+ * @returns 华龙授权页地址
  */
 export const hualongStart = () => service.get<{ authorize_url: string }>("/auth/hualong/start");
 
 /**
  * 华龙账号登录回调：授权码换画布会话（登录即完成）
+ * @param data 华龙授权回调带回的一次性 code 与 state
+ * @returns 新画布会话令牌
  */
 export const hualongCallback = (data: { code: string; state: string }) =>
   service.post<LoginResponse>("/auth/hualong/callback", data);

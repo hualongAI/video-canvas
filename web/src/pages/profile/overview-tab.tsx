@@ -10,8 +10,11 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DURATION, EASE_OUT_CSS, ms } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import { useCreditsStore } from "@/store/credits";
 import { successRate } from "@/utils/profile/profile-rules";
+
+import { HualongBillingCard } from "./hualong-billing-card";
 
 /** 加载中旧内容变淡的过渡：只动 opacity */
 const DIM_TRANSITION = { transition: `opacity ${ms(DURATION.base)} ${EASE_OUT_CSS}` };
@@ -43,25 +46,30 @@ function StatCard({
   );
 }
 
-/** 华龙余额卡：生成计费从华龙账号划扣，这里实时展示（30s 后端缓存） */
-function HualongBalanceCard() {
+/** 计费模式关闭时保留原有华龙余额卡；没有绑定或接口失败时不显示 */
+function LegacyHualongBalanceCard() {
   const [balance, setBalance] = useState<number | null>(null);
   useEffect(() => {
     getHualongBalance()
-      .then((r) => setBalance(r.balance))
+      .then((result) => setBalance(result.balance))
       .catch(() => setBalance(null));
   }, []);
   if (balance === null) return null;
   return (
     <StatCard
       label="华龙余额（生成从这里划扣）"
-      value={<NumberFlow value={balance} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} />}
+      value={
+        <NumberFlow
+          value={balance}
+          format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+        />
+      }
       hint="美元额度 · 充值请到华龙面板"
     />
   );
 }
 
-/** 4 张统计卡片：累计生成、成功率、画布、累计消耗积分（设计 §6.3） */
+/** 统计卡片：华龙计费时隐藏画布积分消耗 */
 function StatCards() {
   const [stats, setStats] = useState<MeStatsDto | null>(null);
   /** 重试计数：变了就重新请求 */
@@ -70,6 +78,7 @@ function StatCards() {
   const [settled, setSettled] = useState<{ attempt: number; error: boolean } | null>(null);
   const credits = useCreditsStore((s) => s.credits);
   const refreshCredits = useCreditsStore((s) => s.refresh);
+  const hualongBillingEnabled = useBillingStore((s) => s.hualongBillingEnabled);
   const state =
     settled?.attempt !== attempt ? "loading" : settled.error ? "error" : ("ready" as const);
 
@@ -90,13 +99,16 @@ function StatCards() {
   }, [attempt]);
 
   useEffect(() => {
-    void refreshCredits();
-  }, [refreshCredits]);
+    if (!hualongBillingEnabled) void refreshCredits();
+  }, [hualongBillingEnabled, refreshCredits]);
 
   if (state === "loading" && !stats) {
     return (
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-busy>
-        {Array.from({ length: 4 }, (_, i) => (
+      <div
+        className={cn("grid grid-cols-2 gap-3", !hualongBillingEnabled && "lg:grid-cols-4")}
+        aria-busy
+      >
+        {Array.from({ length: hualongBillingEnabled ? 3 : 4 }, (_, i) => (
           <div key={i} className="bg-card ring-foreground/10 grid gap-2.5 rounded-xl p-4 ring-1">
             <Skeleton className="h-3 w-1/2" />
             <Skeleton className="h-7 w-2/3" />
@@ -112,7 +124,7 @@ function StatCards() {
   const rate = s ? successRate(s) : null;
   return (
     <div className="grid gap-2">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className={cn("grid grid-cols-2 gap-3", !hualongBillingEnabled && "lg:grid-cols-4")}>
         <StatCard
           label="累计生成"
           value={s ? <NumberFlow value={s.total} /> : null}
@@ -124,11 +136,13 @@ function StatCards() {
           value={s ? <NumberFlow value={s.canvasCount} /> : null}
           hint={s && "未删除的画布数"}
         />
-        <StatCard
-          label="累计消耗积分"
-          value={s ? <NumberFlow value={s.spentCredits} /> : null}
-          hint={s && credits && `当前可用 ${credits.available.toLocaleString()}`}
-        />
+        {!hualongBillingEnabled && (
+          <StatCard
+            label="累计消耗积分"
+            value={s ? <NumberFlow value={s.spentCredits} /> : null}
+            hint={s && credits && `当前可用 ${credits.available.toLocaleString()}`}
+          />
+        )}
       </div>
       {failed && (
         <div className="text-muted-foreground flex items-center gap-2 text-xs">
@@ -221,9 +235,14 @@ function ActivityCard() {
 export function OverviewTab() {
   return (
     <div className="grid gap-3">
-      <HualongBalanceCard />
+      <HualongBillingModeCard />
       <StatCards />
       <ActivityCard />
     </div>
   );
+}
+
+function HualongBillingModeCard() {
+  const enabled = useBillingStore((state) => state.hualongBillingEnabled);
+  return enabled ? <HualongBillingCard /> : <LegacyHualongBalanceCard />;
 }

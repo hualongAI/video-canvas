@@ -23,10 +23,20 @@ import (
 // newApprovalEnv 在生成环境上重新装配桥：带上上下文模式要用的依赖，并保留假的生成任务服务。
 func newApprovalEnv(t *testing.T, mode string) *genEnv {
 	t.Helper()
+	return newApprovalEnvWithBilling(t, mode, false, nil)
+}
+
+// newApprovalEnvWithBilling 重新装配审批桥，并可启用华龙账户结算。
+func newApprovalEnvWithBilling(t *testing.T, mode string, external bool, userGW UserKeySource) *genEnv {
+	t.Helper()
 	e := newGenEnv(t, mode)
+	var options []AgentBillingOption
+	if external {
+		options = append(options, WithExternalBilling(func() bool { return true }))
+	}
 	e.br = NewAgentBridge(BridgeDeps{
-		Repo: e.repo, Canvas: NewAgentCanvasService(e.repo, e.bc), Agent: e.svc, Billing: NewAgentBilling(e.bill),
-		Registry: e.reg, Secrets: fakeSecrets{}, Streamer: e.str, Tasks: e.tasks, RunUsage: &fakeRunUsage{bill: e.bill},
+		Repo: e.repo, Canvas: NewAgentCanvasService(e.repo, e.bc), Agent: e.svc, Billing: NewAgentBilling(e.bill, options...),
+		Registry: e.reg, Secrets: fakeSecrets{}, UserGW: userGW, Streamer: e.str, Tasks: e.tasks, RunUsage: &fakeRunUsage{bill: e.bill},
 	})
 	return e
 }
@@ -57,6 +67,20 @@ func TestProposeApproval_GenerateQuotesWithoutCreatingAnything(t *testing.T) {
 	}
 	if p.QuoteCredits != 5 || !strings.Contains(p.Summary, "预估 5 积分") || !strings.Contains(p.Content, "等待决定") {
 		t.Errorf("预估积分、摘要、给模型看的文字: %+v", p)
+	}
+}
+
+func TestProposeApproval_ExternalBillingUsesAccountSettlementText(t *testing.T) {
+	e := newApprovalEnvWithBilling(t, "all", true, &fakeUserKeySource{enabled: true, key: "user-key"})
+	p := propose(t, e, platformCtx(900207, "all"), "generate", map[string]any{
+		"items": []map[string]string{{"nodeId": e.imgID(t)}}, "reason": "出角色图",
+	})
+	if p.IsError || p.QuoteCredits != 0 {
+		t.Fatalf("外部计费不应返回画布积分预估：%+v", p)
+	}
+	if strings.Contains(p.Summary, "预估") || strings.Contains(p.Summary, "积分") ||
+		!strings.Contains(p.Summary, "费用由华龙账户按实际用量结算") {
+		t.Fatalf("摘要应说明华龙账户结算：%q", p.Summary)
 	}
 }
 
@@ -363,15 +387,25 @@ const execApprovalID = uint64(1<<60 + 7) // 雪花大小的 id：审批 id 会�
 // newExecEnv 在审批环境上换成真的生成执行器（任务服务仍是假的，会记下幂等键）：执行接口走的是 AgentService 里那一个。
 func newExecEnv(t *testing.T) *genEnv {
 	t.Helper()
-	e := newApprovalEnv(t, "all")
+	return newExecEnvWithBilling(t, false, nil)
+}
+
+// newExecEnvWithBilling 装配真实生成执行器，并可启用华龙账户结算。
+func newExecEnvWithBilling(t *testing.T, external bool, userGW UserKeySource) *genEnv {
+	t.Helper()
+	e := newApprovalEnvWithBilling(t, "all", external, userGW)
 	canvas := NewAgentCanvasService(e.repo, e.bc)
 	svc := NewAgentService(AgentDeps{
 		Repo: e.repo, Canvas: canvas, Models: fakeAgentModels{list: defaultAgentModels},
 		Generator: NewAgentGenerator(e.tasks, canvas, e.reg), Now: func() time.Time { return *e.now },
 	})
+	var options []AgentBillingOption
+	if external {
+		options = append(options, WithExternalBilling(func() bool { return true }))
+	}
 	e.br = NewAgentBridge(BridgeDeps{
-		Repo: e.repo, Canvas: canvas, Agent: svc, Billing: NewAgentBilling(e.bill),
-		Registry: e.reg, Secrets: fakeSecrets{}, Streamer: e.str, Tasks: e.tasks, RunUsage: &fakeRunUsage{bill: e.bill},
+		Repo: e.repo, Canvas: canvas, Agent: svc, Billing: NewAgentBilling(e.bill, options...),
+		Registry: e.reg, Secrets: fakeSecrets{}, UserGW: userGW, Streamer: e.str, Tasks: e.tasks, RunUsage: &fakeRunUsage{bill: e.bill},
 	})
 	return e
 }
@@ -476,6 +510,19 @@ func TestExecuteApproval_GenerateSubmitsTasksWithApprovalKeysAndReplaysWithoutRe
 	}
 	if len(e.tasks.keys) != 1 || countKind(t, e, rc.RunID, model.MutationBind) != 1 {
 		t.Errorf("不能重复提交、重复绑定: keys=%v binds=%d", e.tasks.keys, countKind(t, e, rc.RunID, model.MutationBind))
+	}
+}
+
+func TestExecuteApproval_ExternalBillingOutcomeUsesAccountSettlementText(t *testing.T) {
+	e := newExecEnvWithBilling(t, true, &fakeUserKeySource{enabled: true, key: "user-key"})
+	out := ApprovalOutcome{
+		Status: model.ApprovalApproved,
+		Items:  []GenerateItem{{NodeID: e.imgID(t), Label: "角色", ModelKey: "seedream", Count: 1}},
+	}
+	res := execApproval(t, e, platformCtx(900416, "all"), model.ApprovalGenerate, "call_external", out)
+	if strings.Contains(res.OutcomeText, "预估") || strings.Contains(res.OutcomeText, "积分") ||
+		!strings.Contains(res.OutcomeText, "费用由华龙账户按实际用量结算") {
+		t.Fatalf("执行结果应说明华龙账户结算：%s", res.OutcomeText)
 	}
 }
 

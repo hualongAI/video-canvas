@@ -22,7 +22,8 @@ type roundSpec struct {
 	textModels  map[string]string // 环节 key → 预选的文本模型（运行时按能力再确认）
 }
 
-// CreateProject 建营销项目并开第一轮：校验素材、视频模型和文本模型 → 同事务建项目、轮次、环节运行、冻结积分并入队。
+// CreateProject 建营销项目并开第一轮：校验素材、视频模型和文本模型 → 同事务建项目、轮次、环节运行并入队；
+// 画布积分模式冻结积分，华龙账户结算时金额为零，费用由华龙账户按实际用量结算。
 // 错误：商品图 / 素材无效 68002、没有可用文本模型 68003、视频模型不满足 68004、参考视频超限 68005、积分不足 40001。
 func (s *MarketingService) CreateProject(ctx context.Context, userID uint64, req *model.CreateMarketingProjectReq) (*model.MarketingProjectView, error) {
 	st := normalizeSettings(req.Settings)
@@ -109,13 +110,20 @@ func (s *MarketingService) insertRound(ctx context.Context, tx repository.Market
 	if hasRef {
 		plan++
 	}
+	roundFrozen := sp.costs.total()
+	if externalBilling(s.billing) {
+		roundFrozen = 0
+	}
 	round := &model.MarketingRound{UserID: p.UserID, ProjectID: p.ID, Status: model.MarketingRoundScripting, Warnings: []byte("[]"),
-		Settings: settingsJSON, RefVideoAssetID: sp.refID, ModelAssetID: sp.modelID, PlanCount: plan, Frozen: sp.costs.total()}
+		Settings: settingsJSON, RefVideoAssetID: sp.refID, ModelAssetID: sp.modelID, PlanCount: plan, Frozen: roundFrozen}
 	if err := tx.InsertRound(ctx, round); err != nil {
 		return nil, err
 	}
 	var runs []*model.MarketingStepRun
 	add := func(key string, frozen int, status string) {
+		if externalBilling(s.billing) {
+			frozen = 0
+		}
 		runs = append(runs, &model.MarketingStepRun{UserID: p.UserID, RoundID: round.ID, StepKey: key, Method: []byte("{}"),
 			TextModelID: sp.textModels[key], Status: status, Frozen: frozen})
 	}
@@ -143,13 +151,17 @@ func (s *MarketingService) insertRound(ctx context.Context, tx repository.Market
 	return round, nil
 }
 
-// insertRuns 写入环节运行并冻结它们的积分：账户锁内检查可用积分够不够（40001），每个环节一条冻结流水。
+// insertRuns 写入环节运行；画布积分模式检查余额并冻结，华龙账户结算时不访问账户或流水。
 func (s *MarketingService) insertRuns(ctx context.Context, tx repository.MarketingTx, userID uint64, runs []*model.MarketingStepRun) error {
+	external := externalBilling(s.billing)
 	total := 0
 	for _, r := range runs {
+		if external {
+			r.Frozen = 0
+		}
 		total += r.Frozen
 	}
-	if total > 0 {
+	if total > 0 && !external {
 		initial, err := s.initialCredits(ctx)
 		if err != nil {
 			return err
@@ -301,9 +313,12 @@ func (s *MarketingService) closeRun(ctx context.Context, tx repository.Marketing
 	return s.settleRun(ctx, tx, run, 0)
 }
 
-// settleRun 结算一个环节运行的冻结：扣 charged，其余退回，写 settle / refund 流水，更新账户和轮次累计。
+// settleRun 在画布积分模式结算冻结；华龙账户结算时金额留在零，不写流水也不更新累计。
 // 调用方保证同一运行只结算一次（UpdateRunIf 的状态迁移）；流水唯一索引是最后一道防线。
 func (s *MarketingService) settleRun(ctx context.Context, tx repository.MarketingTx, run *model.MarketingStepRun, charged int) error {
+	if externalBilling(s.billing) {
+		return nil
+	}
 	charged = min(max(charged, 0), run.Frozen)
 	if run.Frozen > 0 {
 		if _, err := tx.LockCredit(ctx, run.UserID); err != nil {

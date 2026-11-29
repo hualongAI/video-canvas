@@ -3,6 +3,7 @@ import { motion } from "motion/react";
 import { ArrowUp, ChevronDown, Loader2, Maximize2, Sparkle } from "lucide-react";
 
 import { VendorAvatar } from "@/components/admin-ui/vendor-avatar";
+import { HualongErrorAction } from "@/components/billing/hualong-error-action";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
@@ -16,6 +17,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TAP } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import { visibleModelPrice } from "@/constants/canvas/model-library";
+import { useBillingStore } from "@/store/billing";
 import { canvasDialogGuards } from "@/utils/canvas/dialog-guards";
 import { promptPresets, promptTextLength } from "@/utils/canvas/prompt-tokens";
 
@@ -163,6 +166,8 @@ type PromptFooterProps = {
   onSubmit: () => void;
   /** 发送键旁边的第二种生成 */
   secondarySubmit?: SecondarySubmit;
+  /** 是否使用华龙账户计费 */
+  hualongBillingEnabled: boolean;
 };
 
 /**
@@ -184,11 +189,12 @@ function PromptFooter({
   busy,
   onSubmit,
   secondarySubmit,
+  hualongBillingEnabled,
 }: PromptFooterProps) {
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {notice && (
-        <p
+        <div
           role={notice.tone === "error" ? "alert" : undefined}
           className={cn(
             "rounded-lg px-2.5 py-1.5 text-xs",
@@ -197,8 +203,11 @@ function PromptFooter({
               : "bg-muted text-muted-foreground",
           )}
         >
-          {notice.text}
-        </p>
+          <span className="flex flex-wrap items-center gap-2">
+            {notice.text}
+            {notice.tone === "error" && <HualongErrorAction message={notice.text} />}
+          </span>
+        </div>
       )}
 
       <div className="flex min-w-0 items-center gap-2">
@@ -243,9 +252,11 @@ function PromptFooter({
                         <span className="text-muted-foreground truncate text-xs">{item.hint}</span>
                       )}
                     </span>
-                    <span className="text-muted-foreground ml-auto text-xs">
-                      {item.priceLabel ?? `${item.credits} 积分`}
-                    </span>
+                    {visibleModelPrice(item, hualongBillingEnabled) && (
+                      <span className="text-muted-foreground ml-auto text-xs">
+                        {visibleModelPrice(item, hualongBillingEnabled)}
+                      </span>
+                    )}
                   </DropdownMenuRadioItem>
                 ))}
               </DropdownMenuRadioGroup>
@@ -255,14 +266,19 @@ function PromptFooter({
 
         {toolbarExtra}
 
-        {/* 积分是灰色小字，发送键是独立的实心圆：要花多少一眼看到，不用二次确认 */}
+        {/* 画布积分模式显示预估；华龙计费模式只保留生成动作 */}
         <span className="ml-auto flex shrink-0 items-center gap-3" title={creditsTitle}>
           {/* 第二种生成（角色卡的「含音色」）排在前面，和发送键一样是「积分 + 实心键」 */}
           {secondarySubmit && (
             <SubmitPill
               label={secondarySubmit.label}
-              credits={credits === undefined ? undefined : credits + secondarySubmit.extraCredits}
+              credits={
+                hualongBillingEnabled || credits === undefined
+                  ? undefined
+                  : credits + secondarySubmit.extraCredits
+              }
               creditsIsMax={creditsIsMax}
+              showCredits={!hualongBillingEnabled}
               title={
                 busy
                   ? "生成中"
@@ -274,13 +290,15 @@ function PromptFooter({
               onClick={secondarySubmit.onSubmit}
             />
           )}
-          <span className="text-muted-foreground flex items-center gap-1 text-[13px] font-medium tabular-nums">
-            <Sparkle
-              className={cn("size-3.5", blocked ? "fill-muted-foreground" : "fill-credit")}
-              strokeWidth={0}
-            />
-            {credits === undefined ? "—" : `${creditsIsMax ? "≤" : ""}${credits}`}
-          </span>
+          {!hualongBillingEnabled && (
+            <span className="text-muted-foreground flex items-center gap-1 text-[13px] font-medium tabular-nums">
+              <Sparkle
+                className={cn("size-3.5", blocked ? "fill-muted-foreground" : "fill-credit")}
+                strokeWidth={0}
+              />
+              {credits === undefined ? "—" : `${creditsIsMax ? "≤" : ""}${credits}`}
+            </span>
+          )}
           <motion.button
             type="button"
             whileTap={blocked ? undefined : { scale: 0.92 }}
@@ -313,6 +331,7 @@ function SubmitPill({
   title,
   blocked,
   busy,
+  showCredits,
   onClick,
 }: {
   label: string;
@@ -322,18 +341,22 @@ function SubmitPill({
   title: string;
   blocked: boolean;
   busy?: boolean;
+  /** 是否显示积分 */
+  showCredits: boolean;
   onClick: () => void;
 }) {
   return (
     // 不能点的按钮收不到鼠标事件，悬停说明挂在外层
     <span className="flex items-center gap-3" title={title}>
-      <span className="text-muted-foreground flex items-center gap-1 text-[13px] font-medium tabular-nums">
-        <Sparkle
-          className={cn("size-3.5", blocked ? "fill-muted-foreground" : "fill-credit")}
-          strokeWidth={0}
-        />
-        {credits === undefined ? "—" : `${creditsIsMax ? "≤" : ""}${credits}`}
-      </span>
+      {showCredits && (
+        <span className="text-muted-foreground flex items-center gap-1 text-[13px] font-medium tabular-nums">
+          <Sparkle
+            className={cn("size-3.5", blocked ? "fill-muted-foreground" : "fill-credit")}
+            strokeWidth={0}
+          />
+          {credits === undefined ? "—" : `${creditsIsMax ? "≤" : ""}${credits}`}
+        </span>
+      )}
       <motion.button
         type="button"
         whileTap={blocked ? undefined : { scale: 0.92 }}
@@ -395,6 +418,7 @@ export function NodePromptInput({
   width = 480,
   className,
 }: NodePromptInputProps) {
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const [expanded, setExpanded] = useState(false);
   const editorRef = useRef<PromptEditorHandle>(null);
   /** 放大编辑弹窗里的编辑器；弹窗关了就是 null */
@@ -446,7 +470,7 @@ export function NodePromptInput({
       ? hint
       : `${hint} · ${creditsIsMax ? "最多冻结" : "本次消耗"} ${credits} 积分${creditsDetail ? `（${creditsDetail}）` : ""}${
           creditsIsMax ? "，完成后按实际用量结算" : ""
-        }${availableCredits == null ? "" : `，当前可用 ${availableCredits}`}`;
+        }${availableCredits === null || availableCredits === undefined ? "" : `，当前可用 ${availableCredits}`}`;
   const promptPlaceholder = promptDisabled && promptNote ? promptNote : placeholder;
   const length = promptTextLength(value);
   const nearLimit = length > PROMPT_MAX_LENGTH * PROMPT_WARN_RATIO;
@@ -465,6 +489,7 @@ export function NodePromptInput({
     busy,
     onSubmit: submit,
     secondarySubmit,
+    hualongBillingEnabled,
   };
   // 没有生成方式 Tabs 时，引用条顶到第一行，和放大按钮并排（设计稿 6.7）
   const top = header ?? children;

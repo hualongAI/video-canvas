@@ -168,6 +168,25 @@ func TestSettleModelCall_NothingToCharge(t *testing.T) {
 		}
 	})
 
+	t.Run("外部计费用量：Credits=0 时只记用量，不锁或改账户", func(t *testing.T) {
+		db := billingDB(t)
+		r := NewAgentRepository(db)
+		openAccount(t, db, 1, 10, 3)
+		call := newCall(t, r, 1)
+		got, err := r.SettleModelCall(ctx, SettleCallInput{
+			CallID: call.ID, UserID: 1, InputTokens: 1200, OutputTokens: 300, CachedTokens: 1000, Credits: 0,
+		})
+		if err != nil || got.Charged != 0 || got.Credits != 0 || got.InputTokens != 1200 || got.OutputTokens != 300 || got.CachedTokens != 1000 {
+			t.Fatalf("应保留用量并扣 0：got=%+v err=%v", got, err)
+		}
+		if a := account(t, db, 1); a.Balance != 10 || a.Frozen != 3 {
+			t.Fatalf("Credits=0 不能改账户：%+v", a)
+		}
+		if rows := ledgerOf(t, db, call.ID); len(rows) != 0 {
+			t.Fatalf("Credits=0 不能写积分流水：%+v", rows)
+		}
+	})
+
 	t.Run("调用不属于该用户：返回不存在，不动账", func(t *testing.T) {
 		db := billingDB(t)
 		r := NewAgentRepository(db)

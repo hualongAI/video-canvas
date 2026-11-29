@@ -14,6 +14,7 @@ type MeView struct {
 	AvatarURL       string     `json:"avatar_url"` // /files/<avatar_key>，没有头像时为空串
 	CreatedAt       time.Time  `json:"created_at"`
 	EmailVerifiedAt *time.Time `json:"email_verified_at"`
+	HualongBound    bool       `json:"hualong_bound"` // 同时存在华龙稳定 ID 和已保存的用户密钥
 }
 
 // UpdateMeReq 是 PATCH /me 的请求体。Nickname 用指针区分“没传”和“清空”：没传按参数错误处理，空串表示清空。

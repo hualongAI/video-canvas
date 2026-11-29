@@ -109,6 +109,15 @@ func (r *GenerationTaskRepository) WithTx(ctx context.Context, fn func(tx Genera
 	})
 }
 
+// LockTaskUser 用 PostgreSQL 事务级 advisory lock 串行化同一用户的生成任务创建。
+// 外部计费没有积分账户行可锁，但仍需要这个锁保证“并发上限 × 排队倍数”不会被并发提交穿透；
+// 锁随 WithTx 提交或回滚自动释放。
+func (r *GenerationTaskRepository) LockTaskUser(ctx context.Context, userID uint64) error {
+	return r.db.WithContext(ctx).
+		Exec("SELECT pg_advisory_xact_lock(hashtextextended(concat('video-canvas:generation-task-user:', ?), 0))", userID).
+		Error
+}
+
 // activeStatuses 是非终态列表，用于 IN 查询。
 func activeStatuses() []string { return model.ActiveTaskStatuses }
 

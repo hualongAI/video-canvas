@@ -11,6 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useBillingStore } from "@/store/billing";
 import { useDramaJobsStore } from "@/store/drama";
 import {
   breakdownOptions,
@@ -42,6 +43,7 @@ export function BreakdownBody({
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
 
   const submit = breakdownSubmit(selected);
   const estimate = useEstimate(
@@ -119,17 +121,19 @@ export function BreakdownBody({
           拆解后这 <b className="tabular-nums">{selected.length}</b> 集的剧本会<b>锁定</b>
           ，不能再修改。
         </div>
-        <div className="shrink-0 text-xs tabular-nums">
-          {estimate.status === "ready" ? (
-            <>
-              约 <b className="text-credit text-sm">{estimate.credits}</b> 积分
-            </>
-          ) : estimate.status === "loading" ? (
-            <span className="text-muted-foreground">估算中…</span>
-          ) : estimate.status === "error" ? (
-            <span className="text-destructive">{estimate.message}</span>
-          ) : null}
-        </div>
+        {!hualongBillingEnabled && (
+          <div className="shrink-0 text-xs tabular-nums">
+            {estimate.status === "ready" ? (
+              <>
+                约 <b className="text-credit text-sm">{estimate.credits}</b> 积分
+              </>
+            ) : estimate.status === "loading" ? (
+              <span className="text-muted-foreground">估算中…</span>
+            ) : estimate.status === "error" ? (
+              <span className="text-destructive">{estimate.message}</span>
+            ) : null}
+          </div>
+        )}
       </div>
 
       {error && (

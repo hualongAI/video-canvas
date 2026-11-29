@@ -10,6 +10,7 @@ import {
   getPendingPaymentOrder,
 } from "@/api/payment";
 import type { OrderDto, PayMethod, StoreDto } from "@/api/payment/type";
+import { useBillingStore } from "@/store/billing";
 import { useCreditsStore } from "@/store/credits";
 import { ApiError } from "@/utils/requests/request";
 import { registerErrorAction } from "@/utils/requests/error-actions";
@@ -202,12 +203,21 @@ const ERR_INSUFFICIENT_CREDITS = 40001;
  * 积分不足的提示上附一个「去充值」：支付功能开启时才有。
  * 弹窗组件在使用处按需加载，避免请求层、store 在加载时就拉进整个商城界面。
  */
-registerErrorAction(ERR_INSUFFICIENT_CREDITS, () =>
-  usePaymentStore.getState().store?.enabled
+registerErrorAction(ERR_INSUFFICIENT_CREDITS, () => {
+  const billing = useBillingStore.getState();
+  if (billing.hualongBillingEnabled) {
+    return billing.hualongSiteUrl
+      ? {
+          label: "去华龙充值",
+          onClick: () => window.location.assign(billing.hualongSiteUrl),
+        }
+      : null;
+  }
+  return usePaymentStore.getState().store?.enabled
     ? {
         label: "去充值",
         onClick: () =>
           void import("@/components/payment/payment-dialog").then((m) => m.openPaymentStore()),
       }
-    : null,
-);
+    : null;
+});

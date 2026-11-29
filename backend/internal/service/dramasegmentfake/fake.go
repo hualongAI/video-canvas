@@ -246,16 +246,20 @@ func (r *Repo) Jobs(context.Context, uint64, uint64, bool) ([]model.DramaJob, er
 
 // Adapter 模拟文本模型转写：返回预设的 Out / Err；Gate 非空时阻塞到被关闭，用来测并发。
 type Adapter struct {
-	Out     string
-	Credits int
-	Err     error
-	Calls   []drama.AdaptInput
-	Format  []string
-	Gate    chan struct{}
+	Out      string
+	Credits  int
+	External bool
+	Err      error
+	Calls    []drama.AdaptInput
+	Format   []string
+	Gate     chan struct{}
 	// Entered 非空时，每次进入转写先发一个信号，测试据此确认第一次调用已经拿到锁
 	Entered chan struct{}
 	Mutate  func()
 }
+
+// ExternalBilling 返回测试适配器是否模拟华龙账户结算。
+func (a *Adapter) ExternalBilling() bool { return a.External }
 
 // AdaptSegment 记录输入并返回预设结果；Mutate 在返回前执行，模拟转写期间用户改了原稿。
 func (a *Adapter) AdaptSegment(_ context.Context, _ *model.DramaProject, format string, in drama.AdaptInput) (string, int, error) {

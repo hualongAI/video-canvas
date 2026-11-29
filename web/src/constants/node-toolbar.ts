@@ -59,6 +59,15 @@ export type NodeToolbarConfig = {
   tail: ToolbarTail[];
 };
 
+/**
+ * 是否显示功能后的积分星。华龙账户计费时不在画布 UI 展示画布积分。
+ * @param paid 配置里是否标记为消耗积分
+ * @param hualongBillingEnabled 是否使用华龙账户计费
+ * @returns 是否显示积分标记
+ */
+export const showPaidMark = (paid: boolean | undefined, hualongBillingEnabled: boolean) =>
+  !!paid && !hualongBillingEnabled;
+
 /** 图片、视频这类产出素材版本的节点共用的右半边 */
 const MEDIA_TAIL: ToolbarTail[] = ["zoom", "download", "addToLibrary"];
 

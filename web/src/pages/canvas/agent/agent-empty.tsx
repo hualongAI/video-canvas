@@ -4,6 +4,7 @@ import { ArrowUpRight, Clapperboard, LayoutGrid, Users, type LucideIcon } from "
 
 import { TAP_CARD } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 
 /** 键位提示的小方块 */
 function Key({ children }: { children: string }) {
@@ -54,6 +55,14 @@ export function AgentEmpty({
   onStarter: (text: string) => void;
   copy?: AgentEmptyCopy;
 }) {
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
+  const shown =
+    hualongBillingEnabled && copy === DEFAULT_COPY
+      ? {
+          ...copy,
+          subtitle: "读懂画布、搭建节点、整理布局；需要你确认的操作都会先问你",
+        }
+      : copy;
   return (
     <div className="agent-scroll flex min-h-0 flex-1 flex-col px-5 py-5">
       <div className="m-auto flex w-full flex-col items-center gap-1">
@@ -61,16 +70,16 @@ export function AgentEmpty({
         <p
           className={cn(
             "text-center text-[15px] font-semibold tracking-[-0.01em]",
-            !copy.subtitle && "mb-4",
+            !shown.subtitle && "mb-4",
           )}
         >
-          {copy.title}
+          {shown.title}
         </p>
-        {copy.subtitle && (
-          <p className="text-muted-foreground mb-4 text-center text-xs">{copy.subtitle}</p>
+        {shown.subtitle && (
+          <p className="text-muted-foreground mb-4 text-center text-xs">{shown.subtitle}</p>
         )}
         <div className="mb-4 flex w-full flex-col gap-1.5">
-          {copy.starters.map(({ icon: Icon, text }) => (
+          {shown.starters.map(({ icon: Icon, text }) => (
             <motion.button
               key={text}
               type="button"
@@ -84,9 +93,9 @@ export function AgentEmpty({
             </motion.button>
           ))}
         </div>
-        {copy.hint !== null && (
+        {shown.hint !== null && (
           <p className="text-muted-foreground flex items-center gap-1.5 text-[11.5px]">
-            {copy.hint}
+            {shown.hint}
           </p>
         )}
       </div>

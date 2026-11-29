@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { SPRING } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import { useCreditsStore } from "@/store/credits";
 import { reloadMarketingProject } from "@/utils/marketing/events";
 
@@ -215,6 +216,7 @@ function AdaptPanel({
   const adaptation = data.adaptation;
   const [view, setView] = useState<View>(adaptation ? "adapted" : "source");
   const [busy, setBusy] = useState(false);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const locked = script.status === "rewriting" || script.status === "rendering";
 
   const run = useCallback(async () => {
@@ -222,7 +224,8 @@ function AdaptPanel({
     setBusy(true);
     try {
       onChange(await adaptMarketingScript(script.id, videoModel));
-      void useCreditsStore.getState().refresh();
+      if (hualongBillingEnabled) void useBillingStore.getState().refreshBalance();
+      else void useCreditsStore.getState().refresh();
       // 出片报价随转写稿是否有效而变
       void reloadMarketingProject(projectId);
     } catch {
@@ -230,9 +233,9 @@ function AdaptPanel({
     } finally {
       setBusy(false);
     }
-  }, [onChange, projectId, script.id, videoModel]);
+  }, [hualongBillingEnabled, onChange, projectId, script.id, videoModel]);
 
-  const credits = data.adaptCredits > 0 ? `✦${data.adaptCredits}` : "";
+  const credits = !hualongBillingEnabled && data.adaptCredits > 0 ? `✦${data.adaptCredits}` : "";
   return (
     <div className="grid gap-2.5 p-4">
       <div className="flex flex-wrap items-center gap-2">

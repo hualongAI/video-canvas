@@ -23,7 +23,8 @@ var marketingDependents = map[string][]string{
 }
 
 // RetryStep 重试一个失败的环节：新建一条运行记录，连同依赖它、没有成功的后续环节一起重跑（重试事实卡等于整轮重试）。
-// 方法用当前绑定，设置用该轮快照。轮次必须已结束（写脚本中返回 68007）；积分不足 40001。
+// 方法用当前绑定，设置用该轮快照。轮次必须已结束（写脚本中返回 68007）；
+// 画布积分不足返回 40001，华龙账户结算不检查也不冻结画布积分。
 func (s *MarketingService) RetryStep(ctx context.Context, userID, runID uint64) (*model.MarketingRoundView, error) {
 	run, err := s.repo.Run(ctx, userID, runID, false)
 	if mktNotFound(err) {
@@ -142,9 +143,13 @@ func (s *MarketingService) newRuns(ctx context.Context, userID uint64, round *mo
 		if err != nil {
 			return nil, 0, err
 		}
+		frozenCredits := frozen[k]
+		if externalBilling(s.billing) {
+			frozenCredits = 0
+		}
 		runs = append(runs, &model.MarketingStepRun{UserID: userID, RoundID: round.ID, StepKey: k, Method: []byte("{}"),
-			TextModelID: snap.Model.Key, Status: model.MarketingRunQueued, Frozen: frozen[k]})
-		total += frozen[k]
+			TextModelID: snap.Model.Key, Status: model.MarketingRunQueued, Frozen: frozenCredits})
+		total += frozenCredits
 	}
 	return runs, total, nil
 }

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { ChromeButton } from "@/components/canvas/chrome/chrome";
+import { useBillingStore } from "@/store/billing";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -29,6 +30,7 @@ export function BatchImageButton({
   onConfirm: (shotIds: string[]) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   // 关闭动画期间文案还要在，所以计划单独存一份，不随 open 清空
   const [current, setCurrent] = useState<Plan>({ targets: [], missingScene: 0 });
 
@@ -58,7 +60,8 @@ export function BatchImageButton({
           <AlertDialogHeader>
             <AlertDialogTitle>生成 {current.targets.length} 张分镜图？</AlertDialogTitle>
             <AlertDialogDescription>
-              给还没有分镜图的镜头生成，已有图和正在生成的不动，会消耗积分。
+              给还没有分镜图的镜头生成，已有图和正在生成的不动
+              {!hualongBillingEnabled && "，会消耗积分"}。
               {current.missingScene > 0 &&
                 `另有 ${current.missingScene} 镜没写画面描述，这次先跳过。`}
             </AlertDialogDescription>

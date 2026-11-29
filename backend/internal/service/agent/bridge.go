@@ -135,14 +135,19 @@ type UserKeySource interface {
 	ResolveUserKey(ctx context.Context, userID uint64) (string, error)
 }
 
-// resolveModel 取模型当前发布版本的快照和渠道 Key（系统路径，用户密钥模式不生效）。
-func (b *AgentBridge) resolveModel(ctx context.Context, modelKey string) (*provider.Snapshot, string, error) {
-	return b.resolveModelFor(ctx, 0, modelKey)
+// resolveModelFor 解析用户调用的模型快照与出网密钥：用户密钥模式必须使用该用户的 user-gwkey；
+// 未启用时沿用渠道 Key。不可用、不是 agent 种类、Key 没设置，都按「Agent 模型不可用」处理。
+func (b *AgentBridge) resolveModelFor(ctx context.Context, userID uint64, modelKey string) (*provider.Snapshot, string, error) {
+	return b.resolveModelSnapshot(ctx, userID, modelKey, false)
 }
 
-// resolveModelFor 解析模型快照与出网密钥：用户密钥模式且用户已绑定时用 user-gwkey（计费归用户），
-// 否则渠道 Key。userID=0 表示系统路径（回落渠道 Key）。不可用、不是 agent 种类、Key 没设置，都按「Agent 模型不可用」处理。
-func (b *AgentBridge) resolveModelFor(ctx context.Context, userID uint64, modelKey string) (*provider.Snapshot, string, error) {
+// resolveChannelModel 解析平台级调用的模型快照与渠道 Key；只用于明确由平台付费的后台配置助手。
+func (b *AgentBridge) resolveChannelModel(ctx context.Context, modelKey string) (*provider.Snapshot, string, error) {
+	return b.resolveModelSnapshot(ctx, 0, modelKey, true)
+}
+
+// resolveModelSnapshot 按计费边界选择用户密钥或渠道密钥；用户密钥模式下缺少用户身份时失败关闭。
+func (b *AgentBridge) resolveModelSnapshot(ctx context.Context, userID uint64, modelKey string, channelKey bool) (*provider.Snapshot, string, error) {
 	snap, err := b.d.Registry.Snapshot(ctx, modelKey)
 	if errors.Is(err, provider.ErrModelUnavailable) {
 		return nil, "", errcode.ErrAgentModelNA
@@ -155,7 +160,13 @@ func (b *AgentBridge) resolveModelFor(ctx context.Context, userID uint64, modelK
 	}
 	snap.UserID = userID
 	var key string
-	if b.d.UserGW != nil && b.d.UserGW.UserKeyEnabled() && userID != 0 {
+	if b.requiresUserKey() && !channelKey {
+		if userID == 0 {
+			return nil, "", errcode.ErrAgentModelNA
+		}
+		if b.d.UserGW == nil {
+			return nil, "", errcode.ErrAgentModelNA
+		}
 		key, err = b.d.UserGW.ResolveUserKey(ctx, userID)
 	} else {
 		key, err = b.d.Secrets.Get(ctx, model.ChannelSecretName(snap.Channel.Key))
@@ -165,6 +176,21 @@ func (b *AgentBridge) resolveModelFor(ctx context.Context, userID uint64, modelK
 		return nil, "", errcode.ErrAgentModelNA
 	}
 	return snap, key, nil
+}
+
+// userKeyMode 返回是否启用华龙用户密钥模式。
+func (b *AgentBridge) userKeyMode() bool {
+	return b.d.UserGW != nil && b.d.UserGW.UserKeyEnabled()
+}
+
+// requiresUserKey 汇总凭证开关与计费开关，任一开启都禁止系统调用静默回落到渠道 Key。
+func (b *AgentBridge) requiresUserKey() bool {
+	return b.userKeyMode() || b.externalBilling()
+}
+
+// externalBilling 返回是否由华龙账户结算模型费用。
+func (b *AgentBridge) externalBilling() bool {
+	return b.d.Billing != nil && b.d.Billing.externalBilling()
 }
 
 // firstNonEmpty 返回第一个非空字符串，都为空返回空串。

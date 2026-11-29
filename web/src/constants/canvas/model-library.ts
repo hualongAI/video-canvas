@@ -19,6 +19,17 @@ export type ModelOption = {
 };
 
 /**
+ * 模型选项上的价格文案。华龙计费时画布积分价格不再展示。
+ * @param model 模型选项
+ * @param hualongBillingEnabled 是否使用华龙账户计费
+ * @returns 价格文案；不展示时为 null
+ */
+export const visibleModelPrice = (
+  model: Pick<ModelOption, "credits" | "priceLabel">,
+  hualongBillingEnabled: boolean,
+) => (hualongBillingEnabled ? null : (model.priceLabel ?? `${model.credits} 积分`));
+
+/**
  * 各种类节点能挑的模型。四种节点的清单都由服务端下发，这里不再放演示数据；
  * 保留这张表是为了给 getModelOptions 等按种类取清单的地方一个统一的兜底。
  * 每种类的第一条就是默认模型。

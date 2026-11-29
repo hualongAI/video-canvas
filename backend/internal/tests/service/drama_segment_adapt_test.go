@@ -300,6 +300,17 @@ func TestDramaSegmentAdapt_Charges(t *testing.T) {
 			t.Fatalf("失败不应扣费：%+v %+v", r.Credit, r.Ledger)
 		}
 	})
+	t.Run("华龙账户结算跳过片段扣费点", func(t *testing.T) {
+		s, r, a, v := adaptSetup(t, adaptOrigin)
+		a.Credits, a.External = 30, true
+		r.Credit = &model.UserCredit{UserID: 1, Balance: 100, Frozen: 10}
+		if _, err := s.Adapt(ctx, 1, uint64(v.ID), &model.AdaptDramaSegmentReq{Format: "h3", Revision: v.Revision}); err != nil {
+			t.Fatal(err)
+		}
+		if r.Credit.Balance != 100 || r.Credit.Frozen != 10 || len(r.Ledger) != 0 {
+			t.Fatalf("外部计费不应动账户或流水：%+v %+v", r.Credit, r.Ledger)
+		}
+	})
 }
 
 func TestDramaServiceAdaptSegment_Billing(t *testing.T) {
@@ -327,6 +338,20 @@ func TestDramaServiceAdaptSegment_Billing(t *testing.T) {
 		segmentCode(t, err, errcode.ErrInsufficientCredits.Code)
 		if e.calls != 0 {
 			t.Fatal("积分不够不应调用模型")
+		}
+	})
+	t.Run("外部计费跳过余额预检且应收为 0", func(t *testing.T) {
+		r := newDramaMemory()
+		r.credit.Balance = 0
+		e := &dramaTextStreamer{outputs: []string{good}}
+		billing := &testBillingMode{external: true}
+		s, _ := dramaTestServiceWithOptions(r, e, nil, billing, failingCreditPolicy{}, nil)
+		_, credits, err := s.AdaptSegment(ctx, &r.project, "h3", in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if credits != 0 || r.credit.Balance != 0 || r.credit.Frozen != 0 || len(r.ledger) != 0 {
+			t.Fatalf("外部计费不应返回应收或动账户：credits=%d credit=%+v ledger=%+v", credits, r.credit, r.ledger)
 		}
 	})
 }

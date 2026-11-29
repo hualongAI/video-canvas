@@ -15,6 +15,7 @@ import { usePageTitle } from "@/hooks/use-page-title";
 import { useMarketingProject } from "@/hooks/use-marketing-project";
 import { cn } from "@/lib/utils";
 import { useCreditsStore } from "@/store/credits";
+import { useBillingStore } from "@/store/billing";
 import { useWorkbenchStore } from "@/store/marketing-workbench";
 import { formatPageTitle } from "@/utils/page-title";
 import {
@@ -106,7 +107,9 @@ function Columns({
  */
 function Workbench({ project }: { project: Project }) {
   const actions = useMarketingActions(project);
-  const available = useCreditsStore((state) => state.credits?.available ?? null);
+  const creditsAvailable = useCreditsStore((state) => state.credits?.available ?? null);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
+  const available = hualongBillingEnabled ? null : creditsAvailable;
   const { round, selection, script } = useWorkbenchTarget(project.id);
   const [composerOpen, setComposerOpen] = useState(false);
   const [factsOpen, setFactsOpen] = useState(false);

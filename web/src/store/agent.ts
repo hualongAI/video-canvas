@@ -20,6 +20,7 @@ import type {
   AgentWatchBatchDto,
   SetAgentFeedbackReq,
 } from "@/api/agent/type";
+import { useBillingStore } from "@/store/billing";
 import { notifyAdminConfigChanged } from "@/utils/admin/config-changed";
 import {
   FEEDBACK_SAVE_FAILED,
@@ -242,16 +243,19 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       const live = current.runs[run.id];
       // 新一轮刚发起时它的上下文用量是 0，不能把会话已有的用量冲掉
       const contextTokens = run.context_tokens > 0 ? run.context_tokens : current.contextTokens;
+      const spent = useBillingStore.getState().hualongBillingEnabled
+        ? undefined
+        : run.spent_credits;
       if (
         live &&
         live.status === run.status &&
-        live.spent === run.spent_credits &&
+        live.spent === spent &&
         current.contextTokens === contextTokens
       )
         return s;
       const runs = {
         ...current.runs,
-        [run.id]: { status: run.status, error: run.error_message, spent: run.spent_credits },
+        [run.id]: { status: run.status, error: run.error_message, spent },
       };
       return {
         sessions: { ...s.sessions, [run.session_id]: { ...current, runs, contextTokens } },

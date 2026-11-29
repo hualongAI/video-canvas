@@ -14,6 +14,7 @@ import { useMarketingComposer } from "@/hooks/use-marketing-composer";
 import { TAP } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { useMarketingComposerStore } from "@/store/marketing-composer";
+import { useBillingStore } from "@/store/billing";
 import { modelSummary } from "@/utils/drama/video-models";
 import { angleLabel, refVideoMaxSeconds } from "@/utils/marketing/composer";
 import type { Project } from "@/api/marketing/type";
@@ -36,6 +37,7 @@ const MAX_HEIGHT = 240;
  */
 export function MarketingComposer({ project }: { project?: Project }) {
   const composer = useMarketingComposer(project);
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const { draft, state, options } = composer;
   const dock = composer.dock;
   const model = composer.videoModel;
@@ -201,18 +203,20 @@ export function MarketingComposer({ project }: { project?: Project }) {
         />
 
         <div className="flex-1" />
-        <span
-          title={`写脚本预估积分（各环节之和），出片另计${
-            composer.available === null ? "" : `；可用 ${composer.available}`
-          }`}
-          className={cn(
-            "mr-1 inline-flex items-center gap-1 text-[13px] tabular-nums",
-            insufficient ? "text-destructive font-medium" : "text-muted-foreground",
-          )}
-        >
-          <Coins className="size-3.5" />
-          {composer.credits ?? "–"}
-        </span>
+        {!hualongBillingEnabled && (
+          <span
+            title={`写脚本预估积分（各环节之和），出片另计${
+              composer.available === null ? "" : `；可用 ${composer.available}`
+            }`}
+            className={cn(
+              "mr-1 inline-flex items-center gap-1 text-[13px] tabular-nums",
+              insufficient ? "text-destructive font-medium" : "text-muted-foreground",
+            )}
+          >
+            <Coins className="size-3.5" />
+            {composer.credits ?? "–"}
+          </span>
+        )}
         <motion.button
           type="submit"
           whileTap={TAP}

@@ -3,6 +3,7 @@ import { useReactFlow } from "@xyflow/react";
 import { toast } from "sonner";
 
 import { REMOTE_KIND_OF_NODE } from "@/constants/canvas";
+import { useBillingStore } from "@/store/billing";
 import type { CanvasEdge, CanvasNode, CanvasNodeData } from "@/types";
 import { useCurrentCanvasId } from "@/utils/canvas/canvas-id";
 import { releaseObjectUrl } from "@/utils/canvas/media";
@@ -71,6 +72,7 @@ export function useTaskGeneration(nodeId: string, nodeKind: TaskNodeKind) {
         });
         for (const item of items) {
           if (
+            !useBillingStore.getState().hualongBillingEnabled &&
             item.task &&
             args.expectedCredits !== undefined &&
             item.task.credits !== args.expectedCredits
