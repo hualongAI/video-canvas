@@ -109,6 +109,12 @@ type userKeySnapshotter interface {
 	SnapshotUserKey(ctx context.Context, userID uint64) (string, error)
 }
 
+// userCredentialSnapshotter 按生成种类选择默认或显式凭据，并返回已加密的不可变名称。
+type userCredentialSnapshotter interface {
+	// SnapshotCredential 冻结指定用途的凭据；未显式指定时只读取该用途默认值。
+	SnapshotCredential(ctx context.Context, userID uint64, usage, credentialID string) (string, error)
+}
+
 // GenerationTaskOption 用于替换可注入的部分（主要给测试用）。
 type GenerationTaskOption func(*GenerationTaskService)
 

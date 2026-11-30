@@ -155,6 +155,9 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		me.GET("/credits/ledger", h.Me.Ledger)            // ?type=all|task|admin&page=1&page_size=20
 		me.GET("/hualong/balance", h.User.HualongBalance) // 华龙余额（卫星登录用户）
 		me.POST("/hualong/bind", h.User.HualongBind)      // 现有画布账号显式绑定华龙账号
+		me.GET("/hualong/credentials", h.User.ListHualongCredentials)
+		me.PUT("/hualong/credentials/defaults", h.User.SetHualongCredentialDefault)
+		me.DELETE("/hualong/credentials/:id", h.User.DeleteHualongCredential)
 
 		// 画布操作
 		canvas := auth.Group("/canvas")

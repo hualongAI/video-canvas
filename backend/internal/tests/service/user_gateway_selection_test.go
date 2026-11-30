@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 
 	"video-canvas/internal/config"
 	"video-canvas/internal/model"
+	"video-canvas/internal/pkg/errcode"
 	"video-canvas/internal/service"
 )
 
@@ -31,12 +33,15 @@ func TestSatelliteExchangeDefersProvisionUntilChoice(t *testing.T) {
 			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer test-satellite-token" {
 				t.Error("key-options 必须 GET 并带卫星 Bearer")
 			}
+			if r.URL.Query().Get("usage") != "video" {
+				t.Errorf("旧调用应携带 video scope: %s", r.URL.RawQuery)
+			}
 			_, _ = w.Write([]byte(`{"code":0,"data":{"api_keys":[{"id":9,"name":"已有","masked_key":"sk-***1234","group_id":2,"group_name":"可用组"}],"groups":[{"id":2,"name":"可用组"}]}}`))
 		case "/api/v1/satellite/provision-key":
 			provisions++
-			var choice map[string]int64
+			var choice map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&choice)
-			if len(choice) != 1 || choice["api_key_id"] != 9 {
+			if len(choice) != 2 || choice["api_key_id"] != float64(9) || choice["usage"] != "video" {
 				t.Errorf("只能透传选中 ID: %v", choice)
 			}
 			_, _ = w.Write([]byte(`{"code":0,"data":{"key":"test-selected-key"}}`))
@@ -57,6 +62,64 @@ func TestSatelliteExchangeDefersProvisionUntilChoice(t *testing.T) {
 	key, err := gateway.ProvisionKey(context.Background(), authorization.AccessToken, model.HualongKeyChoice{APIKeyID: &id})
 	if err != nil || key != "test-selected-key" || provisions != 1 {
 		t.Fatalf("确认后应开通所选 Key: %v", err)
+	}
+}
+
+func TestProvisionKeyForUsageParsesCredentialIDAsExactInt64(t *testing.T) {
+	const wantID int64 = 9007199254740993
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/v1/satellite/provision-key" {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			APIKeyID int64  `json:"api_key_id"`
+			Usage    string `json:"usage"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.APIKeyID != 9 || body.Usage != "image" {
+			t.Errorf("provision 请求缺少用途或选择: %+v", body)
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"key":"selected-key","credential":{"id":9007199254740993,"name":"图片 Key","masked_key":"sk-****mage","group_ids":[25],"group_names":["生图"],"usages":["image"]}}}`))
+	}))
+	defer srv.Close()
+	gateway := service.NewUserGatewayService(&config.Gateway{BaseURL: srv.URL}, nil, nil)
+	keyID := int64(9)
+	got, err := gateway.ProvisionKeyForUsage(context.Background(), "token",
+		model.HualongKeyChoice{APIKeyID: &keyID}, model.HualongUsageImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Credential.ID != strconv.FormatInt(wantID, 10) {
+		t.Fatalf("credential.id 必须按 int64 精确转换: %+v", got.Credential)
+	}
+}
+
+func TestProvisionKeyForUsageRejectsQuotedCredentialID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"key":"selected-key","credential":{"id":"9"}}}`))
+	}))
+	defer srv.Close()
+	gateway := service.NewUserGatewayService(&config.Gateway{BaseURL: srv.URL}, nil, nil)
+	keyID := int64(9)
+	_, err := gateway.ProvisionKeyForUsage(context.Background(), "token",
+		model.HualongKeyChoice{APIKeyID: &keyID}, model.HualongUsageImage)
+	if err == nil {
+		t.Fatal("credential.id 不是 JSON 整数时应拒绝")
+	}
+}
+
+func TestExchangeIdentityRejectsMismatchedTokenScope(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"access_token":"identity-token","scope":"video","user":{"id":42,"username":"owner"}}}`))
+	}))
+	defer srv.Close()
+	gateway := service.NewUserGatewayService(&config.Gateway{BaseURL: srv.URL, AuthClientID: "canvas", AuthClientSecret: "secret"}, nil, nil)
+	_, err := gateway.ExchangeIdentityForUsage(context.Background(), "code", model.HualongUsageImage)
+	if err == nil || codeOf(err) != errcode.ErrHualongUsageInvalid.Code {
+		t.Fatalf("token scope 必须与请求 usage 一致: %v", err)
 	}
 }
 

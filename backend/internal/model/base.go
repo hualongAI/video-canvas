@@ -96,5 +96,8 @@ func All() []any {
 		&MarketingScript{},
 		&StoryboardSplitJob{},
 		&CLIDeviceCode{},
+		&HualongCredential{},
+		&HualongCredentialDefault{},
+		&HualongLegacyMigration{},
 	}
 }

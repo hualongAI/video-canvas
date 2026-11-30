@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"video-canvas/internal/model"
 	"video-canvas/internal/pkg/errcode"
 	"video-canvas/internal/provider"
 )
@@ -81,5 +82,48 @@ func TestGenerationTaskServiceRequiresModelPermissionValidator(t *testing.T) {
 	assertTaskCode(t, err, errcode.ErrInternal.Code)
 	if len(env.repo.tasks) != 0 {
 		t.Fatal("用户 Key 计费模式不能跳过模型权限校验")
+	}
+}
+
+type usageCredentialBilling struct {
+	fakeBillingMode
+	usage        string
+	credentialID string
+}
+
+func (b *usageCredentialBilling) SnapshotCredential(_ context.Context, userID uint64, usage, credentialID string) (string, error) {
+	b.usage, b.credentialID = usage, credentialID
+	return provider.UserGatewayVersionedSecretName(userID, "usage-key"), nil
+}
+
+func TestGenerationTaskServiceRoutesCredentialByKind(t *testing.T) {
+	for _, kind := range []string{model.KindImage, model.KindVideo, model.KindText} {
+		t.Run(kind, func(t *testing.T) {
+			billing := &usageCredentialBilling{fakeBillingMode: true}
+			env := newTaskSvcEnvWithBilling(defaultTaskLimits(), billing)
+			env.registry.snap = fakeTaskSnapshot(kind, 10)
+			request := &model.CreateGenerationTaskReq{
+				Kind: kind, ModelID: "m1", CredentialID: "hcred-explicit", NodeID: "n1",
+				Input: map[string]any{"prompt": "一只猫"},
+			}
+			if _, err := createSingle(context.Background(), env.svc, 9, "usage-"+kind, request); err != nil {
+				t.Fatal(err)
+			}
+			if billing.usage != kind || billing.credentialID != "hcred-explicit" {
+				t.Fatalf("生成种类必须冻结对应用途和显式凭据: usage=%s credential=%s", billing.usage, billing.credentialID)
+			}
+		})
+	}
+}
+
+func TestGenerationTaskServiceRejectsWhitespaceCredentialID(t *testing.T) {
+	billing := &usageCredentialBilling{fakeBillingMode: true}
+	env := newTaskSvcEnvWithBilling(defaultTaskLimits(), billing)
+	request := validCreateReq()
+	request.CredentialID = "   "
+	_, err := createSingle(context.Background(), env.svc, 9, "blank-credential", request)
+	assertTaskCode(t, err, errcode.ErrInvalidParams.Code)
+	if billing.usage != "" || len(env.repo.tasks) != 0 {
+		t.Fatalf("空白显式凭据不能退默认或创建任务: billing=%+v tasks=%d", billing, len(env.repo.tasks))
 	}
 }

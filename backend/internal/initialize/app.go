@@ -121,7 +121,9 @@ func NewApp(cfg *config.Config) (*App, error) {
 	aiPluginRepo := repository.NewAIPluginRepository(db)
 	aiCfgSvc := service.NewAIConfigService(aiConfigRepo, aiChannelRepo, aiPluginRepo, cfg.AI.SecretKey)
 	// 华龙网关联动：用户密钥模式（计费归用户）+ 卫星登录客户端
+	hualongCredentialSvc := service.NewHualongCredentialService(repository.NewHualongCredentialRepository(db), aiCfgSvc, aiCfgSvc)
 	userGW := service.NewUserGatewayService(&cfg.Gateway, aiCfgSvc, aiCfgSvc)
+	userGW.SetCredentialService(hualongCredentialSvc)
 	if cfg.AI.SecretKey == "" {
 		logger.Warn("未配置 ai.secret_key（环境变量 APP_AI_SECRET_KEY），管理端无法设置或读取平台凭证，生成任务将无法提交")
 	}
@@ -268,7 +270,7 @@ func NewApp(cfg *config.Config) (*App, error) {
 	taskSvc.SetCanvasNodeBackfill(service.NewCanvasNodeBackfill(canvasProjectRepo, hub))
 	// 分镜表拆分镜：异步任务，提交、worker 执行和推送都在这个服务里；队列晚于它创建，入队器稍后回填到仓储
 	storyboardSvc := service.NewStoryboardService(service.StoryboardDeps{
-		Repo: storyboardRepo, Models: aiCfgSvc, Caller: stepCaller, Credits: settingsSvc, Broadcaster: hub,
+		Repo: storyboardRepo, Models: aiCfgSvc, Caller: stepCaller, Credits: settingsSvc, Broadcaster: hub, Billing: userGW,
 	})
 
 	// 配置服务反向依赖插件宿主与任务服务，所以组装完后再注入。
@@ -402,8 +404,9 @@ func NewApp(cfg *config.Config) (*App, error) {
 		agentProxy.WithRoleLookup(roleLookup)
 	}
 	userHandler := handler.NewUserHandler(userSvc)
-	userHandler.SetHualongSelection(service.NewHualongSelectionService(userGW, userSvc, cache.NewHualongSelectionStore(rdb)))
+	userHandler.SetHualongSelection(service.NewHualongSelectionService(userGW, userSvc, cache.NewHualongSelectionStore(rdb), hualongCredentialSvc))
 	userHandler.SetUserGateway(userGW, cache.NewHualongStateStore(rdb)) // 华龙账号（卫星授权）登录与余额
+	userHandler.SetHualongCredentials(hualongCredentialSvc)
 
 	engineHTTP := router.New(cfg.Server.Mode, cfg.JWT.Secret, router.Handlers{
 		PricingSettings: handler.NewPricingSettingsHandler(pricingSvc),

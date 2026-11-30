@@ -167,8 +167,8 @@ func TestProxyModelPlatform_ExternalBillingUsesUserKeyAndChargesZero(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.str.tg.APIKey != "user-key" || userGW.userID != rc.UserID {
-		t.Fatalf("用户模型调用应使用本人华龙密钥：target=%+v resolvedUser=%d", b.str.tg, userGW.userID)
+	if b.str.tg.APIKey != "user-key" || userGW.userID != rc.UserID || userGW.usage != model.HualongUsageText {
+		t.Fatalf("Agent 推理应使用本人 text 默认 Key：target=%+v resolvedUser=%d usage=%s", b.str.tg, userGW.userID, userGW.usage)
 	}
 	if len(b.bill.settled) != 1 || b.bill.settled[0].Credits != 0 || b.bill.settled[0].InputTokens == 0 {
 		t.Fatalf("应记录用量但应收为零：%+v", b.bill.settled)

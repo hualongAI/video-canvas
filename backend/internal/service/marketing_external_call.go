@@ -4,13 +4,14 @@ import (
 	"context"
 
 	"video-canvas/internal/llmgateway"
+	"video-canvas/internal/model"
 	"video-canvas/internal/provider"
 	"video-canvas/internal/stepkit"
 )
 
 // billingUserKeyResolver 解析请求用户的华龙网关密钥；生产实现是 *UserGatewayService。
 type billingUserKeyResolver interface {
-	ResolveUserKey(ctx context.Context, userID uint64) (string, error)
+	ResolveUserKeyForUsage(ctx context.Context, userID uint64, usage, credentialID string) (string, error)
 }
 
 // fixedSecretResolver 把已解析的请求用户密钥交给 GatewayCaller，避免明文进入其他层。
@@ -49,7 +50,7 @@ func completeBillableText(ctx context.Context, caller stepkit.Caller, billing Bi
 	if !ok {
 		return nil, ErrUserGatewayKeyMissing
 	}
-	key, err := resolver.ResolveUserKey(ctx, userID)
+	key, err := resolver.ResolveUserKeyForUsage(ctx, userID, model.HualongUsageText, "")
 	if err != nil {
 		return nil, err
 	}

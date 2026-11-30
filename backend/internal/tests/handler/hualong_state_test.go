@@ -20,7 +20,9 @@ import (
 	"video-canvas/internal/middleware"
 	"video-canvas/internal/model"
 	"video-canvas/internal/pkg/errcode"
+	"video-canvas/internal/pkg/utils"
 	"video-canvas/internal/repository"
+	"video-canvas/internal/router"
 	"video-canvas/internal/service"
 )
 
@@ -329,7 +331,7 @@ func TestHualongBindStartStoresCanvasUserInJSONState(t *testing.T) {
 		env.handler.HualongBind(c)
 	})
 
-	resp := serveHualongHandler(t, engine, httptest.NewRequest(http.MethodPost, "/bind", http.NoBody))
+	resp := serveHualongHandler(t, engine, httptest.NewRequest(http.MethodPost, "/bind?usage=image", http.NoBody))
 	if resp.status != http.StatusOK || resp.code != 0 {
 		t.Fatalf("发起绑定失败: %s", resp.raw)
 	}
@@ -338,9 +340,12 @@ func TestHualongBindStartStoresCanvasUserInJSONState(t *testing.T) {
 	if !strings.Contains(body["authorize_url"], "/satellite/authorize?") {
 		t.Fatalf("应返回授权地址: %s", resp.raw)
 	}
+	if !strings.Contains(body["authorize_url"], "usage=image") {
+		t.Fatalf("授权地址必须携带 usage scope: %s", resp.raw)
+	}
 
 	// 从授权地址取 state，再精确核对 Redis 中记录的值和 TTL。
-	req := httptest.NewRequest(http.MethodPost, "/bind", http.NoBody)
+	req := httptest.NewRequest(http.MethodPost, "/bind?usage=image", http.NoBody)
 	w := httptest.NewRecorder()
 	engine.ServeHTTP(w, req)
 	cookies := w.Result().Cookies()
@@ -355,15 +360,70 @@ func TestHualongBindStartStoresCanvasUserInJSONState(t *testing.T) {
 	var payload struct {
 		Browser    string `json:"browser"`
 		LinkUserID uint64 `json:"link_user_id"`
+		Usage      string `json:"usage"`
 	}
 	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
 		t.Fatalf("state 必须是 JSON: %q %v", raw, err)
 	}
-	if payload.Browser != state || payload.LinkUserID != 7 {
+	if payload.Browser != state || payload.LinkUserID != 7 || payload.Usage != "image" {
 		t.Fatalf("state 未记录发起浏览器或绑定目标: %+v", payload)
 	}
 	if env.state.ttls["hualong:state:"+state] != 15*time.Minute {
 		t.Fatalf("state TTL 必须是 15 分钟: %v", env.state.ttls)
+	}
+}
+
+func TestHualongBindReadsUsageFromUIBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, usage := range []string{model.HualongUsageImage, model.HualongUsageText} {
+		t.Run(usage, func(t *testing.T) {
+			env := newHualongHandlerEnv(t)
+			engine := router.New(gin.TestMode, hualongHandlerSecret, router.Handlers{
+				Health: &handler.HealthHandler{},
+				User:   env.handler,
+				UserState: func(context.Context, uint64) (*middleware.UserState, error) {
+					return &middleware.UserState{Role: model.RoleUser, Status: model.UserStatusActive, TokenVersion: 1}, nil
+				},
+			})
+			token, _, err := utils.GenerateToken(7, "canvas-user", 1, hualongHandlerSecret, "test", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/me/hualong/bind", strings.NewReader(`{"usage":"`+usage+`"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp := serveHualongHandler(t, engine, req)
+			if resp.status != http.StatusOK || resp.code != 0 || !strings.Contains(string(resp.data), "usage="+usage) {
+				t.Fatalf("bind body 未把 %s 冻结进授权: %s", usage, resp.raw)
+			}
+			if len(env.state.values) != 1 {
+				t.Fatalf("应只写一个 state: %+v", env.state.values)
+			}
+			for _, raw := range env.state.values {
+				if !strings.Contains(raw, `"usage":"`+usage+`"`) || !strings.Contains(raw, `"link_user_id":7`) {
+					t.Fatalf("state 未冻结 body usage: %s", raw)
+				}
+			}
+		})
+	}
+}
+
+func TestHualongBindRejectsConflictingUsageSources(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	env := newHualongHandlerEnv(t)
+	engine := gin.New()
+	engine.POST("/bind", func(c *gin.Context) {
+		c.Set(middleware.CtxUserIDKey, uint(7))
+		env.handler.HualongBind(c)
+	})
+	req := httptest.NewRequest(http.MethodPost, "/bind?usage=image", strings.NewReader(`{"usage":"video"}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp := serveHualongHandler(t, engine, req)
+	if resp.status != http.StatusBadRequest || resp.code != errcode.ErrInvalidParams.Code {
+		t.Fatalf("query 与 body usage 冲突必须 400: %s", resp.raw)
+	}
+	if len(env.state.values) != 0 {
+		t.Fatalf("冲突请求不能写授权 state: %+v", env.state.values)
 	}
 }
 

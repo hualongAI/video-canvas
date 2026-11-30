@@ -36,6 +36,7 @@ type StoryboardDeps struct {
 	Caller      stepkit.Caller   // 文本模型调用（和营销环节共用一个）
 	Credits     StepCreditPolicy // 新账户初始积分
 	Broadcaster ws.Broadcaster   // 为 nil 时不推送
+	Billing     BillingMode      // 外部计费时文本请求走该用户的 text 默认 Key
 }
 
 // StoryboardService 是画布分镜表的「从剧本拆分镜」：异步任务，worker 调 Agent 模型，按实际用量扣费，失败不扣。
@@ -45,6 +46,8 @@ type StoryboardService struct {
 	runner  *stepkit.Runner
 	credits StepCreditPolicy
 	bc      ws.Broadcaster
+	caller  stepkit.Caller
+	billing BillingMode
 }
 
 // NewStoryboardService 创建拆分镜服务。
@@ -53,7 +56,7 @@ func NewStoryboardService(d StoryboardDeps) *StoryboardService {
 	if bc == nil {
 		bc = ws.NopBroadcaster{}
 	}
-	return &StoryboardService{repo: d.Repo, models: d.Models, runner: stepkit.NewRunner(d.Caller), credits: d.Credits, bc: bc}
+	return &StoryboardService{repo: d.Repo, models: d.Models, runner: stepkit.NewRunner(d.Caller), credits: d.Credits, bc: bc, caller: d.Caller, billing: d.Billing}
 }
 
 // Split 提交一次拆分镜：校验剧本和画布归属、预估余额够不够，然后在同一个事务里插任务行并入队，立刻返回任务摘要。
@@ -146,7 +149,11 @@ func (s *StoryboardService) HandleStoryboardSplit(ctx context.Context, jobID uin
 		callCtx, cancel = context.WithTimeout(ctx, d)
 		defer cancel()
 	}
-	res, err := s.runner.Run(callCtx, step, method, snap, in)
+	runner := s.runner
+	if externalBilling(s.billing) {
+		runner = stepkit.NewRunner(billableTextCaller{caller: s.caller, billing: s.billing, userID: start.UserID})
+	}
+	res, err := runner.Run(callCtx, step, method, snap, in)
 	if err != nil {
 		if ctx.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 			err = context.DeadlineExceeded
@@ -174,11 +181,13 @@ func (s *StoryboardService) finishJob(ctx context.Context, job *model.Storyboard
 	}
 	var charged int
 	if err := s.repo.WithTx(ctx, func(tx repository.StoryboardTx) error {
-		got, cerr := chargeSplitTx(ctx, tx, job.UserID, job.CanvasID, credits)
-		if cerr != nil {
-			return cerr
+		if !externalBilling(s.billing) {
+			got, cerr := chargeSplitTx(ctx, tx, job.UserID, job.CanvasID, credits)
+			if cerr != nil {
+				return cerr
+			}
+			charged = got
 		}
-		charged = got
 		return tx.UpdateSplitJob(ctx, job.ID, map[string]any{
 			"status":        model.SplitJobSucceeded,
 			"shots":         shotsJSON,
@@ -268,6 +277,9 @@ func (s *StoryboardService) pickModel(ctx context.Context, want string) (*provid
 
 // checkBalance 按预估费用检查可用积分（余额减冻结）；没有账户时按新账户初始积分惰性建立。只读一眼，不冻结。
 func (s *StoryboardService) checkBalance(ctx context.Context, userID uint64, snap *provider.Snapshot, step stepkit.Step, method stepkit.Method, in stepkit.Input) error {
+	if externalBilling(s.billing) {
+		return nil
+	}
 	need, err := stepkit.Estimate(snap, step, method, in)
 	if err != nil {
 		return err

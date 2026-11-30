@@ -19,14 +19,16 @@ type testBillingMode struct {
 	key      string
 	err      error
 	users    []uint64
+	usages   []string
 }
 
 func (b *testBillingMode) ExternalBilling() bool { return b.external }
 
-func (b *testBillingMode) ResolveUserKey(_ context.Context, userID uint64) (string, error) {
+func (b *testBillingMode) ResolveUserKeyForUsage(_ context.Context, userID uint64, usage, _ string) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.users = append(b.users, userID)
+	b.usages = append(b.usages, usage)
 	return b.key, b.err
 }
 
@@ -34,6 +36,12 @@ func (b *testBillingMode) resolvedUsers() []uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]uint64(nil), b.users...)
+}
+
+func (b *testBillingMode) resolvedUsages() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.usages...)
 }
 
 type failingCreditPolicy struct{}

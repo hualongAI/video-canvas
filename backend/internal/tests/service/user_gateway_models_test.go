@@ -175,6 +175,72 @@ func TestUserGatewayListModelsForUserRequiresBoundKey(t *testing.T) {
 	}
 }
 
+func TestUserGatewayListModelsForUserUsesExplicitCredentialWithoutDefaultFallback(t *testing.T) {
+	repo, secrets := newCredentialMemoryRepo(), credentialSecrets{}
+	credentials := service.NewHualongCredentialService(repo, secrets, secrets)
+	image, err := credentials.StoreSSO(context.Background(), 7, service.HualongSSOKey{
+		Key: "image-secret", ExternalID: "main-image", Usages: []string{"image"}, DefaultUsage: "image",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := credentials.StoreSSO(context.Background(), 7, service.HualongSSOKey{
+		Key: "text-secret", ExternalID: "main-text", Usages: []string{"text"}, DefaultUsage: "text",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := credentials.StoreSSO(context.Background(), 8, service.HualongSSOKey{
+		Key: "foreign-secret", ExternalID: "foreign-image", Usages: []string{"image"}, DefaultUsage: "image",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	calls := make(chan userModelsCall, 2)
+	srv := userModelsServer(t, http.StatusOK, `{"object":"list","data":[{"id":"upstream-a"}]}`, calls)
+	gateway := service.NewUserGatewayService(&config.Gateway{BaseURL: srv.URL, UserKeyEnabled: true}, secrets, secrets)
+	gateway.SetCredentialService(credentials)
+	models, snapshots := userModelsCatalog()
+	registry := &userGatewayModelsRegistry{models: models, snapshots: snapshots}
+
+	if _, err := gateway.ListModelsForUser(context.Background(), 7, "image", registry); err != nil {
+		t.Fatal(err)
+	}
+	if call := <-calls; call.auth != "Bearer image-secret" {
+		t.Fatalf("无 ID 时应使用 image 默认 Key: %+v", call)
+	}
+	if _, err := gateway.ListModelsForUser(context.Background(), 7, "image", registry, image.ID); err != nil {
+		t.Fatal(err)
+	}
+	if call := <-calls; call.auth != "Bearer image-secret" {
+		t.Fatalf("显式 ID 应查询同一凭据: %+v", call)
+	}
+
+	for _, test := range []struct {
+		name string
+		id   string
+		want int
+	}{
+		{name: "跨用户", id: foreign.ID, want: errcode.ErrHualongCredentialNotFound.Code},
+		{name: "用途不匹配", id: text.ID, want: errcode.ErrHualongCredentialUnavailable.Code},
+		{name: "不存在", id: "hcred-missing", want: errcode.ErrHualongCredentialNotFound.Code},
+		{name: "空白 ID", id: "   ", want: errcode.ErrInvalidParams.Code},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := gateway.ListModelsForUser(context.Background(), 7, "image", registry, test.id)
+			if len(got) != 0 || codeOf(err) != test.want {
+				t.Fatalf("显式无效 ID 必须失败关闭且不能退默认: models=%+v err=%v", got, err)
+			}
+		})
+	}
+	select {
+	case call := <-calls:
+		t.Fatalf("无效显式 ID 不应发起主站模型请求: %+v", call)
+	default:
+	}
+}
+
 func TestUserGatewayValidateUserModelUsesFrozenKey(t *testing.T) {
 	tests := []struct {
 		name       string

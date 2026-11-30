@@ -99,11 +99,16 @@ docker compose logs agent plugin-runner | grep '<编号>'
 | GET | /api/v1/auth/hualong/start | 创建绑定浏览器的 state，返回华龙授权地址 |
 | POST | /api/v1/auth/hualong/callback | `{code,state}` → `{user,link_mode,key_options,expires_at}`；仅准备待选状态，不创建账号或 Key |
 | GET | /api/v1/auth/hualong/selection | 用 HttpOnly Cookie 恢复脱敏待选状态；不返回卫星 token 或 Key |
-| POST | /api/v1/auth/hualong/selection/complete | `{api_key_id}` 或 `{group_id}` → `{token,expire_at,role,link_mode}`；只能选一个正整数；确认成功才完成登录 |
-| POST | /api/v1/me/hualong/bind | 当前画布会话发起绑定或更换 Key，绑定目标记录在服务端 state 中 |
+| POST | /api/v1/auth/hualong/selection/complete | `{usage,api_key_id}`、`{usage,group_id}` 或普通登录 `{usage,skip:true}` → `{token,expire_at,role,link_mode}`；skip 不能用于绑定，也不能替代 provision |
+| POST | /api/v1/me/hualong/bind | 当前画布会话发起绑定并添加该用途 Key；UI 发送 `{usage}`，旧 query 仍兼容，两个来源冲突返回 400；绑定目标记录在服务端 state 中 |
 | GET | /api/v1/me/hualong/balance | 查询华龙账户余额 |
+| GET | /api/v1/me/hualong/credentials | 本人已保存 Key 的脱敏元数据，以及 image/video/text 三个默认凭据 |
+| PUT | /api/v1/me/hualong/credentials/defaults | `{usage,credential_id}` → 同 GET 视图；切换已保存 Key，不重新 OAuth |
+| DELETE | /api/v1/me/hualong/credentials/:id | 只移除画布引用和相关默认值，不撤销华龙 Key；失败任务的冻结密文仍保留 |
 
-开启华龙用户 Key 模式后，只允许华龙登录，`GET /api/v1/models` 返回当前 Key 的 `/v1/models` 与画布已上架且协议可用模型的交集，按快照 `upstream_model` 匹配。生成任务创建时用冻结 Key 再次校验模型权限，排队、重试、查询和取消使用同一版本凭据；凭据缺失时明确失败。费用由华龙结算，画布不扣本地积分。
+新客户端发起授权时显式传 `usage=image|video|text`；主站据此固化授权 scope，`key-options` 和 `provision-key` 都携带同一 usage。响应中的 `credential.id` 必须是 JSON 整数，画布按 int64 精确解析为脱敏凭据引用。旧客户端省略 usage 时仅按 video 兼容。
+
+旧单 Key 只会迁成无用途、无默认值的待确认引用，不会因旧 client purpose 自动成为 video 默认。用户重新授权并拿到对应 scope 后，才增加用途关联和该用途默认值。开启华龙用户 Key 模式后，`GET /api/v1/models` 按请求模型种类的用途读取默认凭据，再与画布已上架且协议可用的模型求交。生成任务创建时冻结当次凭据；显式 `credential_id` 优先，否则使用该用途默认值，缺配置时失败关闭，不回退公共渠道或其他用途 Key。费用由华龙结算，画布不扣本地积分。
 
 | 方法                | 路径                                                  | 说明                                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"video-canvas/internal/config"
+	"video-canvas/internal/model"
 	"video-canvas/internal/pkg/errcode"
 	"video-canvas/internal/provider"
 )
@@ -29,7 +30,7 @@ var _ userModelValidator = (*UserGatewayService)(nil)
 // 再与画布已上架、渠道和协议均可用目录中的 Model.UpstreamModel 求交；不使用本地 model.Key 匹配，
 // 也不在 Key 失效、主站查询失败或未绑定时回落到全部模型或渠道 Key。
 // 未开启用户 Key 模式时保持原有目录行为。返回切片永远不是 nil。
-func (s *UserGatewayService) ListModelsForUser(ctx context.Context, userID uint64, kind string, registry provider.Registry) ([]provider.ModelInfo, error) {
+func (s *UserGatewayService) ListModelsForUser(ctx context.Context, userID uint64, kind string, registry provider.Registry, credentialID ...string) ([]provider.ModelInfo, error) {
 	// 1. Registry 是所有模式共用的已上架与协议可用目录，空实现无法安全返回模型。
 	if registry == nil {
 		return nil, errcode.ErrInternal.WithMsg("模型目录不可用")
@@ -38,8 +39,12 @@ func (s *UserGatewayService) ListModelsForUser(ctx context.Context, userID uint6
 		return registry.ListModels(ctx, kind)
 	}
 
-	// 2. 用户 Key 模式必须绑定当前画布用户；current alias 只用于查询用户在主站当前可用的模型。
-	key, err := s.ResolveUserKey(ctx, userID)
+	// 2. 用户 Key 模式必须绑定当前画布用户；目录按用途读取默认凭据，agent 目录归入 text。
+	selectedCredential, err := modelCredentialID(credentialID)
+	if err != nil {
+		return nil, err
+	}
+	key, err := s.ResolveUserKeyForUsage(ctx, userID, modelUsageForKind(kind), selectedCredential)
 	if err != nil {
 		return nil, err
 	}
@@ -73,6 +78,26 @@ func (s *UserGatewayService) ListModelsForUser(ctx context.Context, userID uint6
 		}
 	}
 	return out, nil
+}
+
+// modelCredentialID 区分“未提供”与“显式空白”：空串保持默认路由，非空但去空白后为空则拒绝。
+func modelCredentialID(values []string) (string, error) {
+	if len(values) == 0 || values[0] == "" {
+		return "", nil
+	}
+	selected := strings.TrimSpace(values[0])
+	if selected == "" {
+		return "", errcode.ErrInvalidParams.WithMsg("credential_id 不能为空白")
+	}
+	return selected, nil
+}
+
+// modelUsageForKind 把 Agent 目录归入 text，其余目录种类与用途同名。
+func modelUsageForKind(kind string) string {
+	if kind == "agent" {
+		return model.HualongUsageText
+	}
+	return kind
 }
 
 // ValidateUserModel 校验任务快照中的上游模型是否仍属于同一用户 Key 的可用模型。

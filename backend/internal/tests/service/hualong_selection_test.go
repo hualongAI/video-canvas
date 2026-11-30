@@ -61,6 +61,71 @@ func TestHualongSelectionAllowsAnotherChoiceAfterOccupiedKey(t *testing.T) {
 	}
 }
 
+func TestHualongLoginCanSkipKeyConfigurationWhenOptionsUnavailable(t *testing.T) {
+	provisions := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/satellite/token":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"access_token":"identity-token","user":{"id":42,"username":"artist","role":"user"}}}`))
+		case "/api/v1/satellite/key-options":
+			if r.URL.Query().Get("usage") != "image" {
+				t.Errorf("应请求 image scope: %s", r.URL.RawQuery)
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"temporary"}`))
+		case "/api/v1/satellite/provision-key":
+			provisions++
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	repo := newFakeUserRepo()
+	users, _, _, _ := newUserSvc(repo, nil)
+	gateway := service.NewUserGatewayService(&config.Gateway{BaseURL: srv.URL}, nil, &gatewayTestSetter{})
+	selection := service.NewHualongSelectionService(gateway, users, &pendingMemory{values: map[string]string{}})
+	id, view, err := selection.PrepareForUsage(context.Background(), "identity-code", 0, model.HualongUsageImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Usage != model.HualongUsageImage || len(view.KeyOptions.APIKeys) != 0 || len(view.KeyOptions.Groups) != 0 {
+		t.Fatalf("身份登录不应因候选接口失败而阻断: %+v", view)
+	}
+	login, err := selection.Complete(context.Background(), id, model.HualongKeyChoice{Skip: true, Usage: model.HualongUsageImage}, service.ClientMeta{})
+	if err != nil || login.Token == "" || provisions != 0 || len(repo.users) != 1 {
+		t.Fatalf("skip 只能完成身份登录且不得 provision: login=%+v provisions=%d err=%v", login, provisions, err)
+	}
+}
+
+func TestHualongLinkRejectsSkipAsKeyProvision(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/satellite/token":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"access_token":"identity-token","user":{"id":42,"username":"artist","role":"user"}}}`))
+		case "/api/v1/satellite/key-options":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"api_keys":[],"groups":[]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	repo := newFakeUserRepo()
+	target := repo.seed(model.User{Username: "canvas-user", Status: model.UserStatusActive})
+	users, _, _, _ := newUserSvc(repo, nil)
+	gateway := service.NewUserGatewayService(&config.Gateway{BaseURL: srv.URL}, nil, &gatewayTestSetter{})
+	selection := service.NewHualongSelectionService(gateway, users, &pendingMemory{values: map[string]string{}})
+	id, _, err := selection.PrepareForUsage(context.Background(), "identity-code", target.ID, model.HualongUsageText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = selection.Complete(context.Background(), id, model.HualongKeyChoice{Skip: true, Usage: model.HualongUsageText}, service.ClientMeta{})
+	if err == nil || !strings.Contains(err.Error(), "必须完成 Key 配置") {
+		t.Fatalf("绑定流程不能把 skip 当作 provision: %v", err)
+	}
+}
+
 type pendingMemory struct {
 	mu     sync.Mutex
 	values map[string]string
@@ -167,6 +232,71 @@ func TestHualongSelectionRetriesWithoutReprovisionAndEncryptsKey(t *testing.T) {
 				t.Fatal("成功后不允许重放")
 			}
 		})
+	}
+}
+
+func TestHualongAutoProvisionRetryReusesMainCredentialID(t *testing.T) {
+	provisions := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/satellite/token":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"access_token":"single-use-token","scope":"image","user":{"id":42,"username":"artist","role":"user"}}}`))
+		case "/api/v1/satellite/key-options":
+			if r.URL.Query().Get("usage") != "image" {
+				t.Errorf("key-options 应显式携带 image scope: %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"code":0,"data":{"api_keys":[],"groups":[{"id":42,"name":"生图组"}]}}`))
+		case "/api/v1/satellite/provision-key":
+			provisions++
+			var body struct {
+				GroupID int64  `json:"group_id"`
+				Usage   string `json:"usage"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.GroupID != 42 || body.Usage != "image" {
+				t.Errorf("自动建 Key 请求不正确: %+v", body)
+			}
+			_, _ = w.Write([]byte(`{"code":0,"data":{"key":"auto-secret","credential":{"id":987654321,"name":"生图组 Key","masked_key":"sk-****cret","group_ids":[42],"group_names":["生图组"],"usages":["image"]}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	userRepo := newFakeUserRepo()
+	users, _, _, _ := newUserSvc(userRepo, nil)
+	secrets := credentialSecrets{}
+	credentialRepo := newCredentialMemoryRepo()
+	credentialRepo.failDefaultsOnce = true
+	credentials := service.NewHualongCredentialService(credentialRepo, secrets, secrets)
+	gateway := service.NewUserGatewayService(&config.Gateway{BaseURL: srv.URL}, secrets, secrets)
+	gateway.SetCredentialService(credentials)
+	selection := service.NewHualongSelectionService(gateway, users, &pendingMemory{values: map[string]string{}}, credentials)
+	id, _, err := selection.PrepareForUsage(context.Background(), "single-use-code", 0, model.HualongUsageImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupID := int64(42)
+	choice := model.HualongKeyChoice{GroupID: &groupID, Usage: model.HualongUsageImage}
+	if _, err := selection.Complete(context.Background(), id, choice, service.ClientMeta{}); err == nil {
+		t.Fatal("首次 StoreSSO 后读取默认值失败应进入可重试路径")
+	}
+	login, err := selection.Complete(context.Background(), id, choice, service.ClientMeta{})
+	if err != nil || login.Token == "" {
+		t.Fatalf("重试应完成登录: login=%+v err=%v", login, err)
+	}
+	if provisions != 1 {
+		t.Fatalf("一次性 token 已消费，自动 provision 只能调用一次: %d", provisions)
+	}
+	if len(userRepo.users) != 1 {
+		t.Fatalf("应创建一个画布用户: %d", len(userRepo.users))
+	}
+	items, err := credentialRepo.ListCredentials(context.Background(), userRepo.users[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ExternalID != "987654321" {
+		t.Fatalf("重试必须复用主站 credential.id 且不能生成重复凭据: %+v", items)
 	}
 }
 

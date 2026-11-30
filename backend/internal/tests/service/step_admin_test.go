@@ -136,6 +136,9 @@ func TestStepExternalBillingSkipsCanvasCreditsAndUsesUserKey(t *testing.T) {
 	if users := billing.resolvedUsers(); len(users) == 0 || users[0] != stepActor {
 		t.Fatalf("试跑应解析操作者华龙 Key：%v", users)
 	}
+	if usages := billing.resolvedUsages(); len(usages) == 0 || usages[0] != model.HualongUsageText {
+		t.Fatalf("试跑文本调用必须使用 text 默认 Key：%v", usages)
+	}
 }
 
 func TestStepCreateTrialCompareUsesCurrentEffective(t *testing.T) {

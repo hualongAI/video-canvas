@@ -132,7 +132,7 @@ func NewAgentBridge(d BridgeDeps) *AgentBridge {
 // UserKeySource 华龙用户密钥源（*service.UserGatewayService 满足），避免 agent 包反向依赖 service 包。
 type UserKeySource interface {
 	UserKeyEnabled() bool
-	ResolveUserKey(ctx context.Context, userID uint64) (string, error)
+	ResolveUserKeyForUsage(ctx context.Context, userID uint64, usage, credentialID string) (string, error)
 }
 
 // resolveModelFor 解析用户调用的模型快照与出网密钥：用户密钥模式必须使用该用户的 user-gwkey；
@@ -167,7 +167,7 @@ func (b *AgentBridge) resolveModelSnapshot(ctx context.Context, userID uint64, m
 		if b.d.UserGW == nil {
 			return nil, "", errcode.ErrAgentModelNA
 		}
-		key, err = b.d.UserGW.ResolveUserKey(ctx, userID)
+		key, err = b.d.UserGW.ResolveUserKeyForUsage(ctx, userID, model.HualongUsageText, "")
 	} else {
 		key, err = b.d.Secrets.Get(ctx, model.ChannelSecretName(snap.Channel.Key))
 	}

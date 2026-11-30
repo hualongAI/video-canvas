@@ -35,12 +35,15 @@ type HualongKeyOptions struct {
 type HualongKeyChoice struct {
 	APIKeyID *int64 `json:"api_key_id,omitempty"`
 	GroupID  *int64 `json:"group_id,omitempty"`
+	Usage    string `json:"usage,omitempty"`
+	Skip     bool   `json:"skip,omitempty"`
 }
 
 // HualongSelectionView 是选择页可见的数据；凭据仅留在服务端。
 type HualongSelectionView struct {
 	User       HualongUser       `json:"user"`
 	LinkMode   bool              `json:"link_mode"`
+	Usage      string            `json:"usage"`
 	KeyOptions HualongKeyOptions `json:"key_options"`
 	ExpiresAt  int64             `json:"expires_at"`
 }

@@ -51,12 +51,14 @@ type fakeUserKeySource struct {
 	enabled bool
 	key     string
 	userID  uint64
+	usage   string
 }
 
 func (s *fakeUserKeySource) UserKeyEnabled() bool { return s.enabled }
 
-func (s *fakeUserKeySource) ResolveUserKey(_ context.Context, userID uint64) (string, error) {
+func (s *fakeUserKeySource) ResolveUserKeyForUsage(_ context.Context, userID uint64, usage, _ string) (string, error) {
 	s.userID = userID
+	s.usage = usage
 	if s.key == "" {
 		return "", errors.New("用户未绑定华龙账号")
 	}

@@ -56,7 +56,7 @@ func (s *GenerationTaskService) Create(ctx context.Context, userID uint64, idemp
 
 	// 4. 用户密钥模式先冻结 Key 版本，再用同一版本校验模型权限；后续排队、重试和轮询都读该版本，
 	//    用户之后换 Key 不会改变已提交任务；缺少快照或权限校验支持时拒绝创建。
-	if err := s.freezeUserSecret(ctx, userID, snap); err != nil {
+	if err := s.freezeUserSecret(ctx, userID, req, snap); err != nil {
 		return nil, err
 	}
 
@@ -91,18 +91,33 @@ func (s *GenerationTaskService) Create(ctx context.Context, userID uint64, idemp
 }
 
 // freezeUserSecret 把当前用户 Key 的版本引用写入任务快照，并用同一凭据验证模型权限。
-func (s *GenerationTaskService) freezeUserSecret(ctx context.Context, userID uint64, snap *provider.Snapshot) error {
+func (s *GenerationTaskService) freezeUserSecret(ctx context.Context, userID uint64, req *model.CreateGenerationTaskReq, snap *provider.Snapshot) error {
 	// 1. 只有外部计费（用户网关模式）需要冻结用户 Key；画布积分模式仍使用渠道 Key。
 	if !externalBilling(s.billing) {
 		return nil
 	}
 
 	// 2. 通过窄接口让用户网关服务先加密保存版本 Key，再把不含明文的稳定名称交给任务快照。
-	snapshotter, ok := s.billing.(userKeySnapshotter)
-	if !ok {
+	usage, ok := model.NormalizeHualongUsage(req.Kind)
+	if req.Kind == "" || !ok {
+		return errcode.ErrHualongUsageInvalid
+	}
+	credentialID := req.CredentialID
+	if credentialID != "" && strings.TrimSpace(credentialID) == "" {
+		return errcode.ErrInvalidParams.WithMsg("credential_id 不能为空白")
+	}
+	var (
+		name string
+		err  error
+	)
+	if snapshotter, supported := s.billing.(userCredentialSnapshotter); supported {
+		name, err = snapshotter.SnapshotCredential(ctx, userID, usage, credentialID)
+	} else if snapshotter, supported := s.billing.(userKeySnapshotter); supported {
+		// 仅兼容旧 fake 和旧部署；生产 UserGatewayService 已实现用途化快照。
+		name, err = snapshotter.SnapshotUserKey(ctx, userID)
+	} else {
 		return errcode.ErrInternal.WithMsg("用户密钥快照不可用，请重新登录后再试")
 	}
-	name, err := snapshotter.SnapshotUserKey(ctx, userID)
 	if err != nil {
 		return err
 	}

@@ -43,6 +43,7 @@ type UserGatewayService struct {
 	secrets provider.SecretResolver
 	setter  AISecretWriter
 	client  *http.Client
+	creds   *HualongCredentialService
 
 	balMu    sync.Mutex
 	balCache map[uint64]balItem
@@ -57,6 +58,11 @@ type AISecretWriter interface {
 func NewUserGatewayService(cfg *config.Gateway, secrets provider.SecretResolver, setter AISecretWriter) *UserGatewayService {
 	return &UserGatewayService{cfg: cfg, secrets: secrets, setter: setter,
 		client: outbound.Client("hualong.satellite", &http.Client{Timeout: 15 * time.Second})}
+}
+
+// SetCredentialService 注入多凭据路由服务；生产装配后 task、Agent 与文本链路都按用途读取默认凭据。
+func (s *UserGatewayService) SetCredentialService(credentials *HualongCredentialService) {
+	s.creds = credentials
 }
 
 // RandomStateHex 生成登录 state（16 字节随机数的十六进制）。
@@ -138,9 +144,29 @@ func (s *UserGatewayService) SnapshotUserKey(ctx context.Context, userID uint64)
 	return name, nil
 }
 
+// SnapshotCredential 按用途冻结指定凭据；未显式指定时只读取该用途默认值，不回退 current alias。
+func (s *UserGatewayService) SnapshotCredential(ctx context.Context, userID uint64, usage, credentialID string) (string, error) {
+	if s.creds == nil {
+		return s.SnapshotUserKey(ctx, userID)
+	}
+	return s.creds.SnapshotSecret(ctx, userID, usage, credentialID)
+}
+
+// ResolveUserKeyForUsage 解密指定用途的默认凭据；多凭据模式未配置该用途时失败关闭。
+func (s *UserGatewayService) ResolveUserKeyForUsage(ctx context.Context, userID uint64, usage, credentialID string) (string, error) {
+	if s.creds == nil {
+		return s.ResolveUserKey(ctx, userID)
+	}
+	return s.creds.ResolveSecret(ctx, userID, usage, credentialID)
+}
+
 // HasUserKey 用户是否已绑定密钥（不取明文）。
 func (s *UserGatewayService) HasUserKey(ctx context.Context, userID uint64) bool {
 	// 1. 能用当前用户名称解析出非空值才视为已保存密钥。
+	if s.creds != nil {
+		view, err := s.creds.List(ctx, userID)
+		return err == nil && len(view.Credentials) > 0
+	}
 	_, err := s.ResolveUserKey(ctx, userID)
 	return err == nil
 }
@@ -149,10 +175,17 @@ func (s *UserGatewayService) HasUserKey(ctx context.Context, userID uint64) bool
 
 // AuthorizeURL 拼浏览器跳转地址（面板登录态 → 授权页 → 带 code 回跳 redirect_uri）。
 func (s *UserGatewayService) AuthorizeURL(state string) string {
+	return s.AuthorizeURLForUsage(state, model.HualongUsageVideo)
+}
+
+// AuthorizeURLForUsage 在旧 video 链接基础上附带 usage，主站据此返回该用途的 Key 候选。
+func (s *UserGatewayService) AuthorizeURLForUsage(state, usage string) string {
+	usage, _ = model.NormalizeHualongUsage(usage)
 	q := url.Values{}
 	q.Set("client_id", s.cfg.AuthClientID)
 	q.Set("redirect_uri", s.cfg.AuthRedirectURI)
 	q.Set("state", state)
+	q.Set("usage", usage)
 	return strings.TrimRight(s.cfg.BaseURL, "/") + "/satellite/authorize?" + q.Encode()
 }
 
@@ -273,7 +306,7 @@ func gatewayChoiceUnavailable(status int, raw []byte) bool {
 func OutboundKeyResolver(u *UserGatewayService, fallback provider.SecretResolver) func(ctx context.Context, snap *provider.Snapshot, userID uint64) (string, error) {
 	return func(ctx context.Context, snap *provider.Snapshot, userID uint64) (string, error) {
 		if u != nil && u.UserKeyEnabled() {
-			return u.ResolveUserKey(ctx, userID)
+			return u.ResolveUserKeyForUsage(ctx, userID, model.HualongUsageText, "")
 		}
 		return fallback.Get(ctx, model.ChannelSecretName(snap.Channel.Key))
 	}
