@@ -156,7 +156,16 @@ describe("AgentComposer：画布能力开关", () => {
       root = createRoot(container);
       root.render(createElement(Host));
     });
-    return { container, unmount: () => act(async () => root.unmount()) };
+    return {
+      container,
+      unmount: async () => {
+        await act(async () => root.unmount());
+        // Tiptap 在卸载后的下一轮定时器里才真正销毁编辑器，等它结束后再还原 DOM 全局。
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        });
+      },
+    };
   }
 
   const has = (container: HTMLElement, label: string) =>

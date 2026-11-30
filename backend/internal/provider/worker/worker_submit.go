@@ -41,7 +41,7 @@ func (w *Worker) submit(ctx context.Context, t *model.GenerationTask, snap *prov
 	cctx, cancel := context.WithTimeout(ctx, submitTimeout(snap, w.opts.OperationTimeout))
 	defer cancel()
 	res, err := w.exec.Submit(cctx, snap, provider.SubmitInput{
-		Task:       taskRef(t, st),
+		Task:       taskRef(t, st, snap),
 		Input:      input,
 		OnPrepared: w.savePrepared(t, st),
 	})
@@ -90,8 +90,12 @@ func submittedState(res *provider.SubmitResult) json.RawMessage {
 }
 
 // submittedRef 是刚提交成功、还没落库的上游任务的引用，用于“提交期间任务被取消”时尽力取消上游。
-func submittedRef(t *model.GenerationTask, providerTaskID string, state json.RawMessage) provider.TaskRef {
-	return provider.TaskRef{ID: t.ID, UserID: t.UserID, UseChannelKey: t.IsTest, ProviderTaskID: providerTaskID, State: state}
+func submittedRef(t *model.GenerationTask, snap *provider.Snapshot, providerTaskID string, state json.RawMessage) provider.TaskRef {
+	ref := provider.TaskRef{ID: t.ID, UserID: t.UserID, UseChannelKey: t.IsTest, ProviderTaskID: providerTaskID, State: state}
+	if snap != nil {
+		ref.UserSecretName = snap.UserSecretName
+	}
+	return ref
 }
 
 // onSubmitted 上游已异步受理：记录上游任务 id 与插件 state，安排第一次查询。
@@ -121,7 +125,7 @@ func (w *Worker) onSubmitted(ctx context.Context, t *model.GenerationTask, snap 
 	if !applied {
 		// 提交期间任务被取消 / 超时了：上游已经产生了任务，尽力取消它，避免白白消耗上游额度
 		log.Warn("提交期间任务已被取消或超时，尽力取消上游任务", zap.String("provider_task_id", pid))
-		w.cancelProvider(ctx, t, snap, submittedRef(t, pid, state))
+		w.cancelProvider(ctx, t, snap, submittedRef(t, snap, pid, state))
 		return
 	}
 	log.Info("任务已提交给上游", zap.String("provider_task_id", pid))
@@ -159,7 +163,7 @@ func (w *Worker) onImmediate(ctx context.Context, t *model.GenerationTask, snap 
 	if !applied {
 		log.Warn("提交期间任务已被取消或超时，丢弃即时结果", zap.String("provider_task_id", pid))
 		if pid != "" {
-			w.cancelProvider(ctx, t, snap, submittedRef(t, pid, state))
+			w.cancelProvider(ctx, t, snap, submittedRef(t, snap, pid, state))
 		}
 		return
 	}

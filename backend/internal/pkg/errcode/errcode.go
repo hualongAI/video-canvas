@@ -141,17 +141,19 @@ var (
 
 // 用户管理与注册 53xxx
 var (
-	ErrRegisterClosed        = New(53001, "暂未开放注册", http.StatusForbidden)
-	ErrEmailExists           = New(53002, "该邮箱已注册", http.StatusConflict)
-	ErrCodeInvalid           = New(53003, "验证码错误或已过期", http.StatusBadRequest)
-	ErrAccountDisabled       = New(53004, "账号已被停用，请联系管理员", http.StatusForbidden)
-	ErrCreditAdjustInvalid   = New(53005, "积分调整不合法", http.StatusBadRequest)   // 原因写进 Msg
-	ErrSMTPInvalid           = New(53006, "邮件服务配置不合法", http.StatusBadRequest) // 原因写进 Msg
-	ErrSMTPSendFailed        = New(53007, "邮件发送失败", http.StatusBadGateway)    // 原因写进 Msg（已脱敏）
-	ErrSMTPNotConfigured     = New(53008, "邮件服务未配置", http.StatusConflict)
-	ErrHualongCanvasBound    = New(53009, "该画布账号已绑定其他华龙账号", http.StatusConflict)
-	ErrHualongAlreadyLinked  = New(53010, "该华龙账号已关联另一个画布账号，请联系客服处理", http.StatusConflict)
-	ErrUserGatewayKeyInvalid = New(53011, "华龙密钥已失效，请重新用华龙账号登录", http.StatusUnauthorized)
+	ErrRegisterClosed           = New(53001, "暂未开放注册", http.StatusForbidden)
+	ErrEmailExists              = New(53002, "该邮箱已注册", http.StatusConflict)
+	ErrCodeInvalid              = New(53003, "验证码错误或已过期", http.StatusBadRequest)
+	ErrAccountDisabled          = New(53004, "账号已被停用，请联系管理员", http.StatusForbidden)
+	ErrCreditAdjustInvalid      = New(53005, "积分调整不合法", http.StatusBadRequest)   // 原因写进 Msg
+	ErrSMTPInvalid              = New(53006, "邮件服务配置不合法", http.StatusBadRequest) // 原因写进 Msg
+	ErrSMTPSendFailed           = New(53007, "邮件发送失败", http.StatusBadGateway)    // 原因写进 Msg（已脱敏）
+	ErrSMTPNotConfigured        = New(53008, "邮件服务未配置", http.StatusConflict)
+	ErrHualongSelectionExpired  = New(53012, "Key 选择已过期或已完成，请重新授权", http.StatusGone)
+	ErrHualongChoiceUnavailable = New(53013, "该 Key 已被其他应用使用，请选择其他 Key 或自动创建", http.StatusConflict)
+	ErrHualongCanvasBound       = New(53009, "该画布账号已绑定其他华龙账号", http.StatusConflict)
+	ErrHualongAlreadyLinked     = New(53010, "该华龙账号已关联另一个画布账号，请联系客服处理", http.StatusConflict)
+	ErrUserGatewayKeyInvalid    = New(53011, "华龙密钥已失效，请重新用华龙账号登录", http.StatusUnauthorized)
 )
 
 // 登录页展示 54xxx

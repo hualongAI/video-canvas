@@ -23,7 +23,7 @@ func (w *Worker) poll(ctx context.Context, t *model.GenerationTask, snap *provid
 	st := w.providerState(t)
 	cctx, cancel := context.WithTimeout(ctx, w.opts.OperationTimeout)
 	defer cancel()
-	res, err := w.exec.Query(cctx, snap, taskRef(t, st))
+	res, err := w.exec.Query(cctx, snap, taskRef(t, st, snap))
 	if err != nil {
 		w.onPollError(ctx, t, snap, err)
 		return

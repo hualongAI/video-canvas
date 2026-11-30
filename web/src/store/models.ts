@@ -15,55 +15,95 @@ const EMPTY: ModelsEntry = { status: "idle", models: [], loadedAt: 0 };
 export const MODELS_TTL = 5 * 60 * 1000;
 
 type ModelsState = {
+  /** 按模型类型缓存的清单 */
   byKind: Record<string, ModelsEntry>;
   /** 加载某种类的模型清单；缓存新鲜时不发请求，force 强制刷新 */
   load: (kind: string, force?: boolean) => Promise<void>;
+  /** 强制刷新已经加载过的全部模型类型；返回是否全部成功，切换计费 Key 后使用 */
+  reloadAll: () => Promise<boolean>;
 };
 
-const inflight = new Map<string, Promise<void>>();
+type InflightEntry = {
+  /** 请求所属的缓存代际 */
+  generation: number;
+  /** 当前代际下该类型的请求 */
+  promise: Promise<void>;
+};
 
-export const useModelsStore = create<ModelsState>((set, get) => ({
-  byKind: {},
+const inflight = new Map<string, InflightEntry>();
+let generation = 0;
 
-  load: (kind, force = false) => {
+export const useModelsStore = create<ModelsState>((set, get) => {
+  const startLoad = (kind: string, force: boolean, replaceOnError: boolean) => {
     const current = get().byKind[kind] ?? EMPTY;
     const fresh = current.status === "ready" && Date.now() - current.loadedAt < MODELS_TTL;
     if (!force && fresh) return Promise.resolve();
     const pending = inflight.get(kind);
-    if (pending) return pending;
+    if (pending?.generation === generation) return pending.promise;
 
     // 已有清单时后台刷新不切回 loading，免得节点闪一下「加载中」
-    if (current.status !== "ready") {
+    if (replaceOnError || current.status !== "ready") {
       set({
-        byKind: { ...get().byKind, [kind]: { ...current, status: "loading" } },
+        byKind: {
+          ...get().byKind,
+          [kind]: { status: "loading", models: [], loadedAt: 0 },
+        },
       });
     }
+    const requestGeneration = generation;
+    const entry = { generation: requestGeneration, promise: Promise.resolve() };
     const task = getModels(kind)
       .then((models) =>
-        set({
-          byKind: {
-            ...get().byKind,
-            [kind]: { status: "ready", models, loadedAt: Date.now() },
-          },
-        }),
+        requestGeneration === generation
+          ? set({
+              byKind: {
+                ...get().byKind,
+                [kind]: { status: "ready", models, loadedAt: Date.now() },
+              },
+            })
+          : undefined,
       )
       .catch(() => {
+        if (requestGeneration !== generation) return;
         const latest = get().byKind[kind] ?? EMPTY;
-        // 之前成功过的清单继续用，别因为一次刷新失败把节点全判成「已下线」
+        // 同 Key 的后台刷新失败保留旧清单；切换 Key 的替换刷新失败必须清空，
+        // 否则旧 Key 有权限的模型会继续显示。
         set({
           byKind: {
             ...get().byKind,
             [kind]: {
-              ...latest,
-              status: latest.models.length > 0 ? "ready" : "error",
+              status: replaceOnError || latest.models.length === 0 ? "error" : "ready",
+              models: replaceOnError ? [] : latest.models,
+              loadedAt: replaceOnError ? 0 : latest.loadedAt,
             },
           },
         });
       })
       .finally(() => {
-        inflight.delete(kind);
+        if (inflight.get(kind) === entry) inflight.delete(kind);
       });
-    inflight.set(kind, task);
+    entry.promise = task;
+    inflight.set(kind, entry);
     return task;
-  },
-}));
+  };
+
+  return {
+    byKind: {},
+
+    load: (kind, force = false) => startLoad(kind, force, false),
+
+    reloadAll: () => {
+      const kinds = Object.keys(get().byKind);
+      generation += 1;
+      inflight.clear();
+      set({
+        byKind: Object.fromEntries(
+          kinds.map((kind) => [kind, { status: "loading", models: [], loadedAt: 0 }]),
+        ),
+      });
+      return Promise.all(kinds.map((kind) => startLoad(kind, true, true))).then(() =>
+        kinds.every((kind) => get().byKind[kind]?.status === "ready"),
+      );
+    },
+  };
+});

@@ -355,7 +355,8 @@ func NewApp(cfg *config.Config) (*App, error) {
 		agentProxy.WithRoleLookup(roleLookup)
 	}
 	userHandler := handler.NewUserHandler(userSvc)
-	userHandler.SetUserGateway(userGW, rdb) // 华龙账号（卫星授权）登录与余额
+	userHandler.SetHualongSelection(service.NewHualongSelectionService(userGW, userSvc, cache.NewHualongSelectionStore(rdb)))
+	userHandler.SetUserGateway(userGW, cache.NewHualongStateStore(rdb)) // 华龙账号（卫星授权）登录与余额
 
 	engineHTTP := router.New(cfg.Server.Mode, cfg.JWT.Secret, router.Handlers{
 		PricingSettings: handler.NewPricingSettingsHandler(pricingSvc),
@@ -395,7 +396,7 @@ func NewApp(cfg *config.Config) (*App, error) {
 			Assets: assetRepo, Canvases: canvasProjectRepo, Views: assetSvc,
 		})),
 		Files:        handler.NewFilesHandler(assetSvc),
-		AIModel:      handler.NewAIModelHandler(aiCfgSvc),
+		AIModel:      handler.NewAIModelHandler(aiCfgSvc, userGW),
 		AdminAI:      handler.NewAdminAIHandler(aiCfgSvc),
 		AdminCatalog: handler.NewAdminCatalogHandler(service.NewAICatalogService(aiChannelSvc, aiPluginSvc, aiCfgSvc)),
 		AdminPlugin:  handler.NewAdminPluginHandler(aiPluginSvc),

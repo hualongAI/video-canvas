@@ -1,4 +1,11 @@
 import service from "@/utils/requests/service";
+import type {
+  BackendHualongLoginDto,
+  BackendHualongSelectionDto,
+  HualongKeyChoice,
+  HualongLoginSession,
+  HualongSelection,
+} from "./type";
 
 /** 登录请求参数 */
 export interface LoginRequest {
@@ -87,12 +94,82 @@ export const getAuthConfig = async () =>
 export const hualongStart = () => service.get<{ authorize_url: string }>("/auth/hualong/start");
 
 /**
- * 华龙账号登录回调：授权码换画布会话（登录即完成）
- * @param data 华龙授权回调带回的一次性 code 与 state
- * @returns 新画布会话令牌
+ * 华龙待选数据映射：后端 snake_case 与数字 id 只在 API 层转换
+ * @param raw 后端原始待选数据
+ * @returns 页面使用的 camelCase 待选数据
  */
-export const hualongCallback = (data: { code: string; state: string }) =>
-  service.post<LoginResponse>("/auth/hualong/callback", data);
+export const mapHualongSelection = (raw: BackendHualongSelectionDto): HualongSelection => ({
+  user: {
+    id: String(raw.user.id),
+    email: raw.user.email,
+    username: raw.user.username,
+    role: raw.user.role,
+  },
+  linkMode: raw.link_mode === true,
+  keyOptions: {
+    apiKeys: (raw.key_options.api_keys ?? []).map((item) => ({
+      id: String(item.id),
+      name: item.name,
+      maskedKey: item.masked_key,
+      groupIds:
+        item.group_ids && item.group_ids.length > 0
+          ? item.group_ids.map(String)
+          : item.group_id === null || item.group_id === undefined
+            ? []
+            : [String(item.group_id)],
+      groupNames:
+        item.group_names && item.group_names.length > 0
+          ? item.group_names
+          : item.group_name
+            ? [item.group_name]
+            : [],
+    })),
+    groups: (raw.key_options.groups ?? []).map((item) => ({
+      id: String(item.id),
+      name: item.name,
+    })),
+  },
+  expiresAt: raw.expires_at,
+});
+
+/**
+ * 华龙账号登录回调：兑换授权码并建立短期待选状态
+ * @param data 华龙授权回调带回的一次性 code 与 state
+ * @returns 当前身份与可选 Key
+ */
+export const hualongCallback = async (data: { code: string; state: string }) =>
+  mapHualongSelection(
+    await service.post<BackendHualongSelectionDto>("/auth/hualong/callback", data),
+  );
+
+/**
+ * 读取当前浏览器 cookie 对应的华龙待选状态
+ * @returns 当前身份与可选 Key
+ */
+export const getHualongSelection = async () =>
+  mapHualongSelection(await service.get<BackendHualongSelectionDto>("/auth/hualong/selection"));
+
+/**
+ * 使用已有 Key 或自动创建分组完成华龙登录/绑定
+ * @param choice 已有 Key id 或自动创建分组 id
+ * @returns 画布会话；绑定模式下调用方保留旧会话
+ */
+export const completeHualongSelection = async (
+  choice: HualongKeyChoice,
+): Promise<HualongLoginSession> => {
+  const raw = await service.post<BackendHualongLoginDto>(
+    "/auth/hualong/selection/complete",
+    "apiKeyId" in choice
+      ? { api_key_id: Number(choice.apiKeyId) }
+      : { group_id: Number(choice.groupId) },
+  );
+  return {
+    token: raw.token,
+    expireAt: raw.expire_at,
+    role: raw.role,
+    linkMode: raw.link_mode === true,
+  };
+};
 
 /**
  * 发送注册验证码（同邮箱 60 秒内限一次）

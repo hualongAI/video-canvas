@@ -191,3 +191,55 @@ func TestClient_CallPurposeFromContextWins(t *testing.T) {
 		t.Errorf("业务声明的调用优先：%v", c)
 	}
 }
+
+func TestSatelliteClientNeverLogsCredentials(t *testing.T) {
+	readApp, readPayload := logFiles(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"access_token":"test-satellite-private","key":"test-api-private"}}`))
+	}))
+	defer srv.Close()
+	client := outbound.Client("hualong.satellite", &http.Client{})
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/api/v1/satellite/token", strings.NewReader(`{"client_secret":"test-client-private","code":"test-code-private"}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	payload := readPayload()
+	if len(payload) != 0 {
+		t.Fatal("卫星授权包含令牌与Key，禁止写 payload 全文日志")
+	}
+	if len(extCalls(readApp())) != 1 {
+		t.Fatal("应保留不含凭据的调用状态观测")
+	}
+}
+
+type privateErrorTransport struct{}
+
+func (privateErrorTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("test-private-transport-secret")
+}
+
+func TestSatelliteTransportFailureDoesNotLogErrorText(t *testing.T) {
+	readApp, readPayload := logFiles(t)
+	client := outbound.Client("hualong.satellite", &http.Client{Transport: privateErrorTransport{}})
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://example.test/api/v1/satellite/key-options", nil)
+	resp, err := client.Do(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("预期transport失败")
+	}
+	app, _ := json.Marshal(readApp())
+	if bytes.Contains(app, []byte("test-private-transport-secret")) {
+		t.Fatal("敏感出站错误不能把底层错误正文写app.log")
+	}
+	if len(readPayload()) != 0 {
+		t.Fatal("敏感出站错误不能写payload.log")
+	}
+}

@@ -54,13 +54,19 @@ func (s *GenerationTaskService) Create(ctx context.Context, userID uint64, idemp
 		return nil, err
 	}
 
-	// 4. 按 capabilities 校验并规范化输入，再校验参考素材都属于当前用户
+	// 4. 用户密钥模式先冻结 Key 版本，再用同一版本校验模型权限；后续排队、重试和轮询都读该版本，
+	//    用户之后换 Key 不会改变已提交任务；缺少快照或权限校验支持时拒绝创建。
+	if err := s.freezeUserSecret(ctx, userID, snap); err != nil {
+		return nil, err
+	}
+
+	// 5. 按 capabilities 校验并规范化输入，再校验参考素材都属于当前用户
 	input, err := s.prepareInput(ctx, userID, snap, req.Input)
 	if err != nil {
 		return nil, err
 	}
 
-	// 5. 生成数量必须与节点数一致；计价（每个任务的积分）在拆分前算，生成数量参数本身不交给插件
+	// 6. 生成数量必须与节点数一致；计价（每个任务的积分）在拆分前算，生成数量参数本身不交给插件
 	caps := snap.Model.Capabilities
 	n := modelcfg.FanoutCount(caps, input)
 	if n != len(nodes) {
@@ -74,7 +80,7 @@ func (s *GenerationTaskService) Create(ctx context.Context, userID uint64, idemp
 		delete(input, name)
 	}
 
-	// 6. 按节点顺序逐个创建
+	// 7. 按节点顺序逐个创建
 	errs, err := s.createAll(ctx, userID, idempotencyKey, nodes, existing, func() *model.GenerationTask {
 		return &model.GenerationTask{UserID: userID, Credits: one}
 	}, req, snap, input, n)
@@ -82,6 +88,38 @@ func (s *GenerationTaskService) Create(ctx context.Context, userID uint64, idemp
 		return nil, err
 	}
 	return taskItems(nodes, existing, errs), nil
+}
+
+// freezeUserSecret 把当前用户 Key 的版本引用写入任务快照，并用同一凭据验证模型权限。
+func (s *GenerationTaskService) freezeUserSecret(ctx context.Context, userID uint64, snap *provider.Snapshot) error {
+	// 1. 只有外部计费（用户网关模式）需要冻结用户 Key；画布积分模式仍使用渠道 Key。
+	if !externalBilling(s.billing) {
+		return nil
+	}
+
+	// 2. 通过窄接口让用户网关服务先加密保存版本 Key，再把不含明文的稳定名称交给任务快照。
+	snapshotter, ok := s.billing.(userKeySnapshotter)
+	if !ok {
+		return errcode.ErrInternal.WithMsg("用户密钥快照不可用，请重新登录后再试")
+	}
+	name, err := snapshotter.SnapshotUserKey(ctx, userID)
+	if err != nil {
+		return err
+	}
+
+	// 3. 只接受当前用户命名空间下的版本名，防止误把 current alias、渠道 Key 或其他用户凭证写进快照。
+	prefix := fmt.Sprintf("user-gwkey:%d:", userID)
+	if !strings.HasPrefix(name, prefix) || len(name) == len(prefix) {
+		return errcode.ErrInternal.WithMsg("用户密钥快照格式异常，请重新登录后再试")
+	}
+	snap.UserSecretName = name
+
+	// 4. 列表过滤不能替代创建时鉴权；拒绝缺少权限校验的适配器，确保不能绕过目录直接提交模型。
+	validator, ok := s.billing.(userModelValidator)
+	if !ok {
+		return errcode.ErrInternal.WithMsg("用户模型权限校验不可用，请稍后重试")
+	}
+	return validator.ValidateUserModel(ctx, userID, snap)
 }
 
 // createAll 按节点顺序逐个创建任务，结果写回 existing：已存在的原样保留，其余各自冻结。

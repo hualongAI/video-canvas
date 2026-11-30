@@ -24,8 +24,11 @@ type MeState = {
   me: MeDto | null;
   /** 加载状态；失败时保留上一次成功的 me */
   status: MeStatus;
-  /** 拉最新资料：登录后进入应用和启动时各拉一次；同一时刻多处触发只发一次请求 */
-  fetchMe: () => Promise<void>;
+  /**
+   * 拉最新资料：登录后进入应用和启动时各拉一次；普通调用复用同代际请求，
+   * force 会开启新代际，避免登录切换账号时复用旧用户的在途请求。
+   */
+  fetchMe: (force?: boolean) => Promise<boolean>;
   /** 用接口返回的新资料替换，侧栏、画布右上角、身份卡同步刷新 */
   setMe: (me: MeDto) => void;
   /** 改昵称；失败抛 ApiError，全局 toast 已由拦截器弹出 */
@@ -42,25 +45,36 @@ type MeState = {
  */
 export function createMeStore(overrides: Partial<MeApi> = {}) {
   const api: MeApi = { getMe, patchMe, uploadAvatar, deleteAvatar, ...overrides };
-  let inflight: Promise<void> | null = null;
+  let generation = 0;
+  let inflight: { generation: number; promise: Promise<boolean> } | null = null;
 
   return create<MeState>((set) => ({
     me: null,
     status: "idle",
-    fetchMe: () => {
-      inflight ??= (async () => {
+    fetchMe: (force = false) => {
+      if (force) generation += 1;
+      const requestGeneration = generation;
+      if (!force && inflight?.generation === requestGeneration) return inflight.promise;
+
+      const promise = (async () => {
         set((state) => ({ status: state.me ? state.status : "loading" }));
         try {
           const me = await api.getMe();
+          if (requestGeneration !== generation) return false;
           set({ me, status: "ready" });
           useBillingStore.getState().setHualongBound(me.hualongBound);
+          return true;
         } catch {
-          set({ status: "error" });
-        } finally {
-          inflight = null;
+          if (requestGeneration === generation) set({ status: "error" });
+          return false;
         }
       })();
-      return inflight;
+      const entry = { generation: requestGeneration, promise };
+      inflight = entry;
+      void promise.finally(() => {
+        if (inflight === entry) inflight = null;
+      });
+      return promise;
     },
     setMe: (me) => {
       set({ me, status: "ready" });

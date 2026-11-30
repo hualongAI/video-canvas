@@ -15,11 +15,19 @@ const ME: MeDto = {
   hualongBound: false,
 };
 
+const deferred = <T>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((onResolve) => {
+    resolve = onResolve;
+  });
+  return { promise, resolve };
+};
+
 describe("当前用户 store", () => {
   test("fetchMe 成功后写入 me，状态为 ready", async () => {
     const store = createMeStore({ getMe: async () => ME });
     expect(store.getState().status).toBe("idle");
-    await store.getState().fetchMe();
+    expect(await store.getState().fetchMe()).toBe(true);
     expect(store.getState().me).toEqual(ME);
     expect(store.getState().status).toBe("ready");
   });
@@ -44,9 +52,9 @@ describe("当前用户 store", () => {
         return ME;
       },
     });
-    await store.getState().fetchMe();
+    expect(await store.getState().fetchMe()).toBe(true);
     fail = true;
-    await store.getState().fetchMe();
+    expect(await store.getState().fetchMe()).toBe(false);
     expect(store.getState().me).toEqual(ME);
     expect(store.getState().status).toBe("error");
   });
@@ -55,6 +63,34 @@ describe("当前用户 store", () => {
     const store = createMeStore({ getMe: async () => ME });
     store.getState().setMe({ ...ME, nickname: "林间" });
     expect(store.getState().me?.nickname).toBe("林间");
+    expect(store.getState().status).toBe("ready");
+  });
+
+  test("force 开启新代际，旧账号请求晚返回不能覆盖或清理新请求", async () => {
+    const oldRequest = deferred<MeDto>();
+    const newRequest = deferred<MeDto>();
+    let calls = 0;
+    const store = createMeStore({
+      getMe: async () => {
+        calls += 1;
+        return calls === 1 ? oldRequest.promise : newRequest.promise;
+      },
+    });
+
+    const oldLoad = store.getState().fetchMe();
+    const freshLoad = store.getState().fetchMe(true);
+    expect(calls).toBe(2);
+
+    const joinedFreshLoad = store.getState().fetchMe();
+    expect(calls).toBe(2);
+
+    oldRequest.resolve({ ...ME, id: "1", username: "旧账号" });
+    expect(await oldLoad).toBe(false);
+    expect(store.getState().me).toBeNull();
+
+    newRequest.resolve({ ...ME, id: "2", username: "新账号" });
+    await Promise.all([freshLoad, joinedFreshLoad]);
+    expect(store.getState().me?.username).toBe("新账号");
     expect(store.getState().status).toBe("ready");
   });
 });

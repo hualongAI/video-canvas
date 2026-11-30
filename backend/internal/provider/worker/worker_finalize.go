@@ -74,7 +74,7 @@ func (w *Worker) finalOutputs(ctx context.Context, t *model.GenerationTask, snap
 // queryOutputs 重新查询一次上游拿产物地址。
 func (w *Worker) queryOutputs(ctx context.Context, t *model.GenerationTask, snap *provider.Snapshot) ([]provider.Output, bool) {
 	qctx, qcancel := context.WithTimeout(ctx, w.opts.OperationTimeout)
-	res, err := w.exec.Query(qctx, snap, taskRef(t, w.providerState(t)))
+	res, err := w.exec.Query(qctx, snap, taskRef(t, w.providerState(t), snap))
 	qcancel()
 	if err != nil {
 		switch {

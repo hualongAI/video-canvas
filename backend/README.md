@@ -92,6 +92,19 @@ docker compose logs agent plugin-runner | grep '<编号>'
 
 所有登录后的接口都经过 `JWTAuth` → `RequireActive`：账号被停用返回 403 / 53004，token 的 `token_version` 与用户当前值不符返回 401。用户状态走 Redis 缓存（`user:<id>`，无 Redis 直接查库），`RequireAdmin` / `RequireSuperAdmin` 的角色查询与它共用同一套。原先的 `GET /users`、`GET /users/:id` 已删除。
 
+华龙登录与 Key 选择接口（完整两端契约见 [华龙卫星授权与 Key 选择](../docs/plans/hualong-satellite-contract.md)）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | /api/v1/auth/hualong/start | 创建绑定浏览器的 state，返回华龙授权地址 |
+| POST | /api/v1/auth/hualong/callback | `{code,state}` → `{user,link_mode,key_options,expires_at}`；仅准备待选状态，不创建账号或 Key |
+| GET | /api/v1/auth/hualong/selection | 用 HttpOnly Cookie 恢复脱敏待选状态；不返回卫星 token 或 Key |
+| POST | /api/v1/auth/hualong/selection/complete | `{api_key_id}` 或 `{group_id}` → `{token,expire_at,role,link_mode}`；只能选一个正整数；确认成功才完成登录 |
+| POST | /api/v1/me/hualong/bind | 当前画布会话发起绑定或更换 Key，绑定目标记录在服务端 state 中 |
+| GET | /api/v1/me/hualong/balance | 查询华龙账户余额 |
+
+开启华龙用户 Key 模式后，只允许华龙登录，`GET /api/v1/models` 返回当前 Key 的 `/v1/models` 与画布已上架且协议可用模型的交集，按快照 `upstream_model` 匹配。生成任务创建时用冻结 Key 再次校验模型权限，排队、重试、查询和取消使用同一版本凭据；凭据缺失时明确失败。费用由华龙结算，画布不扣本地积分。
+
 | 方法                | 路径                                                  | 说明                                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | GET                 | /health                                               | 健康检查（数据库、Redis、版本信息）                                                                                                                                                                                                                                                                                                                                                |

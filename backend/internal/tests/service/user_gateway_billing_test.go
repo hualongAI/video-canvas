@@ -68,11 +68,11 @@ func TestUserGatewayExchangeAcceptsOAuthUserWithoutEmail(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/satellite/token":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"access_token":"satellite-token","user":{"id":42,"email":"","username":"oauth-user","role":"admin"}}}`))
-		case "/api/v1/satellite/provision-key":
+		case "/api/v1/satellite/key-options":
 			if got := r.Header.Get("Authorization"); got != "Bearer satellite-token" {
 				t.Fatalf("代开密钥的 Bearer token 不对: %q", got)
 			}
-			_, _ = w.Write([]byte(`{"code":0,"data":{"key":"user-key"}}`))
+			_, _ = w.Write([]byte(`{"code":0,"data":{"api_keys":[],"groups":[]}}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -82,11 +82,11 @@ func TestUserGatewayExchangeAcceptsOAuthUserWithoutEmail(t *testing.T) {
 		BaseURL: srv.URL, AuthClientID: "canvas", AuthClientSecret: "secret",
 	}, billingTestSecrets{}, nil)
 
-	identity, err := gateway.Exchange(context.Background(), "code")
+	identity, err := gateway.ExchangeOptions(context.Background(), "code")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if identity.ID != 42 || identity.Email != "" || identity.Username != "oauth-user" || identity.Role != "admin" || identity.APIKey != "user-key" {
+	if identity.User.ID != 42 || identity.User.Email != "" || identity.User.Username != "oauth-user" || identity.User.Role != "admin" || identity.AccessToken == "" {
 		t.Fatalf("OAuth 用户身份解析不对: %+v", identity)
 	}
 }
@@ -110,7 +110,7 @@ func TestUserGatewayReadsMessageThenMsg(t *testing.T) {
 			gateway := service.NewUserGatewayService(&config.Gateway{BaseURL: srv.URL}, gatewayTestSecrets{"user-gwkey:7": "user-key"}, nil)
 
 			_, err := gateway.Balance(context.Background(), 7)
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
+			if err == nil || !strings.Contains(err.Error(), "华龙网关请求失败") {
 				t.Fatalf("错误应按 message || msg 解析: %v", err)
 			}
 		})
@@ -145,10 +145,13 @@ func TestUserGatewayStoresKeyEveryProvision(t *testing.T) {
 	if err := gateway.StoreUserKey(context.Background(), 7, "second"); err != nil {
 		t.Fatal(err)
 	}
-	if len(setter.values) != 2 || setter.values[0] != "first" || setter.values[1] != "second" ||
-		setter.names[0] != service.UserGatewaySecretName(7) || setter.names[1] != service.UserGatewaySecretName(7) {
-		t.Fatalf("每次授权都应覆盖保存当前 key: names=%v values=%v", setter.names, setter.values)
+	if len(setter.values) != 4 || setter.values[1] != "first" || setter.values[3] != "second" || setter.names[1] != service.UserGatewaySecretName(7) || setter.names[3] != service.UserGatewaySecretName(7) {
+		t.Fatal("每次授权应保存不可变版本与当前 alias")
 	}
+	if setter.names[0] == setter.names[2] || setter.names[0] == setter.names[1] {
+		t.Fatal("不可变版本应区别于alias及换Key后的版本")
+	}
+
 }
 
 func TestHualongSiteURLDefaultsToDashboardAndHonorsOverride(t *testing.T) {

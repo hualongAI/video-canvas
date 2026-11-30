@@ -13,6 +13,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
+
+	"video-canvas/internal/cache"
 	"video-canvas/internal/config"
 	"video-canvas/internal/handler"
 	"video-canvas/internal/middleware"
@@ -105,6 +107,9 @@ func (r *hualongHandlerRepo) Update(_ context.Context, id uint64, fields map[str
 	user, ok := r.users[id]
 	if !ok {
 		return repository.ErrNotFound
+	}
+	if role, ok := fields["role"].(string); ok {
+		user.Role = role
 	}
 	if idValue, ok := fields["hualong_user_id"].(int64); ok {
 		user.HualongUserID = &idValue
@@ -238,6 +243,8 @@ func newHualongHandlerEnv(t *testing.T) *hualongHandlerEnv {
 		switch r.URL.Path {
 		case "/api/v1/satellite/token":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"access_token":"satellite-token","user":{"id":42,"email":"owner@example.test","username":"owner","role":"admin"}}}`))
+		case "/api/v1/satellite/key-options":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"api_keys":[{"id":9,"name":"已有","masked_key":"***1234","group_id":2,"group_name":"可用组"}],"groups":[{"id":2,"name":"可用组"}]}}`))
 		case "/api/v1/satellite/provision-key":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"key":"fresh-user-key"}}`))
 		default:
@@ -259,6 +266,7 @@ func newHualongHandlerEnv(t *testing.T) *hualongHandlerEnv {
 	h := handler.NewUserHandler(userSvc)
 	h.SetUserGateway(gateway, nil)
 	h.SetHualongStateStore(state)
+	h.SetHualongSelection(service.NewHualongSelectionService(gateway, userSvc, &handlerPendingMemory{values: map[string]string{}}))
 	return &hualongHandlerEnv{handler: h, repo: repo, state: state, writer: writer}
 }
 
@@ -300,7 +308,7 @@ func TestHualongCallbackRejectsStateFromAnotherBrowser(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", DialTimeout: time.Millisecond, MaxRetries: -1})
 	t.Cleanup(func() { _ = rdb.Close() })
 	h := handler.NewUserHandler(nil)
-	h.SetUserGateway(service.NewUserGatewayService(&config.Gateway{BaseURL: "https://example.test", AuthClientID: "client", AuthClientSecret: "secret", AuthRedirectURI: "https://canvas.example.test/login/hualong"}, nil, nil), rdb)
+	h.SetUserGateway(service.NewUserGatewayService(&config.Gateway{BaseURL: "https://example.test", AuthClientID: "client", AuthClientSecret: "secret", AuthRedirectURI: "https://canvas.example.test/login/hualong"}, nil, nil), cache.NewHualongStateStore(rdb))
 	r := gin.New()
 	r.POST("/callback", h.HualongCallback)
 	req := httptest.NewRequest(http.MethodPost, "/callback", strings.NewReader(`{"code":"code","state":"other-browser-state"}`))
@@ -370,13 +378,15 @@ func TestHualongLinkCallbackUsesTargetCanvasSessionAndReprovisionsKey(t *testing
 	}
 	engine := gin.New()
 	engine.POST("/callback", env.handler.HualongCallback)
+	engine.POST("/complete", env.handler.HualongSelectionComplete)
+	engine.GET("/selection", env.handler.HualongSelection)
 	req := httptest.NewRequest(http.MethodPost, "/callback", strings.NewReader(`{"code":"one-time-code","state":"browser-state"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(&http.Cookie{Name: "__Host-hualong_state", Value: "browser-state"})
 
-	resp := serveHualongHandler(t, engine, req)
+	resp := callbackThenComplete(t, engine, req)
 	if resp.status != http.StatusOK || resp.code != 0 {
-		t.Fatalf("绑定回调失败: %s", resp.raw)
+		t.Fatalf("绑定选择失败: %s", resp.raw)
 	}
 	var login model.LoginView
 	_ = json.Unmarshal(resp.data, &login)
@@ -401,11 +411,13 @@ func TestHualongLinkCallbackReturnsBusinessConflict(t *testing.T) {
 	env.state.values["hualong:state:browser-state"] = `{"browser":"browser-state","link_user_id":` + itoa(target.ID) + `}`
 	engine := gin.New()
 	engine.POST("/callback", env.handler.HualongCallback)
+	engine.POST("/complete", env.handler.HualongSelectionComplete)
+	engine.GET("/selection", env.handler.HualongSelection)
 	req := httptest.NewRequest(http.MethodPost, "/callback", strings.NewReader(`{"code":"one-time-code","state":"browser-state"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(&http.Cookie{Name: "__Host-hualong_state", Value: "browser-state"})
 
-	resp := serveHualongHandler(t, engine, req)
+	resp := callbackThenComplete(t, engine, req)
 	if resp.status != http.StatusConflict || resp.code != errcode.ErrHualongCanvasBound.Code || resp.msg != errcode.ErrHualongCanvasBound.Msg {
 		t.Fatalf("绑定冲突应按业务错误返回: %s", resp.raw)
 	}
@@ -469,4 +481,84 @@ func itoa(v uint64) string {
 		v /= 10
 	}
 	return string(buf[i:])
+}
+
+type handlerPendingMemory struct {
+	mu     sync.Mutex
+	values map[string]string
+}
+
+func (s *handlerPendingMemory) Save(_ context.Context, id, value string, _ time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.values[id] = value
+	return nil
+}
+func (s *handlerPendingMemory) Load(_ context.Context, id string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.values[id], nil
+}
+func (s *handlerPendingMemory) Take(_ context.Context, id string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := s.values[id]
+	delete(s.values, id)
+	return v, nil
+}
+
+func callbackThenComplete(t *testing.T, engine *gin.Engine, req *http.Request) hualongHandlerResp {
+	t.Helper()
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	var cookie *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "__Host-hualong_selection" {
+			cookie = c
+		}
+	}
+	if cookie == nil || !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge > 300 {
+		t.Fatalf("回调必须设置短期安全 selection Cookie: %s", w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "satellite-token") || strings.Contains(w.Body.String(), "fresh-user-key") || strings.Contains(w.Body.String(), `"token":`) {
+		t.Fatal("确认前不得返回任何凭据")
+	}
+	readReq := httptest.NewRequest(http.MethodGet, "/selection", http.NoBody)
+	readReq.AddCookie(cookie)
+	readResp := serveHualongHandler(t, engine, readReq)
+	if readResp.status != http.StatusOK || !strings.Contains(readResp.raw, `"masked_key":"***1234"`) {
+		t.Fatalf("GET 应返回可选Key并且不消费会话: %s", readResp.raw)
+	}
+	complete := httptest.NewRequest(http.MethodPost, "/complete", strings.NewReader(`{"api_key_id":9}`))
+	complete.Header.Set("Content-Type", "application/json")
+	complete.AddCookie(cookie)
+	return serveHualongHandler(t, engine, complete)
+}
+
+func TestHualongSelectionEndpointsRejectMissingCookieAndInvalidChoices(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	env := newHualongHandlerEnv(t)
+	r := gin.New()
+	r.GET("/selection", env.handler.HualongSelection)
+	r.POST("/complete", env.handler.HualongSelectionComplete)
+	for _, tc := range []struct {
+		method, path, body string
+		status, code       int
+	}{
+		{http.MethodGet, "/selection", "", http.StatusGone, 53012},
+		{http.MethodPost, "/complete", `{"api_key_id":9}`, http.StatusGone, 53012},
+		{http.MethodPost, "/complete", `{}`, http.StatusBadRequest, 10001},
+		{http.MethodPost, "/complete", `{"api_key_id":9,"group_id":2}`, http.StatusBadRequest, 10001},
+		{http.MethodPost, "/complete", `{"api_key_id":-1}`, http.StatusBadRequest, 10001},
+		{http.MethodPost, "/complete", `{"api_key_id":9,"link_user_id":1}`, http.StatusBadRequest, 10001},
+	} {
+		t.Run(tc.method+tc.path+tc.body, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			out := serveHualongHandler(t, r, req)
+			if out.status != tc.status || out.code != tc.code {
+				t.Fatalf("%s", out.raw)
+			}
+		})
+	}
 }

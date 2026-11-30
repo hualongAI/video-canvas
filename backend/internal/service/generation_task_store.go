@@ -454,7 +454,8 @@ func (s *GenerationTaskService) cancelProvider(ctx context.Context, t *model.Gen
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), executorCancelTimeout)
 	defer cancel()
 	err := s.executor.Cancel(cctx, &snap, provider.TaskRef{
-		ID: t.ID, UserID: t.UserID, UseChannelKey: t.IsTest, ProviderTaskID: t.ProviderTaskID,
+		ID: t.ID, UserID: t.UserID, UseChannelKey: t.IsTest, UserSecretName: snap.UserSecretName,
+		ProviderTaskID: t.ProviderTaskID,
 	})
 	if err != nil && !errors.Is(err, provider.ErrCancelUnsupported) {
 		logger.Warn("通知上游取消任务失败", logger.GenRun(t.ID), zap.String("channel", t.Provider), zap.Error(err))

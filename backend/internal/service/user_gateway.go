@@ -53,6 +53,7 @@ type AISecretWriter interface {
 	SetSecret(ctx context.Context, name, value string, adminID uint64) error
 }
 
+// NewUserGatewayService 创建主站卫星授权与用户计费客户端，凭据不会进入出站日志。
 func NewUserGatewayService(cfg *config.Gateway, secrets provider.SecretResolver, setter AISecretWriter) *UserGatewayService {
 	return &UserGatewayService{cfg: cfg, secrets: secrets, setter: setter,
 		client: outbound.Client("hualong.satellite", &http.Client{Timeout: 15 * time.Second})}
@@ -106,15 +107,35 @@ func (s *UserGatewayService) ResolveUserKey(ctx context.Context, userID uint64) 
 // StoreUserKey 覆盖保存用户当前有效的华龙网关密钥。
 // 每次卫星登录或绑定成功都必须调用，账号重授权后会拿到新 key，不能只在首次登录时保存。
 func (s *UserGatewayService) StoreUserKey(ctx context.Context, userID uint64, key string) error {
-	// 1. 写入加密凭证存储；SetSecret 是覆盖语义，因此撤销后重新授权能恢复出网能力。
+	// 1. 先加密保存不可变版本，已提交任务只引用版本名；换 Key 不覆盖旧任务凭据。
+	key = strings.TrimSpace(key)
+	if err := s.setter.SetSecret(ctx, provider.UserGatewayVersionedSecretName(userID, key), key, userID); err != nil {
+		return err
+	}
+	// 2. current alias 供新请求读取，覆盖后使新模型查询立即使用新 Key。
 	if err := s.setter.SetSecret(ctx, UserGatewaySecretName(userID), key, userID); err != nil {
 		return err
 	}
-	// 2. 丢弃旧余额缓存，避免刚换 key 后 30 秒内继续显示上一个凭证的缓存值。
+	// 3. 丢弃旧余额缓存，避免刚换 key 后 30 秒内继续显示上一个凭证的缓存值。
 	s.balMu.Lock()
 	delete(s.balCache, userID)
 	s.balMu.Unlock()
 	return nil
+}
+
+// SnapshotUserKey 为任务冻结当前 Key 的加密版本引用；旧用户无需迁移，首次提交时按需补存。
+func (s *UserGatewayService) SnapshotUserKey(ctx context.Context, userID uint64) (string, error) {
+	// 1. 解析本次提交时的 current alias，拒绝未绑定用户。
+	key, err := s.ResolveUserKey(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	// 2. 快照只含版本名，明文仍走现有 AES-GCM 凭证存储。
+	name := provider.UserGatewayVersionedSecretName(userID, key)
+	if err := s.setter.SetSecret(ctx, name, key, userID); err != nil {
+		return "", errcode.ErrInternal.WithMsg("保存任务计费凭据失败，请重试")
+	}
+	return name, nil
 }
 
 // HasUserKey 用户是否已绑定密钥（不取明文）。
@@ -133,49 +154,6 @@ func (s *UserGatewayService) AuthorizeURL(state string) string {
 	q.Set("redirect_uri", s.cfg.AuthRedirectURI)
 	q.Set("state", state)
 	return strings.TrimRight(s.cfg.BaseURL, "/") + "/satellite/authorize?" + q.Encode()
-}
-
-type satelliteTokenResponse struct {
-	AccessToken string `json:"access_token"`
-	User        struct {
-		ID       int64  `json:"id"`
-		Email    string `json:"email"`
-		Username string `json:"username"`
-		Role     string `json:"role"`
-	} `json:"user"`
-}
-
-// HualongIdentity 是一次卫星授权换回的华龙身份：稳定 ID 是唯一凭据，Role 决定画布角色，APIKey 是代开的专属密钥。
-type HualongIdentity struct {
-	ID       int64
-	Email    string
-	Username string
-	Role     string
-	APIKey   string
-}
-
-// Exchange 登录回调：code 换卫星 JWT + 用户身份，再代开专用 API Key。
-// 返回华龙身份（含角色与专属密钥）。
-func (s *UserGatewayService) Exchange(ctx context.Context, code string) (*HualongIdentity, error) {
-	var tok satelliteTokenResponse
-	if err := s.postJSON(ctx, "/api/v1/satellite/token", map[string]string{
-		"client_id": s.cfg.AuthClientID, "client_secret": s.cfg.AuthClientSecret, "code": code,
-	}, "", &tok); err != nil {
-		return nil, err
-	}
-	if tok.AccessToken == "" || tok.User.ID <= 0 {
-		return nil, errcode.ErrInternal.WithMsg("网关返回的身份信息不完整")
-	}
-	var prov struct {
-		Key string `json:"key"`
-	}
-	if err := s.postJSON(ctx, "/api/v1/satellite/provision-key", map[string]string{}, tok.AccessToken, &prov); err != nil {
-		return nil, err
-	}
-	if prov.Key == "" {
-		return nil, errcode.ErrInternal.WithMsg("网关没有返回 API Key")
-	}
-	return &HualongIdentity{ID: tok.User.ID, Email: tok.User.Email, Username: tok.User.Username, Role: tok.User.Role, APIKey: prov.Key}, nil
 }
 
 // BalanceCached 查华龙余额，30s 进程内缓存（顶栏轮询用，减轻网关）。
@@ -224,7 +202,7 @@ func (s *UserGatewayService) Balance(ctx context.Context, userID uint64) (float6
 }
 
 // postJSON 以 JSON POST 网关端点；bearer 非空时带卫星 JWT。
-func (s *UserGatewayService) postJSON(ctx context.Context, path string, body map[string]string, bearer string, out any) error {
+func (s *UserGatewayService) postJSON(ctx context.Context, path string, body any, bearer string, out any) error {
 	bz, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.cfg.BaseURL, "/")+path, bytes.NewReader(bz))
 	if err != nil {
@@ -247,46 +225,47 @@ func (s *UserGatewayService) doJSON(req *http.Request, out any) error {
 func (s *UserGatewayService) doJSONStatus(req *http.Request, out any) (int, error) {
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return 0, errcode.ErrInternal.WithMsg("连不上华龙网关：" + err.Error())
+		return 0, errcode.ErrInternal.WithMsg("连不上华龙网关，请稍后重试")
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	var env struct {
-		Code    int             `json:"code"`
-		Message string          `json:"message"`
-		Msg     string          `json:"msg"`
-		Data    json.RawMessage `json:"data"`
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	// 1. 仅映射已知的确定性选择冲突；文案由本地定义，不回显上游正文。
+	if readErr == nil && len(raw) <= 1<<20 && gatewayChoiceUnavailable(resp.StatusCode, raw) {
+		return resp.StatusCode, errcode.ErrHualongChoiceUnavailable
 	}
-	unmarshalErr := json.Unmarshal(raw, &env)
-	message := env.Message
-	if message == "" {
-		message = env.Msg
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return resp.StatusCode, errcode.ErrHualongSelectionExpired
 	}
 	if resp.StatusCode != http.StatusOK {
-		if message == "" {
-			message = truncateStr(string(raw), 200)
-		}
-		return resp.StatusCode, errcode.ErrInternal.WithMsg(fmt.Sprintf("华龙网关返回 %d：%s", resp.StatusCode, truncateStr(message, 200)))
+		return resp.StatusCode, errcode.ErrInternal.WithMsg("华龙网关请求失败，请稍后重试")
 	}
-	if unmarshalErr != nil {
+	var env struct {
+		Code *int            `json:"code"`
+		Data json.RawMessage `json:"data"`
+	}
+	if readErr != nil || len(raw) > 1<<20 || json.Unmarshal(raw, &env) != nil || env.Code == nil {
 		return resp.StatusCode, errcode.ErrInternal.WithMsg("华龙网关响应格式异常")
 	}
-	if env.Code != 0 {
-		return resp.StatusCode, errcode.ErrInternal.WithMsg("华龙网关：" + truncateStr(message, 200))
+	if *env.Code != 0 {
+		return resp.StatusCode, errcode.ErrInternal.WithMsg("华龙网关请求失败，请稍后重试")
 	}
-	if out != nil && len(env.Data) > 0 {
-		if err := json.Unmarshal(env.Data, out); err != nil {
+	if out != nil {
+		if len(env.Data) == 0 || string(env.Data) == "null" || json.Unmarshal(env.Data, out) != nil {
 			return resp.StatusCode, errcode.ErrInternal.WithMsg("华龙网关数据解析失败")
 		}
 	}
 	return resp.StatusCode, nil
 }
 
-func truncateStr(s string, n int) string {
-	if len(s) <= n {
-		return s
+// gatewayChoiceUnavailable 只接受主站明确的 Key 占用原因，其余错误继续按通用网关失败处理。
+func gatewayChoiceUnavailable(status int, raw []byte) bool {
+	if status != http.StatusConflict {
+		return false
 	}
-	return s[:n] + "…"
+	var envelope struct {
+		Reason string `json:"reason"`
+	}
+	return json.Unmarshal(raw, &envelope) == nil && envelope.Reason == "key_unavailable"
 }
 
 // OutboundKeyResolver 返回文本链路的出网密钥解析函数（hualong 用户密钥模式）：
@@ -294,11 +273,7 @@ func truncateStr(s string, n int) string {
 func OutboundKeyResolver(u *UserGatewayService, fallback provider.SecretResolver) func(ctx context.Context, snap *provider.Snapshot, userID uint64) (string, error) {
 	return func(ctx context.Context, snap *provider.Snapshot, userID uint64) (string, error) {
 		if u != nil && u.UserKeyEnabled() {
-			if k, err := u.ResolveUserKey(ctx, userID); err == nil {
-				return k, nil
-			} else {
-				return "", err
-			}
+			return u.ResolveUserKey(ctx, userID)
 		}
 		return fallback.Get(ctx, model.ChannelSecretName(snap.Channel.Key))
 	}

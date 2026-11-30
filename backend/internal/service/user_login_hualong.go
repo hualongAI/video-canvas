@@ -83,13 +83,19 @@ func (s *UserService) LoginWithHualong(ctx context.Context, hualongID int64, ema
 		return nil, 0, err
 	}
 	user := &model.User{Username: username, Email: email, Password: string(hashed), Status: model.UserStatusActive, HualongUserID: &hualongID, Role: canvasRoleForHualong(role)}
+	return s.createHualongLogin(ctx, user, username, role, raw, initial, meta)
+}
+
+// createHualongLogin 在注册锁内重试同名竞争，然后为已创建账号签发会话。
+func (s *UserService) createHualongLogin(ctx context.Context, user *model.User, username, role string, raw []byte, initial int, meta ClientMeta) (*model.LoginView, uint64, error) {
+	var err error
 	created := false
 	for attempt := 0; attempt < 3; attempt++ {
 		err = s.Repo.WithTx(ctx, func(tx repository.UserTx) error {
 			return s.registerHualongInTx(ctx, tx, user, initial, meta)
 		})
 		if errors.Is(err, errcode.ErrEmailExists) {
-			if existing, lookupErr := s.Repo.GetByHualongUserID(ctx, hualongID); lookupErr == nil {
+			if existing, lookupErr := s.Repo.GetByHualongUserID(ctx, *user.HualongUserID); lookupErr == nil {
 				return s.finishHualongLogin(ctx, existing, role, meta)
 			}
 			// 锁内才发现同邮箱旧账号：新账号放弃邮箱后重建，不占用旧账号的邮箱
@@ -126,45 +132,9 @@ func (s *UserService) LinkHualong(ctx context.Context, userID uint64, hualongID 
 	//    防止两个实例同时把同一个华龙 ID 绑到不同画布账号。
 	var target *model.User
 	err := s.Repo.WithTx(ctx, func(tx repository.UserTx) error {
-		if err := tx.LockRegistration(ctx); err != nil {
-			return err
-		}
-		user, err := tx.GetByID(ctx, userID)
-		if errors.Is(err, repository.ErrNotFound) {
-			return errcode.ErrUserNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if user.Status == model.UserStatusDisabled {
-			return errcode.ErrAccountDisabled
-		}
-		if user.HualongUserID != nil {
-			if *user.HualongUserID == hualongID {
-				target = user
-				return nil
-			}
-			return errcode.ErrHualongCanvasBound
-		}
-		bound, err := tx.GetByHualongUserID(ctx, hualongID)
-		if err == nil && bound.ID != userID {
-			return errcode.ErrHualongAlreadyLinked
-		}
-		if err != nil && !errors.Is(err, repository.ErrNotFound) {
-			return err
-		}
-
-		verifiedAt := time.Now()
-		if err := tx.Update(ctx, userID, map[string]any{
-			"hualong_user_id":   hualongID,
-			"email_verified_at": verifiedAt,
-		}); err != nil {
-			return err
-		}
-		user.HualongUserID = &hualongID
-		user.EmailVerifiedAt = &verifiedAt
-		target = user
-		return nil
+		var err error
+		target, err = s.linkHualongInTx(ctx, tx, userID, hualongID)
+		return err
 	})
 	if err != nil {
 		return nil, 0, err
@@ -267,4 +237,45 @@ func sanitizeUsername(s string) string {
 		return "hualong-" + hex.EncodeToString(make([]byte, 3))
 	}
 	return out
+}
+
+// linkHualongInTx 在注册锁内核对稳定身份、账号状态与唯一绑定，并补上身份字段。
+func (s *UserService) linkHualongInTx(ctx context.Context, tx repository.UserTx, userID uint64, hualongID int64) (*model.User, error) {
+	if err := tx.LockRegistration(ctx); err != nil {
+		return nil, err
+	}
+	user, err := tx.GetByID(ctx, userID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, errcode.ErrUserNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if user.Status == model.UserStatusDisabled {
+		return nil, errcode.ErrAccountDisabled
+	}
+	if user.HualongUserID != nil {
+		if *user.HualongUserID == hualongID {
+			return user, nil
+		}
+		return nil, errcode.ErrHualongCanvasBound
+	}
+	bound, err := tx.GetByHualongUserID(ctx, hualongID)
+	if err == nil && bound.ID != userID {
+		return nil, errcode.ErrHualongAlreadyLinked
+	}
+	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return nil, err
+	}
+
+	verifiedAt := time.Now()
+	if err := tx.Update(ctx, userID, map[string]any{
+		"hualong_user_id":   hualongID,
+		"email_verified_at": verifiedAt,
+	}); err != nil {
+		return nil, err
+	}
+	user.HualongUserID = &hualongID
+	user.EmailVerifiedAt = &verifiedAt
+	return user, nil
 }

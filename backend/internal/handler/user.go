@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 
 	"video-canvas/internal/model"
 	"video-canvas/internal/pkg/errcode"
@@ -21,6 +20,7 @@ type UserHandler struct {
 	svc        *service.UserService
 	userGW     *service.UserGatewayService
 	stateStore HualongStateStore
+	selection  *service.HualongSelectionService
 }
 
 const (
@@ -34,18 +34,6 @@ type HualongStateStore interface {
 	Set(ctx context.Context, key, value string, ttl time.Duration) error
 	// GetDel 原子读取并删除 state，防止授权回调重放。
 	GetDel(ctx context.Context, key string) (string, error)
-}
-
-type redisHualongStateStore struct {
-	rdb redis.UniversalClient
-}
-
-func (s redisHualongStateStore) Set(ctx context.Context, key, value string, ttl time.Duration) error {
-	return s.rdb.Set(ctx, key, value, ttl).Err()
-}
-
-func (s redisHualongStateStore) GetDel(ctx context.Context, key string) (string, error) {
-	return s.rdb.GetDel(ctx, key).Result()
 }
 
 type hualongStateValue struct {
@@ -144,12 +132,9 @@ func (h *UserHandler) Login(c *gin.Context) {
 // ---------- 华龙账号（卫星授权）登录 ----------
 
 // SetUserGateway 注入华龙网关联动（登录跳转、代开 key、余额）；未注入时相关端点返回未启用。
-func (h *UserHandler) SetUserGateway(u *service.UserGatewayService, rdb redis.UniversalClient) {
+func (h *UserHandler) SetUserGateway(u *service.UserGatewayService, store HualongStateStore) {
 	h.userGW = u
-	h.stateStore = nil
-	if rdb != nil {
-		h.stateStore = redisHualongStateStore{rdb: rdb}
-	}
+	h.stateStore = store
 }
 
 // SetHualongStateStore 覆盖华龙授权 state 存储，供依赖组装和隔离测试使用。
@@ -203,7 +188,7 @@ func (h *UserHandler) startHualong(c *gin.Context, linkUserID uint64) {
 	response.OK(c, gin.H{"authorize_url": h.userGW.AuthorizeURL(state)})
 }
 
-// HualongCallback 兑换一次性 code，按普通登录或显式绑定完成画布会话与密钥开通。
+// HualongCallback 兑换一次性 code，只暂存身份与选项，等待用户确认后开通 Key。
 func (h *UserHandler) HualongCallback(c *gin.Context) {
 	if h.userGW == nil || !h.userGW.Enabled() || h.stateStore == nil {
 		response.Fail(c, errcode.ErrInvalidParams.WithMsg("华龙账号登录未启用"))
@@ -234,29 +219,20 @@ func (h *UserHandler) HualongCallback(c *gin.Context) {
 		response.Fail(c, errcode.ErrInvalidParams.WithMsg("登录状态无效，请重新发起登录"))
 		return
 	}
-	identity, err := h.userGW.Exchange(c.Request.Context(), req.Code)
+	if h.selection == nil {
+		response.Fail(c, errcode.ErrInternal.WithMsg("Key 选择服务未启用"))
+		return
+	}
+	id, view, err := h.selection.Prepare(c.Request.Context(), req.Code, state.LinkUserID)
 	if err != nil {
 		response.Fail(c, err)
 		return
 	}
-	var (
-		view *model.LoginView
-		uid  uint64
-	)
-	if state.LinkUserID == 0 {
-		view, uid, err = h.svc.LoginWithHualong(c.Request.Context(), identity.ID, identity.Email, identity.Username, identity.Role, clientMeta(c))
-	} else {
-		view, uid, err = h.svc.LinkHualong(c.Request.Context(), state.LinkUserID, identity.ID, identity.Role, clientMeta(c))
-	}
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	// 每次成功授权都覆盖保存当前 key；主站重授权会轮换/恢复已撤销的凭证。
-	if err := h.userGW.StoreUserKey(c.Request.Context(), uid, identity.APIKey); err != nil {
-		response.Fail(c, errcode.ErrInternal.WithMsg("保存华龙网关密钥失败，请重试登录"))
-		return
-	}
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name: hualongSelectionCookie, Value: id, Path: "/", MaxAge: max(1, int(time.Until(time.Unix(view.ExpiresAt, 0)).Seconds())),
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode,
+	})
+	c.Header("Cache-Control", "no-store")
 	response.OK(c, view)
 }
 

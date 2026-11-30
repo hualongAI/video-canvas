@@ -56,26 +56,33 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		req = req.Clone(ctx)
 		req.Header.Set("X-Request-ID", rid)
 	}
-	reqBody, reqBytes := requestBody(req)
-	rec := &record{call: call, req: req, reqBody: reqBody, reqBytes: reqBytes, start: time.Now()}
+	// 卫星授权的请求与响应含客户端密钥、一次性 code、token 和 Key，禁止采集正文。
+	sensitive := t.purpose == "hualong.satellite"
+	var reqBody string
+	reqBytes := req.ContentLength
+	if !sensitive {
+		reqBody, reqBytes = requestBody(req)
+	}
+	rec := &record{call: call, req: req, reqBody: reqBody, reqBytes: reqBytes, start: time.Now(), sensitive: sensitive}
 
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
 		rec.finish(nil, nil, 0, err)
 		return nil, err
 	}
-	resp.Body = &capture{ReadCloser: resp.Body, rec: rec, resp: resp, text: isText(resp.Header.Get("Content-Type"))}
+	resp.Body = &capture{ReadCloser: resp.Body, rec: rec, resp: resp, text: !sensitive && isText(resp.Header.Get("Content-Type"))}
 	return resp, nil
 }
 
 // record 是一次调用要记的东西，在响应读完时写出。
 type record struct {
-	call     logger.Call
-	req      *http.Request
-	reqBody  string
-	reqBytes int64
-	start    time.Time
-	once     sync.Once
+	call      logger.Call
+	req       *http.Request
+	reqBody   string
+	reqBytes  int64
+	start     time.Time
+	once      sync.Once
+	sensitive bool
 }
 
 // finish 写 app.log 的 ext.call 和 payload.log 的请求、响应全文，只写一次。
@@ -102,7 +109,12 @@ func (r *record) finish(resp *http.Response, body []byte, n int64, err error) {
 			fields = append(fields, zap.Int("status", resp.StatusCode), zap.Int64("response_bytes", n))
 		}
 		if err != nil {
-			fields = append(fields, zap.String("error", err.Error()))
+			// 敏感调用的 transport 错误也可能含正文或重定向 URL，只保留固定状态标签。
+			message := "sensitive_upstream_error"
+			if !r.sensitive {
+				message = err.Error()
+			}
+			fields = append(fields, zap.String("error", message))
 		}
 		fields = append(fields, r.call.Fields...)
 		if result == "ok" {
@@ -114,7 +126,7 @@ func (r *record) finish(resp *http.Response, body []byte, n int64, err error) {
 		run.AddExt()
 		run.NoteCall(r.call.ID)
 
-		if !logger.PayloadEnabled() {
+		if r.sensitive || !logger.PayloadEnabled() {
 			return
 		}
 		p := logger.PayloadRecord{CallID: r.call.ID, Kind: "http", Purpose: r.call.Purpose, LatencyMs: latency,

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -207,5 +208,72 @@ func TestExecutorUserKeyModeAdminRunUsesChannelKey(t *testing.T) {
 	}
 	if authorization != "Bearer shared-channel-key" {
 		t.Fatalf("管理员试跑使用了错误密钥：%q", authorization)
+	}
+}
+
+func TestExecutorUserKeyModeUsesFrozenSecretVersion(t *testing.T) {
+	const code = `module.exports = {
+  buildSubmitRequest: function(ctx) { return {method: "POST", path: "/run", json: {}}; },
+  parseSubmitResponse: function(ctx, resp) { return {immediate: {status: "succeeded", outputs: [{type: "text", text: "ok"}]}}; }
+};`
+	var authorization string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer upstream.Close()
+	exec := plugin.New(plugin.Options{
+		Runner: plugin.NewInProcessRunnerClient(pluginrunner.NewServer(pluginrunner.Options{}).Handler()),
+		Codes:  codeStore{"code": code},
+		Secrets: mapSecrets{
+			"user-gwkey:9":          "current-key",
+			"user-gwkey:9:frozen01": "frozen-key",
+		},
+		IPAllowed: allowLoopback, UseCallerKey: true,
+	})
+	snap := testSnapshot(upstream.URL, code, modelcfg.KindText, pluginmeta.Auth{Type: pluginmeta.AuthBearer})
+	_, err := exec.Submit(context.Background(), snap, provider.SubmitInput{
+		Task:  provider.TaskRef{ID: 1, UserID: 9, UserSecretName: "user-gwkey:9:frozen01"},
+		Input: map[string]any{"prompt": "hi"},
+	})
+	if err != nil {
+		t.Fatalf("提交失败：%v", err)
+	}
+	if authorization != "Bearer frozen-key" {
+		t.Fatalf("任务必须使用快照冻结的 Key 版本，实际鉴权头是 %q", authorization)
+	}
+}
+
+func TestExecutorUserKeyModeDoesNotFallBackWhenFrozenSecretMissing(t *testing.T) {
+	const code = `module.exports = {
+  buildSubmitRequest: function(ctx) { return {method: "POST", path: "/run", json: {}}; },
+  parseSubmitResponse: function(ctx, resp) { return {immediate: {status: "succeeded", outputs: [{type: "text", text: "ok"}]}}; }
+};`
+	called := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer upstream.Close()
+	exec := plugin.New(plugin.Options{
+		Runner: plugin.NewInProcessRunnerClient(pluginrunner.NewServer(pluginrunner.Options{}).Handler()),
+		Codes:  codeStore{"code": code},
+		Secrets: mapSecrets{
+			"user-gwkey:9": "current-key",
+		},
+		IPAllowed: allowLoopback, UseCallerKey: true,
+	})
+	snap := testSnapshot(upstream.URL, code, modelcfg.KindText, pluginmeta.Auth{Type: pluginmeta.AuthBearer})
+	_, err := exec.Submit(context.Background(), snap, provider.SubmitInput{
+		Task:  provider.TaskRef{ID: 1, UserID: 9, UserSecretName: "user-gwkey:9:frozen01"},
+		Input: map[string]any{"prompt": "hi"},
+	})
+	if err == nil || called {
+		t.Fatalf("冻结版本缺失时必须失败且不能回落 current alias：err=%v called=%v", err, called)
+	}
+	if strings.Contains(err.Error(), "current-key") {
+		t.Fatalf("错误信息不能泄露 Key：%v", err)
 	}
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import NumberFlow from "@number-flow/react";
-import { ExternalLink, RefreshCw, Wallet } from "lucide-react";
+import { ExternalLink, KeyRound, RefreshCw, Wallet } from "lucide-react";
 
 import { bindHualong } from "@/api/me";
 import { Button } from "@/components/ui/button";
@@ -131,6 +131,10 @@ function HualongBillingCardView({
             <p className="text-destructive text-sm">{state.error}</p>
           )}
           <div className="flex flex-wrap gap-2">
+            <Button variant="outline" disabled={binding} onClick={() => void bind()}>
+              <KeyRound />
+              {binding ? "正在前往华龙…" : "更换 Key"}
+            </Button>
             {state.siteUrl && (
               <Button
                 nativeButton={false}

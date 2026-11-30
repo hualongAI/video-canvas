@@ -126,6 +126,7 @@ type TaskRef struct {
 	ID             uint64
 	UserID         uint64
 	UseChannelKey  bool            // 管理员试跑等平台付费任务强制使用渠道 Key，即使启用了用户密钥模式
+	UserSecretName string          // 任务快照冻结的用户网关密钥版本名；为空时兼容旧任务并读取 current alias
 	ProviderTaskID string          // 提交前为空
 	State          json.RawMessage // 插件上次返回的私有状态（ProviderState.Plugin），没有为空
 	Prepared       json.RawMessage // 准备阶段已经完成的结果（ProviderState.Prepared），没有为空

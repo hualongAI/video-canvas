@@ -500,6 +500,19 @@ type fakeBillingMode bool
 // ExternalBilling 模拟华龙账户结算开关。
 func (m fakeBillingMode) ExternalBilling() bool { return bool(m) }
 
+// SnapshotUserKey 模拟用户网关服务把 current alias 固化成版本名；生成任务测试不接触真实明文。
+func (m fakeBillingMode) SnapshotUserKey(_ context.Context, userID uint64) (string, error) {
+	if !bool(m) {
+		return "", nil
+	}
+	return provider.UserGatewayVersionedSecretName(userID, "test-user-key"), nil
+}
+
+type billingWithoutKeySnapshot bool
+
+// ExternalBilling 模拟未实现凭证版本快照的旧计费适配器。
+func (m billingWithoutKeySnapshot) ExternalBilling() bool { return bool(m) }
+
 // newTaskSvcEnv 组装任务服务；limits 决定并发上限与初始积分（生产里来自系统设置，库里没有值时回落到代码常量）。
 func newTaskSvcEnv(limits TaskLimits) *taskSvcEnv {
 	return newTaskSvcEnvWithBilling(limits, nil)
@@ -1790,6 +1803,63 @@ func TestGenerationTaskService_ExternalBillingSkipsOwnCredits(t *testing.T) {
 		_, err := createSingle(ctx, env.svc, user, "", validCreateReq())
 		assertTaskCode(t, err, errcode.ErrTooManyTasks.Code)
 	})
+}
+
+func TestGenerationTaskService_ExternalBillingFreezesUserSecretVersion(t *testing.T) {
+	const user = uint64(9)
+	env := newTaskSvcEnvWithBilling(defaultTaskLimits(), fakeBillingMode(true))
+
+	view, err := createSingle(context.Background(), env.svc, user, "frozen-key", validCreateReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := env.repo.tasks[view.ID].ConfigSnapshot
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := provider.UserGatewayVersionedSecretName(user, "test-user-key")
+	if got["user_secret_name"] != want {
+		t.Fatalf("任务快照没有冻结用户 Key 版本：got=%v want=%q snapshot=%s", got["user_secret_name"], want, raw)
+	}
+	if strings.Contains(string(raw), "test-user-key") || strings.Contains(string(raw), "sk-") {
+		t.Fatalf("任务快照不能包含 Key 明文：%s", raw)
+	}
+}
+
+func TestGenerationTaskService_ExternalBillingFailsWithoutKeySnapshot(t *testing.T) {
+	env := newTaskSvcEnvWithBilling(defaultTaskLimits(), billingWithoutKeySnapshot(true))
+
+	_, err := createSingle(context.Background(), env.svc, 9, "missing-snapshot", validCreateReq())
+	assertTaskCode(t, err, errcode.ErrInternal.Code)
+	if len(env.repo.tasks) != 0 || len(env.repo.enqueued) != 0 {
+		t.Fatalf("无法冻结用户 Key 时不能创建会读取 current alias 的新任务：tasks=%v enqueued=%v", env.repo.tasks, env.repo.enqueued)
+	}
+}
+
+func TestGenerationTaskService_CancelProviderUsesFrozenUserSecret(t *testing.T) {
+	const user = uint64(9)
+	const frozen = "user-gwkey:9:frozen-version"
+	env := newTaskSvcEnvWithBilling(defaultTaskLimits(), fakeBillingMode(true))
+	snap := fakeTaskSnapshot(model.KindVideo, 0)
+	snap.UserSecretName = frozen
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := env.repo.addTask(model.GenerationTask{
+		UserID: user, Status: model.TaskRunning, Credits: 0, ProviderTaskID: "pt-cancel", ConfigSnapshot: raw,
+	})
+
+	if _, err := env.svc.CancelForced(context.Background(), user, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(env.exec.cancelCalls) != 1 || env.exec.cancelCalls[0].UserSecretName != frozen {
+		t.Fatalf("取消上游时没有使用任务快照冻结的 Key 版本：%+v", env.exec.cancelCalls)
+	}
+	if len(env.exec.cancelSnaps) != 1 || env.exec.cancelSnaps[0].UserSecretName != frozen {
+		t.Fatalf("取消请求收到的快照没有保留冻结版本：%+v", env.exec.cancelSnaps)
+	}
 }
 
 func TestGenerationTaskService_ExternalBillingTerminalTransitionsDoNotSettle(t *testing.T) {

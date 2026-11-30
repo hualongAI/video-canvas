@@ -158,12 +158,14 @@ func (s *AIConfigService) SecretIsSet(ctx context.Context, name string) (bool, e
 }
 
 // Get 实现 provider.SecretResolver：解密并返回凭证明文，只给插件宿主的鉴权注入环节使用。
-// 明文只放在内存缓存里（有过期时间，SetSecret 会立即清除），不进日志、不进插件 ctx（auth: custom 且渠道开启除外）。
+// 明文不进日志；不可变版本可缓存，用户 current alias 每次读库以便跨实例换 Key 立即生效。
 func (s *AIConfigService) Get(ctx context.Context, name string) (string, error) {
 	// 1. 内存缓存：轮询很频繁，避免每次请求都查库解密
 	now := s.now()
 	s.secMu.Lock()
-	if it, ok := s.secCache[name]; ok && now.Before(it.expires) {
+	// 用户 current alias 必须每次读库：换 Key 可能发生在另一实例，本地缓存不能作为权限依据。
+	cacheable := !strings.HasPrefix(name, "user-gwkey:") || strings.Count(name, ":") > 1
+	if it, ok := s.secCache[name]; cacheable && ok && now.Before(it.expires) {
 		s.secMu.Unlock()
 		return it.value, nil
 	}
@@ -189,8 +191,10 @@ func (s *AIConfigService) Get(ctx context.Context, name string) (string, error) 
 		return "", fmt.Errorf("%w：%s", err, name)
 	}
 	// 4. 写缓存
-	s.secMu.Lock()
-	s.secCache[name] = aiSecretCacheItem{value: plain, expires: now.Add(aiSecretCacheTTL)}
-	s.secMu.Unlock()
+	if cacheable {
+		s.secMu.Lock()
+		s.secCache[name] = aiSecretCacheItem{value: plain, expires: now.Add(aiSecretCacheTTL)}
+		s.secMu.Unlock()
+	}
 	return plain, nil
 }

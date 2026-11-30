@@ -278,6 +278,46 @@ func TestWorker_Submit_RetryDoesNotMarkSubmittingAgain(t *testing.T) {
 	}
 }
 
+func TestWorker_TaskCredentialSnapshotIsUsedForSubmitRetryAndPoll(t *testing.T) {
+	const frozen = "user-gwkey:7:frozen-version"
+	env := newWkEnv(nil)
+	env.task(1, model.TaskPending, func(task *model.GenerationTask) {
+		var snap provider.Snapshot
+		if err := json.Unmarshal(task.ConfigSnapshot, &snap); err != nil {
+			t.Fatal(err)
+		}
+		snap.UserSecretName = frozen
+		task.ConfigSnapshot, _ = json.Marshal(snap)
+	})
+	env.exec.submitFn = func(n int, in provider.SubmitInput) (*provider.SubmitResult, error) {
+		if in.Task.UserSecretName != frozen {
+			t.Fatalf("提交时没有透传冻结版本：%+v", in.Task)
+		}
+		if n == 1 {
+			return nil, &provider.Error{Class: provider.ClassRetryable, Message: "temporary"}
+		}
+		return &provider.SubmitResult{ProviderTaskID: "pt-frozen"}, nil
+	}
+	env.exec.queryFn = func(_ int, ref provider.TaskRef) (*provider.QueryResult, error) {
+		if ref.UserSecretName != frozen {
+			t.Fatalf("轮询时没有透传冻结版本：%+v", ref)
+		}
+		return &provider.QueryResult{Status: provider.StatusRunning}, nil
+	}
+
+	env.runOnce(t)
+	env.clock.Advance(10 * time.Second)
+	env.runOnce(t)
+	env.clock.Advance(2 * time.Second)
+	env.runOnce(t)
+	env.clock.Advance(10 * time.Second)
+	env.runOnce(t)
+
+	if len(env.exec.submitIns) != 2 || len(env.exec.queryRefs) != 1 {
+		t.Fatalf("应完成重试提交和一次轮询：submit=%d query=%d", len(env.exec.submitIns), len(env.exec.queryRefs))
+	}
+}
+
 // 领取后、开始调用上游前任务已被取消：别再去请求上游白白花钱
 func TestWorker_Submit_CanceledBeforeCallingUpstreamSkipsSubmit(t *testing.T) {
 	env := newWkEnv(nil)

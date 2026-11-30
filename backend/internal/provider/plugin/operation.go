@@ -96,7 +96,11 @@ func (o *operation) loadSecret(ctx context.Context) (string, error) {
 		if o.task.UserID == 0 {
 			return "", terminalErr(codeSecretUnavailable, "缺少用户身份，无法使用华龙账号计费", nil)
 		}
-		uk, uerr := o.e.opts.Secrets.Get(ctx, provider.UserGatewaySecretName(o.task.UserID))
+		secretName := provider.UserGatewaySecretName(o.task.UserID)
+		if frozen := strings.TrimSpace(o.task.UserSecretName); frozen != "" {
+			secretName = frozen
+		}
+		uk, uerr := o.e.opts.Secrets.Get(ctx, secretName)
 		if uerr != nil || strings.TrimSpace(uk) == "" {
 			return "", terminalErr(codeSecretUnavailable, "尚未绑定华龙账号，请用华龙账号登录后再试", redactError(uerr, o.red.str))
 		}

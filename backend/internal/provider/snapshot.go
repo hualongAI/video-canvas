@@ -10,7 +10,8 @@ import (
 )
 
 // Snapshot 是任务创建时冻结的配置快照（generation_tasks.config_snapshot），worker 只读快照，不读当前配置。
-// 冻结：模型 revision、渠道配置（不含 Key）、模型选的插件版本哈希与 meta、协议设置项。Key 只在执行时按渠道名解密，所以换 Key 立即对进行中的任务生效；
+// 冻结：模型 revision、渠道配置（不含 Key）、模型选的插件版本哈希与 meta、协议设置项。
+// 用户网关模式的 Key 版本名也随任务冻结；渠道 Key 只在执行时按渠道名解密。
 // 插件代码不在快照里，按 Plugin.SHA256 / Channel.PluginVersionID 从版本表取。
 type Snapshot struct {
 	Model           ModelSnapshot   `json:"model"`
@@ -20,6 +21,9 @@ type Snapshot struct {
 	// UserID 计费归属用户（hualong 用户密钥模式：文本链路按它取 user-gwkey）。
 	// 生成任务不走这里（executor 用 task.UserID）；旧快照缺省 0=系统路径，回落渠道 Key。
 	UserID uint64 `json:"user_id,omitempty"`
+	// UserSecretName 是创建任务时冻结的用户网关密钥版本名。旧快照缺省为空，继续使用 current alias；
+	// 新任务必须按这个不可变名称读取，用户之后换 Key 不会改变已创建任务的凭据。
+	UserSecretName string `json:"user_secret_name,omitempty"`
 }
 
 // ModelSnapshot 是模型配置里执行要用的部分。

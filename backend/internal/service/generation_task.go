@@ -102,6 +102,13 @@ type GenerationTaskDeps struct {
 	Billing     BillingMode       // 外部计费模式（华龙账户结算）；为 nil 时沿用画布积分
 }
 
+// userKeySnapshotter 是用户密钥模式下把 current alias 固化成不可变版本名的窄接口。
+// 实现必须先把版本 Key 加密保存，再返回版本名；任务快照只保存返回的名称。
+type userKeySnapshotter interface {
+	// SnapshotUserKey 返回该用户当前 Key 的稳定版本名；未绑定时返回业务错误。
+	SnapshotUserKey(ctx context.Context, userID uint64) (string, error)
+}
+
 // GenerationTaskOption 用于替换可注入的部分（主要给测试用）。
 type GenerationTaskOption func(*GenerationTaskService)
 
@@ -139,6 +146,7 @@ var (
 	_ provider.TaskStore = (*GenerationTaskService)(nil)
 	_ TestTaskCreator    = (*GenerationTaskService)(nil)
 	_ GenerationTaskRepo = (*repository.GenerationTaskRepository)(nil)
+	_ userKeySnapshotter = (*UserGatewayService)(nil)
 )
 
 // NewGenerationTaskService 创建任务服务；Broadcaster 为 nil 时换成空实现，调用方不用判空。

@@ -30,4 +30,21 @@ describe("个人中心华龙计费卡", () => {
     expect(result.authorize_url).toBe("https://hualong.example/authorize?state=x");
     post.mockRestore();
   });
+
+  test("已绑定的华龙计费卡提供更换 Key，仍走登录态重新授权", () => {
+    const html = renderToStaticMarkup(
+      <HualongBillingCard
+        state={{
+          enabled: true,
+          bound: true,
+          siteUrl: "https://hualong.example",
+          balance: 12.5,
+          balanceStatus: "ready",
+          error: null,
+        }}
+      />,
+    );
+
+    expect(html).toContain("更换 Key");
+  });
 });

@@ -169,7 +169,7 @@ func (w *Worker) expire(ctx context.Context, t *model.GenerationTask, snap *prov
 	w.taskLog(t).Warn("任务超时，置为 expired 并退款", zap.String("status", t.Status), zap.Time("deadline_at", t.DeadlineAt))
 	w.forgetTask(t.ID)
 	if t.ProviderTaskID != "" {
-		w.cancelProvider(ctx, t, snap, taskRef(t, w.providerState(t)))
+		w.cancelProvider(ctx, t, snap, taskRef(t, w.providerState(t), snap))
 	}
 	if _, err := w.store.Expire(ctx, t); err != nil {
 		w.taskLog(t).Error("标记任务超时时出错，稍后重试", zap.Error(err))
