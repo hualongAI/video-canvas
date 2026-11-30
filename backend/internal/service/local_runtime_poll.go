@@ -3,35 +3,12 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"video-canvas/internal/model"
 	"video-canvas/internal/provider"
 )
-
-func (s *LocalRuntimeService) startTaskPoll(task *localRuntimeTask) {
-	s.submitMu.Lock()
-	if s.closed {
-		s.submitMu.Unlock()
-		return
-	}
-	task.mu.Lock()
-	if task.cancel != nil || task.DeadlineAt.IsZero() {
-		task.mu.Unlock()
-		s.submitMu.Unlock()
-		return
-	}
-	ctx, cancel := context.WithDeadline(localRuntimePrivateContext(), task.DeadlineAt)
-	task.cancel = cancel
-	deadline := task.DeadlineAt
-	task.mu.Unlock()
-	s.pollWG.Add(1)
-	s.submitMu.Unlock()
-	go func() {
-		defer s.pollWG.Done()
-		s.pollTask(ctx, task, deadline)
-	}()
-}
 
 func (s *LocalRuntimeService) pollTask(ctx context.Context, task *localRuntimeTask, deadline time.Time) {
 	timer := time.NewTimer(s.opts.PollInterval)
@@ -47,6 +24,10 @@ func (s *LocalRuntimeService) pollTask(ctx context.Context, task *localRuntimeTa
 		case <-timer.C:
 			done, err := s.pollOnce(ctx, task)
 			if done {
+				return
+			}
+			if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				s.expireTask(localRuntimePrivateContext(), task)
 				return
 			}
 			if err != nil && provider.ClassOf(err) != provider.ClassRetryable {

@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { useHualongCredentialsStore } from "@/store/credentials";
 import { useModelsStore } from "@/store/models";
+import type { TaskView } from "@/api/generation-task/type";
 import { createTaskHandler } from "@/utils/local-content/task-routes";
 import { prepareRuntimeInput } from "@/utils/local-content/task-media";
 import type { LocalContentStore } from "@/utils/local-content/store";
 import type { LocalContentRequest } from "@/utils/local-content/routes-types";
+import { mergeTask } from "@/utils/tasks/merge";
 
 /** 测试同一设备重开后的持久化行为。 */
 function memoryStore(): LocalContentStore {
@@ -369,14 +371,14 @@ describe("生成结果先保存到设备再完成", () => {
 
   test("受理后设备写任务失败，重开只读认领原任务并恢复提示词", async () => {
     const store = memoryStore();
-    const originalPut = store.put.bind(store);
+    const originalUpdate = store.update.bind(store);
     let failTaskWrite = true;
-    store.put = async (collection, id, value) => {
+    store.update = async (collection, id, change) => {
       if (collection === "tasks" && failTaskWrite) {
         failTaskWrite = false;
         throw new DOMException("full", "QuotaExceededError");
       }
-      return originalPut(collection, id, value);
+      return originalUpdate(collection, id, change);
     };
     let submissions = 0;
     const calls: LocalContentRequest[] = [];
@@ -526,5 +528,194 @@ describe("生成结果先保存到设备再完成", () => {
     releaseRefresh(view());
     expect((await refreshing)?.data).toMatchObject({ status: "canceled" });
     expect(await store.get("tasks", "201")).toMatchObject({ status: "canceled" });
+  });
+
+  test("active GET 的高版本 running 不被迟到 POST 覆盖，后续成功仍可推进 Zustand", async () => {
+    const store = memoryStore();
+    let releasePost!: (value: unknown) => void;
+    let postStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      postStarted = resolve;
+    });
+    const delayedPost = new Promise((resolve) => {
+      releasePost = resolve;
+    });
+    let refreshGets = 0;
+    const request = async <T>(req: LocalContentRequest) => {
+      if (req.url === "/local-runtime/tasks" && req.method === "post") {
+        postStarted();
+        return (await delayedPost) as T;
+      }
+      if (
+        req.url === "/local-runtime/tasks" &&
+        req.method === "get" &&
+        req.params?.idempotency_key === "click-1:0"
+      ) {
+        return [{ ...view("running"), version: 10 }] as T;
+      }
+      if (req.url === "/local-runtime/tasks/201" && req.method === "get") {
+        refreshGets += 1;
+        return (
+          refreshGets === 1
+            ? { ...view("running"), version: 10 }
+            : {
+                ...view("succeeded", [{ asset_id: "301", media_type: "image" }]),
+                version: 6,
+                generation_status: "succeeded",
+              }
+        ) as T;
+      }
+      throw new Error(`unexpected request ${req.method} ${req.url}`);
+    };
+    const handle = createTaskHandler({
+      getStore: () => store,
+      request,
+      nextId: () => "401",
+      download: async () => new Blob(["generated"], { type: "image/png" }),
+    });
+
+    const initial = handle(submit);
+    await started;
+    const recovered = await handle({
+      url: "/generation-tasks",
+      method: "get",
+      params: { status: "active" },
+    });
+    expect(recovered?.data).toMatchObject([
+      {
+        id: "201",
+        status: "running",
+      },
+    ]);
+    if (!recovered) throw new Error("active GET 未返回");
+    const recoveredTask = (recovered.data as TaskView[])[0]!;
+    expect(recoveredTask.version).toBeGreaterThanOrEqual(10);
+    const zustand = mergeTask({}, recoveredTask);
+    expect(zustand.tasks["201"]).toMatchObject({
+      status: "running",
+      version: recoveredTask.version,
+    });
+    const beforeLatePost = await store.get<{
+      status: string;
+      version: number;
+    }>("tasks", "201");
+    expect(beforeLatePost).toMatchObject({ status: "running" });
+    expect(refreshGets).toBe(1);
+
+    releasePost({
+      ...view("running"),
+      version: 3,
+      prompt: "迟到的初始回包",
+    });
+    const accepted = await initial;
+    if (!accepted) throw new Error("initial POST 未返回");
+    const acceptedTask = (accepted.data as { items: Array<{ task: TaskView }> }).items[0]!.task;
+    expect(acceptedTask).toMatchObject({
+      status: "running",
+    });
+    expect(acceptedTask.version).toBeGreaterThanOrEqual(beforeLatePost!.version);
+
+    const succeeding = await handle({
+      url: "/generation-tasks",
+      method: "get",
+      params: { status: "active" },
+    });
+    if (!succeeding) throw new Error("成功对账未返回");
+    const succeededTask = (succeeding.data as TaskView[])[0]!;
+    expect(succeededTask).toMatchObject({
+      status: "succeeded",
+      local_save_status: "succeeded",
+      outputs: [{ asset_id: "401", url: "local-asset:401" }],
+    });
+    const merged = mergeTask(zustand.tasks, succeededTask);
+    expect(merged.applied).toBe(true);
+    expect(merged.tasks["201"]).toMatchObject({
+      status: "succeeded",
+      outputs: [{ asset_id: "401", url: "local-asset:401" }],
+    });
+    const final = await store.get<{
+      status: string;
+      version: number;
+      outputs: Array<{ asset_id: string; url: string }>;
+      prompt: string;
+    }>("tasks", "201");
+    expect(final).toMatchObject({
+      status: "succeeded",
+      local_save_status: "succeeded",
+      outputs: [{ asset_id: "401", url: "local-asset:401" }],
+    });
+    expect(final!.version).toBeGreaterThanOrEqual(acceptedTask.version);
+  });
+
+  test("active GET 在迟到 POST 前已保存完成时，旧回包不丢产物也不降低版本", async () => {
+    const store = memoryStore();
+    let releasePost!: (value: unknown) => void;
+    let postStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      postStarted = resolve;
+    });
+    const delayedPost = new Promise((resolve) => {
+      releasePost = resolve;
+    });
+    const request = async <T>(req: LocalContentRequest) => {
+      if (req.url === "/local-runtime/tasks" && req.method === "post") {
+        postStarted();
+        return (await delayedPost) as T;
+      }
+      if (
+        req.url === "/local-runtime/tasks" &&
+        req.method === "get" &&
+        req.params?.idempotency_key === "click-1:0"
+      ) {
+        return [{ ...view("running"), version: 2 }] as T;
+      }
+      if (req.url === "/local-runtime/tasks/201" && req.method === "get") {
+        return {
+          ...view("succeeded", [{ asset_id: "301", media_type: "image" }]),
+          version: 6,
+          generation_status: "succeeded",
+        } as T;
+      }
+      throw new Error(`unexpected request ${req.method} ${req.url}`);
+    };
+    const handle = createTaskHandler({
+      getStore: () => store,
+      request,
+      nextId: () => "401",
+      download: async () => new Blob(["generated"], { type: "image/png" }),
+    });
+
+    const initial = handle(submit);
+    await started;
+    await handle({
+      url: "/generation-tasks",
+      method: "get",
+      params: { status: "active" },
+    });
+    const savedBeforePost = await store.get<TaskView & { local_save_status?: string }>(
+      "tasks",
+      "201",
+    );
+    expect(savedBeforePost).toMatchObject({
+      status: "succeeded",
+      local_save_status: "succeeded",
+      outputs: [{ asset_id: "401", url: "local-asset:401" }],
+    });
+
+    releasePost({ ...view("running"), version: 2 });
+    const accepted = await initial;
+    if (!accepted) throw new Error("initial POST 未返回");
+    const acceptedTask = (accepted.data as { items: Array<{ task: TaskView }> }).items[0]!.task;
+    expect(acceptedTask).toMatchObject({
+      status: "succeeded",
+      outputs: [{ asset_id: "401", url: "local-asset:401" }],
+    });
+    expect(acceptedTask.version).toBeGreaterThanOrEqual(savedBeforePost!.version);
+    expect(await store.get("tasks", "201")).toMatchObject({
+      status: "succeeded",
+      local_save_status: "succeeded",
+      outputs: [{ asset_id: "401", url: "local-asset:401" }],
+      version: acceptedTask.version,
+    });
   });
 });

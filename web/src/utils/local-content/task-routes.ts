@@ -226,14 +226,24 @@ export function createTaskHandler(deps: TaskRouteDependencies): LocalContentHand
     });
     if (!raw.id) throw new LocalContentError("计算服务未返回任务编号，请沿用本次请求重试", 502);
     const task = restoreTask(body, nodeId, raw);
-    await store.put("tasks", String(task.id), task);
-    await store.put("task-submissions", key, {
-      ...pending,
-      body,
-      nodeId,
-      taskId: String(task.id),
+    /** 后台认领可能已推进任务；迟到的受理响应只创建缺失记录，不能覆盖本机的新状态和产物。 */
+    const saved = await store.update<LocalTask>(
+      "tasks",
+      String(task.id),
+      (latest) => latest ?? task,
+    );
+    if (!saved) throw new LocalContentError("本地任务保存失败", 507);
+    await store.update<Submission>("task-submissions", key, (current) => {
+      const persisted = current ?? pending;
+      return {
+        ...persisted,
+        body: persisted.body ?? body,
+        nodeId: persisted.nodeId ?? nodeId,
+        runtimeInput: persisted.runtimeInput ?? pending.runtimeInput,
+        taskId: String(saved.id),
+      };
     });
-    return task;
+    return saved;
   };
 
   const recoverSubmissions = async (store: LocalContentStore, signal?: AbortSignal) => {
@@ -258,8 +268,19 @@ export function createTaskHandler(deps: TaskRouteDependencies): LocalContentHand
           continue;
         }
         const task = restoreTask(pending.body, pending.nodeId, raw);
-        await store.update<LocalTask>("tasks", String(task.id), (latest) => latest ?? task);
-        await store.put("task-submissions", key, { ...pending, taskId: String(task.id) });
+        const saved = await store.update<LocalTask>(
+          "tasks",
+          String(task.id),
+          (latest) => latest ?? task,
+        );
+        if (!saved) throw new LocalContentError("本地任务保存失败", 507);
+        await store.update<Submission>("task-submissions", key, (current) => ({
+          ...(current ?? pending),
+          body: current?.body ?? pending.body,
+          nodeId: current?.nodeId ?? pending.nodeId,
+          runtimeInput: current?.runtimeInput ?? pending.runtimeInput,
+          taskId: String(saved.id),
+        }));
       } catch {
         signal?.throwIfAborted();
         /** 网络恢复或释放本机空间后再认领，原始上下文与幂等键继续保留。 */

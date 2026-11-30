@@ -144,7 +144,7 @@ type LocalRuntimeService struct {
 	cleanupDone   chan struct{}
 	closeOnce     sync.Once
 	closed        bool
-	pollWG        sync.WaitGroup
+	taskWG        sync.WaitGroup
 }
 
 // NewLocalRuntimeService 创建本地运行时服务；受限内存先于 Executor 创建，再通过工厂装配插件素材能力。
@@ -234,7 +234,7 @@ func (s *LocalRuntimeService) MaxAssetBytes() int64 { return s.opts.MaxUploadByt
 // MaxTaskBodyBytes 返回任务 JSON 请求体上限，包含输入上限之外的模型键和 JSON 结构开销。
 func (s *LocalRuntimeService) MaxTaskBodyBytes() int64 { return s.opts.MaxInputBytes + 64<<10 }
 
-// Close 停止周期清理协程；应用退出时应调用，测试也用它避免遗留后台定时器。
+// Close 取消并等待后台提交、轮询及周期清理；先收束任务再关闭应用其他依赖。
 func (s *LocalRuntimeService) Close() {
 	s.closeOnce.Do(func() {
 		s.submitMu.Lock()
@@ -258,7 +258,7 @@ func (s *LocalRuntimeService) Close() {
 	if s.cleanupDone != nil {
 		<-s.cleanupDone
 	}
-	s.pollWG.Wait()
+	s.taskWG.Wait()
 }
 
 // MemoryAssetBytes 返回当前受限内存素材占用；读取不会触发清理，供测试和运维观测周期清理是否生效。

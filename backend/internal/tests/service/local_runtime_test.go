@@ -315,6 +315,42 @@ func localRuntimeImmediate(outputs ...provider.Output) func(context.Context, *pr
 	}
 }
 
+func localRuntimeWaitView(
+	t *testing.T,
+	env *localRuntimeEnv,
+	userID, id uint64,
+	idempotencyKey string,
+	want func(model.LocalRuntimeTaskView) bool,
+	description string,
+) model.LocalRuntimeTaskView {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	var last model.LocalRuntimeTaskView
+	found := false
+	for {
+		views, err := env.svc.ListTasks(context.Background(), userID, &model.LocalRuntimeTaskListReq{
+			IdempotencyKey: idempotencyKey,
+		})
+		if err != nil {
+			t.Fatalf("轮询任务失败：%v", err)
+		}
+		for _, view := range views {
+			if view.ID != id {
+				continue
+			}
+			last = view
+			found = true
+			if want(view) {
+				return view
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("等待%s超时：found=%t view=%+v", description, found, last)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestLocalRuntimeSubmitIdempotencyAndMinimalReceipt(t *testing.T) {
 	env := newLocalRuntimeEnv(t, service.LocalRuntimeOptions{}, localRuntimeImmediate(provider.Output{Type: provider.OutputText, MediaType: model.KindText, Text: "done"}))
 	const prompt = "only-in-memory-prompt"
@@ -328,8 +364,14 @@ func TestLocalRuntimeSubmitIdempotencyAndMinimalReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("幂等重复提交失败：%v", err)
 	}
-	if first.ID != second.ID || env.executor.submitCount != 1 {
-		t.Fatalf("同键只能提交一次：first=%d second=%d submits=%d", first.ID, second.ID, env.executor.submitCount)
+	localRuntimeWaitView(t, env, 7, first.ID, "idem-1", func(view model.LocalRuntimeTaskView) bool {
+		return view.GenerationStatus == model.LocalRuntimeGenerationSucceeded
+	}, "生成完成")
+	if first.ID != second.ID {
+		t.Fatalf("同键必须返回原任务：first=%d second=%d", first.ID, second.ID)
+	}
+	if submit, _, _ := env.executor.counts(); submit != 1 {
+		t.Fatalf("同键只能提交一次：submits=%d", submit)
 	}
 	if first.Credits != 0 || first.ChargedCredits == nil || *first.ChargedCredits != 0 {
 		t.Fatalf("本地运行时不应扣画布积分：%+v", first.GenerationTaskView)
@@ -363,9 +405,9 @@ func TestLocalRuntimeDynamicIdentityUsesFrozenSnapshotAndFullUpstreamModel(t *te
 		localRuntimeIdentityFake: &localRuntimeIdentityFake{},
 		snapshot:                 dynamicSnapshot,
 	}
-	var submitted *provider.Snapshot
+	submitted := make(chan *provider.Snapshot, 1)
 	env := newLocalRuntimeEnvWithIdentity(t, service.LocalRuntimeOptions{}, func(_ context.Context, snap *provider.Snapshot, _ provider.SubmitInput) (*provider.SubmitResult, error) {
-		submitted = snap
+		submitted <- snap
 		return &provider.SubmitResult{ProviderTaskID: "dynamic-upstream"}, nil
 	}, identity, identity.localRuntimeIdentityFake)
 	env.registry.err = provider.ErrModelUnavailable
@@ -376,11 +418,17 @@ func TestLocalRuntimeDynamicIdentityUsesFrozenSnapshotAndFullUpstreamModel(t *te
 	if err != nil {
 		t.Fatalf("动态模型提交失败：%v", err)
 	}
-	if submitted == nil || submitted.Model.UpstreamModel != upstream || len(submitted.Model.UpstreamModel) <= 128 {
-		t.Fatalf("执行器未收到完整上游模型名：%+v", submitted)
+	var submittedSnapshot *provider.Snapshot
+	select {
+	case submittedSnapshot = <-submitted:
+	case <-time.After(time.Second):
+		t.Fatal("执行器没有收到动态模型提交")
 	}
-	if submitted.UserID != 7 || submitted.UserSecretName == "" {
-		t.Fatalf("动态快照没有保持冻结身份：%+v", submitted)
+	if submittedSnapshot == nil || submittedSnapshot.Model.UpstreamModel != upstream || len(submittedSnapshot.Model.UpstreamModel) <= 128 {
+		t.Fatalf("执行器未收到完整上游模型名：%+v", submittedSnapshot)
+	}
+	if submittedSnapshot.UserID != 7 || submittedSnapshot.UserSecretName == "" {
+		t.Fatalf("动态快照没有保持冻结身份：%+v", submittedSnapshot)
 	}
 	if identity.resolveCalls != 1 || env.identity.snapshotCalls != 1 || env.identity.validateCalls != 1 {
 		t.Fatalf("解析、冻结、校验次数错误：resolve=%d freeze=%d validate=%d",
@@ -492,9 +540,13 @@ func TestLocalRuntimeProviderPayloadBounds(t *testing.T) {
 			}
 			return &provider.SubmitResult{ProviderTaskID: "unexpected"}, nil
 		}
-		if _, err := env.svc.SubmitTask(context.Background(), 7, "prepared-too-large", localRuntimeSubmitReq("bound")); err == nil {
-			t.Fatal("超限 Prepared 应失败")
+		view, err := env.svc.SubmitTask(context.Background(), 7, "prepared-too-large", localRuntimeSubmitReq("bound"))
+		if err != nil {
+			t.Fatalf("任务应先同步受理：%v", err)
 		}
+		localRuntimeWaitView(t, env, 7, view.ID, "prepared-too-large", func(view model.LocalRuntimeTaskView) bool {
+			return view.Status == model.TaskFailed
+		}, "超限 Prepared 最终失败")
 	})
 
 	t.Run("state", func(t *testing.T) {
@@ -502,9 +554,12 @@ func TestLocalRuntimeProviderPayloadBounds(t *testing.T) {
 			return &provider.SubmitResult{ProviderTaskID: "state-large", State: bytes.Repeat([]byte("s"), (64<<10)+1)}, nil
 		})
 		view, err := env.svc.SubmitTask(context.Background(), 7, "state-too-large", localRuntimeSubmitReq("bound"))
-		if err == nil || view.Status != model.TaskFailed {
-			t.Fatalf("超限 State 必须失败：view=%+v err=%v", view, err)
+		if err != nil {
+			t.Fatalf("任务应先同步受理：%v", err)
 		}
+		localRuntimeWaitView(t, env, 7, view.ID, "state-too-large", func(view model.LocalRuntimeTaskView) bool {
+			return view.Status == model.TaskFailed
+		}, "超限 State 最终失败")
 	})
 
 	t.Run("outputs", func(t *testing.T) {
@@ -514,9 +569,12 @@ func TestLocalRuntimeProviderPayloadBounds(t *testing.T) {
 		}
 		env := newLocalRuntimeEnv(t, service.LocalRuntimeOptions{}, localRuntimeImmediate(outputs...))
 		view, err := env.svc.SubmitTask(context.Background(), 7, "outputs-too-many", localRuntimeSubmitReq("bound"))
-		if err == nil || view.Status != model.TaskFailed {
-			t.Fatalf("超限产物数量必须失败：view=%+v err=%v", view, err)
+		if err != nil {
+			t.Fatalf("任务应先同步受理：%v", err)
 		}
+		localRuntimeWaitView(t, env, 7, view.ID, "outputs-too-many", func(view model.LocalRuntimeTaskView) bool {
+			return view.Status == model.TaskFailed
+		}, "超限产物数量最终失败")
 	})
 }
 
@@ -528,6 +586,9 @@ func TestLocalRuntimeGetMaterializesURLOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("提交失败：%v", err)
 	}
+	localRuntimeWaitView(t, env, 7, submitted.ID, "idem-download", func(view model.LocalRuntimeTaskView) bool {
+		return view.GenerationStatus == model.LocalRuntimeGenerationSucceeded
+	}, "生成完成")
 	got, err := env.svc.GetTask(context.Background(), 7, submitted.ID)
 	if err != nil {
 		t.Fatalf("领取失败：%v", err)
@@ -575,17 +636,9 @@ func TestLocalRuntimeReferenceMediaIDsMapToMemoryAssets(t *testing.T) {
 			t.Fatalf("运行时素材 ID 必须是 JS 安全整数：%d", id)
 		}
 	}
+	refsCh := make(chan []modelcfg.MediaRef, 1)
 	env.executor.submitFn = func(_ context.Context, _ *provider.Snapshot, in provider.SubmitInput) (*provider.SubmitResult, error) {
-		refs := modelcfg.MediaRefs(in.Input)
-		if len(refs) != 3 {
-			t.Fatalf("应映射三类参考素材：%+v", refs)
-		}
-		want := map[string]uint64{"image": image.ID, "video": video.ID, "audio": audio.ID}
-		for _, ref := range refs {
-			if ref.ID != want[ref.Kind] {
-				t.Fatalf("%s 的运行时素材 ID 未正确映射：got=%+v", ref.Kind, ref)
-			}
-		}
+		refsCh <- modelcfg.MediaRefs(in.Input)
 		return &provider.SubmitResult{ProviderTaskID: "video-upstream"}, nil
 	}
 	_, err = env.svc.SubmitTask(context.Background(), 7, "media-map", &model.LocalRuntimeSubmitReq{
@@ -596,6 +649,21 @@ func TestLocalRuntimeReferenceMediaIDsMapToMemoryAssets(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("提交含参考素材的任务失败：%v", err)
+	}
+	var refs []modelcfg.MediaRef
+	select {
+	case refs = <-refsCh:
+	case <-time.After(time.Second):
+		t.Fatal("执行器没有收到参考素材任务")
+	}
+	if len(refs) != 3 {
+		t.Fatalf("应映射三类参考素材：%+v", refs)
+	}
+	want := map[string]uint64{"image": image.ID, "video": video.ID, "audio": audio.ID}
+	for _, ref := range refs {
+		if ref.ID != want[ref.Kind] {
+			t.Fatalf("%s 的运行时素材 ID 未正确映射：got=%+v", ref.Kind, ref)
+		}
 	}
 }
 
@@ -665,6 +733,9 @@ func TestLocalRuntimeMemoryDeliveryRetryDoesNotResubmit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("提交失败：%v", err)
 	}
+	localRuntimeWaitView(t, env, 7, submitted.ID, "idem-retry", func(view model.LocalRuntimeTaskView) bool {
+		return view.GenerationStatus == model.LocalRuntimeGenerationSucceeded
+	}, "生成完成")
 	first, err := env.svc.GetTask(context.Background(), 7, submitted.ID)
 	if err != nil {
 		t.Fatalf("首次领取失败：%v", err)
@@ -693,6 +764,9 @@ func TestLocalRuntimeIrrecoverableDeliveryStopsRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("提交失败：%v", err)
 	}
+	localRuntimeWaitView(t, env, 7, submitted.ID, "idem-terminal-delivery", func(view model.LocalRuntimeTaskView) bool {
+		return view.GenerationStatus == model.LocalRuntimeGenerationSucceeded
+	}, "生成完成")
 	first, err := env.svc.GetTask(context.Background(), 7, submitted.ID)
 	if err != nil {
 		t.Fatalf("首次领取失败：%v", err)
@@ -726,6 +800,9 @@ func TestLocalRuntimeCancelDuringDownloadCannotResurrect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("提交失败：%v", err)
 	}
+	localRuntimeWaitView(t, env, 7, submitted.ID, "cancel-download", func(view model.LocalRuntimeTaskView) bool {
+		return view.GenerationStatus == model.LocalRuntimeGenerationSucceeded
+	}, "生成完成")
 	type outcome struct {
 		view  *model.LocalRuntimeTaskView
 		err   error
@@ -816,7 +893,7 @@ func TestLocalRuntimeCrashReceiptIsUnknown(t *testing.T) {
 	if view.ErrorCode != "runtime_restarted" {
 		t.Fatalf("错误码不对：%+v", view)
 	}
-	if env.executor.submitCount != 0 {
+	if submit, _, _ := env.executor.counts(); submit != 0 {
 		t.Fatal("崩溃后回执不能自动重新提交")
 	}
 }
@@ -827,6 +904,9 @@ func TestLocalRuntimeCancelStopsPolling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("提交失败：%v", err)
 	}
+	localRuntimeWaitView(t, env, 7, submitted.ID, "idem-cancel", func(view model.LocalRuntimeTaskView) bool {
+		return view.Status == model.TaskQueued
+	}, "任务被上游受理")
 	canceled, err := env.svc.CancelTask(context.Background(), 7, submitted.ID)
 	if err != nil {
 		t.Fatalf("取消失败：%v", err)
@@ -904,6 +984,9 @@ func TestLocalRuntimeListByIdempotencyKeyIsReadOnlyRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("提交失败：%v", err)
 	}
+	localRuntimeWaitView(t, env, 7, submitted.ID, "lost-task-id", func(view model.LocalRuntimeTaskView) bool {
+		return view.Status == model.TaskQueued
+	}, "任务被上游受理")
 	views, err := env.svc.ListTasks(context.Background(), 7, &model.LocalRuntimeTaskListReq{IdempotencyKey: "lost-task-id"})
 	if err != nil {
 		t.Fatalf("按幂等键恢复失败：%v", err)
@@ -1025,6 +1108,9 @@ func TestLocalRuntimePerUserTaskLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("首个任务失败：%v", err)
 	}
+	localRuntimeWaitView(t, env, 7, first.ID, "user-limit-1", func(view model.LocalRuntimeTaskView) bool {
+		return view.Status == model.TaskQueued
+	}, "首个任务被上游受理")
 	_, err = env.svc.SubmitTask(context.Background(), 7, "user-limit-2", localRuntimeSubmitReq("two"))
 	if errcodeOf(err) != errcode.ErrTooManyTasks.Code {
 		t.Fatalf("单用户任务限额应拒绝第二个任务：%v", err)

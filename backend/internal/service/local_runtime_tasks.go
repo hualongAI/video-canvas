@@ -80,7 +80,8 @@ type localRuntimeTask struct {
 }
 
 // SubmitTask 提交一个本地运行时任务；请求输入和模型快照只保存在受限内存中。
-// 相同用户与幂等键只创建一次任务，重复调用不会重新提交上游。
+// 完成授权与最小回执创建即返回，上游提交及轮询由受任务时限约束的后台任务继续。
+// 相同用户与幂等键只创建一次任务；上游失败通过任务状态展示，重复调用不会重新提交上游。
 func (s *LocalRuntimeService) SubmitTask(ctx context.Context, userID uint64, idempotencyKey string, req *model.LocalRuntimeSubmitReq) (*model.LocalRuntimeTaskView, error) {
 	// 1. 基本身份和幂等键校验；请求体键在前，请求头由 handler 传入并覆盖。
 	if userID == 0 {
@@ -116,10 +117,7 @@ func (s *LocalRuntimeService) SubmitTask(ctx context.Context, userID uint64, ide
 		return nil, err
 	}
 
-	// 3. 只尝试提交一次；分类为结果未知时不自动重发，避免上游已经受理后重复扣费。
-	if err := s.submitUpstream(ctx, task); err != nil {
-		return s.taskView(task, true), err
-	}
+	// 3. reserveTask 已原子登记后台执行；此处只返回受理回执，不等待同步生图或文字结果。
 	return s.taskView(task, true), nil
 }
 
@@ -243,6 +241,9 @@ func copyLocalRuntimeInput(raw []byte) (map[string]any, error) {
 func (s *LocalRuntimeService) reserveTask(ctx context.Context, userID uint64, key string, snap *provider.Snapshot, input map[string]any) (*localRuntimeTask, *model.LocalRuntimeTaskView, error) {
 	s.submitMu.Lock()
 	defer s.submitMu.Unlock()
+	if s.closed {
+		return nil, nil, errcode.ErrInternal.WithMsg("本地计算服务正在关闭，请稍后重试")
+	}
 	if existing := s.taskByKey[localRuntimeTaskKey(userID, key)]; existing != nil {
 		return nil, s.taskView(existing, true), nil
 	}
@@ -284,6 +285,8 @@ func (s *LocalRuntimeService) reserveTask(ctx context.Context, userID uint64, ke
 	task := newLocalRuntimeTask(row, snap, input, deadline, now.Add(s.opts.TaskTTL))
 	s.tasks[task.ID] = task
 	s.taskByKey[localRuntimeTaskKey(userID, key)] = task
+	// 与回执及内存索引一起登记后台执行，避免并发重试重复提交或 Close 漏等任务。
+	s.startTaskSubmitLocked(task)
 	return task, nil, nil
 }
 
@@ -311,11 +314,19 @@ func localRuntimeTaskDeadline(snap *provider.Snapshot) time.Duration {
 
 func (s *LocalRuntimeService) submitUpstream(ctx context.Context, task *localRuntimeTask) error {
 	task.mu.Lock()
+	if !pollAllowedLocked(task) {
+		task.mu.Unlock()
+		return nil
+	}
 	snap := task.snapshot
 	taskRef := task.taskRef
 	input := task.input
 	task.SubmittedAt = timePtr(s.now())
+	task.Status, task.GenerationStatus = model.TaskRunning, model.TaskRunning
+	task.Version++
+	task.UpdatedAt = s.now()
 	task.mu.Unlock()
+	s.persistTask(ctx, task)
 	result, err := s.executor.Submit(ctx, snap, provider.SubmitInput{
 		Task: taskRef, Input: input,
 		OnPrepared: func(_ context.Context, prepared json.RawMessage) error {
@@ -332,6 +343,10 @@ func (s *LocalRuntimeService) submitUpstream(ctx context.Context, task *localRun
 			return nil
 		},
 	})
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		s.expireTask(localRuntimePrivateContext(), task)
+		return ctx.Err()
+	}
 	if err != nil {
 		return s.handleSubmitError(ctx, task, err)
 	}
@@ -364,7 +379,6 @@ func (s *LocalRuntimeService) submitUpstream(ctx context.Context, task *localRun
 		return nil
 	}
 	s.persistTask(ctx, task)
-	s.startTaskPoll(task)
 	return nil
 }
 
