@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
 import service from "@/utils/requests/service";
+import type { HualongCredential } from "@/api/credentials/type";
 import {
   credentialUsageForRuntimeTask,
   resolveRuntimeCredentialRef,
@@ -179,5 +180,70 @@ describe("本地计算入口分流", () => {
     expect(
       await resolveRuntimeCredentialRef({ ...retry, idempotency_key: "new-default" }, "7", store),
     ).toBe("new-default");
+  });
+
+  test("Agent 的新步骤显式使用原 Key，默认切换不会改变审批、恢复或唤醒的请求", async () => {
+    useHualongCredentialsStore.setState({
+      status: "ready",
+      view: {
+        credentials: ["frozen-a", "default-b"].map((id): HualongCredential => ({
+          id,
+          name: id,
+          maskedKey: "sk-****",
+          groupIds: ["34"],
+          groupNames: ["文字"],
+          usages: ["text"],
+          defaultFor: id === "default-b" ? ["text"] : [],
+        })),
+        defaults: { image: null, video: null, text: "default-b" },
+      },
+    });
+    const post = spyOn(service, "post").mockResolvedValue({ status: "succeeded" });
+    spies.push(post);
+    for (const phase of ["approval", "resume", "watch-wake"]) {
+      await submitLocalRuntimeTask({
+        action: "agent.chat",
+        idempotency_key: `real-frozen-step:${phase}`,
+        credential_ref: "frozen-a",
+        payload: { model_key: "agent-1" },
+      });
+    }
+    expect(post).toHaveBeenCalledTimes(3);
+    for (const call of post.mock.calls) {
+      expect(call[1]).toMatchObject({ credential_ref: "frozen-a" });
+    }
+  });
+
+  test("原 Key 已删除时，Agent 新步骤明确拒绝且不向默认 B 发起任何计费请求", async () => {
+    useHualongCredentialsStore.setState({
+      status: "ready",
+      view: {
+        credentials: [
+          {
+            id: "remaining-b",
+            name: "新默认 B",
+            maskedKey: "sk-****",
+            groupIds: ["34"],
+            groupNames: ["文字"],
+            usages: ["text"],
+            defaultFor: ["text"],
+          },
+        ],
+        defaults: { image: null, video: null, text: "remaining-b" },
+      },
+    });
+    const post = spyOn(service, "post").mockResolvedValue({ status: "succeeded" });
+    spies.push(post);
+    for (const phase of ["approval", "resume", "watch-wake"]) {
+      await expect(
+        submitLocalRuntimeTask({
+          action: "agent.chat",
+          idempotency_key: `deleted-agent-step:${phase}`,
+          credential_ref: "removed-a",
+          payload: { model_key: "agent-1" },
+        }),
+      ).rejects.toMatchObject({ status: 409, code: 59008 });
+    }
+    expect(post).not.toHaveBeenCalled();
   });
 });

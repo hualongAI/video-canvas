@@ -61,6 +61,7 @@ import {
 import type { LocalContentHandler, LocalContentRequest } from "./routes-types";
 import {
   readLocalRuntimeTask,
+  resolveRuntimeCredentialRef,
   runtimeText,
   submitLocalRuntimeTask,
   type SubmitLocalRuntimeTask,
@@ -152,6 +153,61 @@ const agentMode = (value: unknown, fallback: AgentMode = "all"): AgentMode =>
   value === "admin"
     ? value
     : fallback;
+
+/** 本地 run 额外保存的文字凭据冻结引用。 */
+type FrozenAgentRun = AgentRunDto & {
+  /** 运行创建时冻结的文字 Key。 */
+  credential_ref?: string;
+};
+
+/**
+ * 读取已持久化的运行凭据；缺失时拒绝续跑，绝不回退当前默认。
+ * @param run 本地运行
+ * @param checkpoint 可选检查点
+ * @returns 非空凭据引用
+ */
+const frozenRunCredential = (run: AgentRunDto, checkpoint?: AgentRunCheckpoint): string => {
+  const credential =
+    checkpoint?.credential_ref?.trim() || (run as FrozenAgentRun).credential_ref?.trim() || "";
+  if (!credential) {
+    throw new LocalContentError("当前运行没有冻结文字 Key，不能安全续跑；请新建运行", 409, 59008);
+  }
+  return credential;
+};
+
+/**
+ * 每个新收费步骤开始前，用独立验证键确认冻结 Key 仍在当前用户名下并支持文字用途。
+ * @param store 当前账号本地仓库
+ * @param dependencies 路由依赖
+ * @param run 本次运行
+ * @param credentialRef 已冻结引用
+ * @param modelKey 本次模型
+ * @param purpose 验证用途标识
+ * @returns 校验通过的同一冻结引用
+ */
+const validateRunCredentialForNewStep = async (
+  store: LocalContentStore,
+  dependencies: AgentRouteDependencies,
+  run: AgentRunDto,
+  credentialRef: string,
+  modelKey: string,
+  purpose: string,
+): Promise<string> => {
+  const validated = await resolveRuntimeCredentialRef(
+    {
+      action: "agent.chat",
+      idempotency_key: `credential-check:${run.id}:${purpose}:${dependencies.newId()}`,
+      payload: { model_key: modelKey },
+      credential_ref: credentialRef,
+    },
+    dependencies.currentUserId() ?? "",
+    store,
+  );
+  if (validated !== credentialRef) {
+    throw new LocalContentError("当前用途解析出了不同的文字 Key，已停止本次运行", 409, 59008);
+  }
+  return validated;
+};
 
 const isActiveRun = (run: AgentRunDto): boolean => ACTIVE_RUN_STATUSES.includes(run.status);
 
@@ -356,8 +412,35 @@ const deliverWatchBatch = async (
   }
   if (activeRuns.length > 0) return undefined;
 
+  const sourceCredentials = new Set<string>();
+  let sourceRunForValidation: AgentRunDto | undefined;
+  for (const sourceRunId of new Set(batches.map((batch) => batch.run_id))) {
+    const sourceRun = await store.get<AgentRunDto>(COLLECTION.runs, sourceRunId);
+    if (!sourceRun) {
+      throw new LocalContentError("生成批次缺少原运行，无法安全唤醒 Agent", 409, 59008);
+    }
+    sourceRunForValidation ??= sourceRun;
+    const checkpoint = await loadAgentRunCheckpoint(store, sourceRunId);
+    sourceCredentials.add(frozenRunCredential(sourceRun, checkpoint));
+  }
+  if (sourceCredentials.size !== 1) {
+    throw new LocalContentError(
+      "同一批生成结果来自不同冻结文字 Key，不能混合唤醒 Agent",
+      409,
+      59008,
+    );
+  }
+  const sourceCredential = [...sourceCredentials][0]!;
+  await validateRunCredentialForNewStep(
+    store,
+    dependencies,
+    sourceRunForValidation!,
+    sourceCredential,
+    session.model_key,
+    "watch-wake",
+  );
   const wakeRunId = `wake:${session.id}:${batches.map((batch) => batch.batch_id).join("+")}`;
-  const candidate: AgentRunDto = {
+  const candidate: FrozenAgentRun = {
     id: wakeRunId,
     session_id: session.id,
     canvas_id: session.canvas_id,
@@ -371,6 +454,7 @@ const deliverWatchBatch = async (
     error_message: "",
     created_at: dependencies.now(),
     ended_at: null,
+    credential_ref: sourceCredential,
   };
   let created = false;
   const run = await store.update<AgentRunDto>(COLLECTION.runs, wakeRunId, (current) => {
@@ -419,6 +503,7 @@ const deliverWatchBatch = async (
       [{ role: "user", content: text }],
       [],
       session.model_key,
+      sourceCredential,
       controller.signal,
       undefined,
       false,
@@ -852,10 +937,15 @@ const runAgentLoop = async (
   initialMessages: Array<Record<string, unknown>>,
   initialImages: string[],
   modelKey: string,
+  credentialRef: string,
   signal: AbortSignal,
   checkpoint?: AgentRunCheckpoint,
   initialAttachmentIds: string[] = [],
 ): Promise<AgentRunDto> => {
+  const frozenCredentialRef = credentialRef.trim();
+  if (!frozenCredentialRef) {
+    throw new LocalContentError("运行缺少冻结文字 Key，无法提交模型请求", 409, 59008);
+  }
   const messages =
     checkpoint?.messages.map(
       (message) => stripInlineImageData(message) as Record<string, unknown>,
@@ -893,6 +983,14 @@ const runAgentLoop = async (
   let iteration = checkpoint?.iteration ?? 0;
   for (; iteration < iterationLimit; iteration += 1) {
     signal.throwIfAborted();
+    await validateRunCredentialForNewStep(
+      store,
+      dependencies,
+      run,
+      frozenCredentialRef,
+      modelKey,
+      `step-${iteration}`,
+    );
     const queued = (
       await store.list<{
         id?: string;
@@ -931,6 +1029,7 @@ const runAgentLoop = async (
       images: [],
       attachment_ids: attachmentIds,
       model_key: modelKey,
+      credential_ref: frozenCredentialRef,
       system,
       credits,
       context_tokens: contextTokens,
@@ -942,6 +1041,7 @@ const runAgentLoop = async (
       {
         action: "agent.chat",
         idempotency_key: `${run.id}:step:${iteration}`,
+        credential_ref: frozenCredentialRef,
         payload: {
           run_id: run.id,
           session_id: session.id,
@@ -1101,6 +1201,7 @@ const runAgentLoop = async (
           images: [],
           attachment_ids: attachmentIds,
           model_key: modelKey,
+          credential_ref: frozenCredentialRef,
           system,
           credits,
           context_tokens: contextTokens,
@@ -1135,6 +1236,7 @@ const runAgentLoop = async (
     images: [],
     attachment_ids: attachmentIds,
     model_key: modelKey,
+    credential_ref: frozenCredentialRef,
     system,
     credits,
     context_tokens: contextTokens,
@@ -1161,6 +1263,7 @@ const launchAgentRun = async (
   initialMessages: Array<Record<string, unknown>>,
   initialImages: string[],
   modelKey: string,
+  credentialRef: string,
   signal?: AbortSignal,
   checkpoint?: AgentRunCheckpoint,
   throwOnError = true,
@@ -1176,6 +1279,7 @@ const launchAgentRun = async (
       initialMessages,
       initialImages,
       modelKey,
+      credentialRef,
       effectiveSignal,
       checkpoint,
       initialAttachmentIds,
@@ -1240,8 +1344,23 @@ const startRun = async (
   if (active) fail("画布上已有运行中的 Agent", 409, 60002);
 
   const at = dependencies.now();
-  const run: AgentRunDto = {
-    id: dependencies.newId(),
+  const runId = dependencies.newId();
+  const modelKey = data?.agent_model_key || session.model_key;
+  const credentialRef = await resolveRuntimeCredentialRef(
+    {
+      action: "agent.chat",
+      idempotency_key: `run-credential:${runId}`,
+      payload: { model_key: modelKey },
+      ...(data?.credential_ref ? { credential_ref: data.credential_ref } : {}),
+    },
+    dependencies.currentUserId() ?? "",
+    store,
+  );
+  if (!credentialRef) {
+    throw new LocalContentError("当前文字用途没有可冻结的 Key", 409, 59008);
+  }
+  const run: FrozenAgentRun = {
+    id: runId,
     session_id: session.id,
     canvas_id: session.canvas_id,
     status: "queued",
@@ -1254,6 +1373,7 @@ const startRun = async (
     error_message: "",
     created_at: at,
     ended_at: null,
+    credential_ref: credentialRef,
   };
   await store.put(COLLECTION.runs, run.id, run);
 
@@ -1290,7 +1410,8 @@ const startRun = async (
       session,
       history,
       attachmentContext.images,
-      data?.agent_model_key || session.model_key,
+      modelKey,
+      credentialRef,
       signal,
       undefined,
       true,
@@ -1391,6 +1512,16 @@ const resumeRun = async (
   if (isActiveRun(run)) fail("运行仍在进行中", 409, 60017);
   if (!RESUMABLE_RUN_STATUSES.includes(run.status)) fail("当前运行状态不能继续", 409, 60017);
   const session = await requireSession(store, run.session_id);
+  const checkpoint = await loadAgentRunCheckpoint(store, run.id);
+  const credentialRef = frozenRunCredential(run, checkpoint);
+  await validateRunCredentialForNewStep(
+    store,
+    dependencies,
+    run,
+    credentialRef,
+    checkpoint?.model_key || session.model_key,
+    "resume",
+  );
   const queued = await updateRun(store, run, {
     status: "queued",
     error_code: "",
@@ -1415,7 +1546,6 @@ const resumeRun = async (
     run.id,
     dependencies.now(),
   );
-  const checkpoint = await loadAgentRunCheckpoint(store, run.id);
   const history =
     checkpoint?.messages ?? localConversationMessages(await listSessionEvents(store, session.id));
   const continuation = stringField(request.data, "message").trim();
@@ -1432,6 +1562,7 @@ const resumeRun = async (
       history,
       [],
       session.model_key,
+      credentialRef,
       signal,
       checkpoint
         ? {
@@ -1457,6 +1588,16 @@ const continueAfterApproval = async (
   signal?: AbortSignal,
 ): Promise<AgentRunDto> => {
   const checkpoint = await loadAgentRunCheckpoint(store, run.id);
+  const credentialRef = frozenRunCredential(run, checkpoint);
+  const modelKey = checkpoint?.model_key || session.model_key;
+  await validateRunCredentialForNewStep(
+    store,
+    dependencies,
+    run,
+    credentialRef,
+    modelKey,
+    "approval-continue",
+  );
   const messages =
     checkpoint?.messages.map((item) => ({ ...item })) ??
     localConversationMessages(await listSessionEvents(store, session.id));
@@ -1485,7 +1626,8 @@ const continueAfterApproval = async (
       session,
       messages,
       checkpoint?.images ?? [],
-      checkpoint?.model_key || session.model_key,
+      modelKey,
+      credentialRef,
       mergedSignal(signal, controller.signal) as AbortSignal,
       checkpoint
         ? {
@@ -1522,6 +1664,18 @@ const decideApproval = async (
   }
   const session = await requireSession(store, run.session_id);
   const ownerUserId = dependencies.currentUserId() ?? fail("请先登录后处理审批", 401, 59003);
+  if (decision.decision === "approve") {
+    const checkpoint = await loadAgentRunCheckpoint(store, run.id);
+    const credentialRef = frozenRunCredential(run, checkpoint);
+    await validateRunCredentialForNewStep(
+      store,
+      dependencies,
+      run,
+      credentialRef,
+      checkpoint?.model_key || session.model_key,
+      `approval-${approval.id}`,
+    );
+  }
 
   let nextStatus: AgentApprovalDto["status"];
   let approvalResult: Record<string, unknown> | null = null;

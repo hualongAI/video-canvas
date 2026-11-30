@@ -18,6 +18,8 @@ export interface AgentRunCheckpoint {
   attachment_ids: string[];
   /** 本轮使用的 Agent 模型。 */
   model_key: string;
+  /** 本次运行创建时冻结的文字 Key 引用。 */
+  credential_ref: string;
   /** 固定的系统提示词和画布快照。 */
   system: string;
   /** 已累计花费积分。 */
