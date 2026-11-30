@@ -148,19 +148,19 @@ describe("默认模型", () => {
     model("second", caps()),
   ];
 
-  test("没存过选择：取第一个可用的；存过且仍可用：沿用；存的已不可用：回到第一个可用", () => {
+  test("没存过选择：取第一个可用的；存过且仍可用：沿用；存的已不可用：要求重选", () => {
     expect(pickVideoModel(list, "")?.key).toBe("first");
     expect(pickVideoModel(list, "second")?.key).toBe("second");
-    expect(pickVideoModel(list, "nope")?.key).toBe("first");
-    expect(pickVideoModel(list, "gone")?.key).toBe("first");
+    expect(pickVideoModel(list, "nope")).toBeUndefined();
+    expect(pickVideoModel(list, "gone")).toBeUndefined();
     expect(pickVideoModel([list[0]], "")).toBeUndefined();
   });
 
-  test("回退顺序：本机偏好 > 项目建剧时选的 > 第一个可用；项目的模型不可用 / 下线也回到第一个", () => {
+  test("回退顺序：本机偏好 > 项目建剧时选的 > 第一个可用；已指定模型失效则要求重选", () => {
     expect(pickVideoModel(list, "", "second")?.key).toBe("second");
     expect(pickVideoModel(list, "first", "second")?.key).toBe("first");
-    expect(pickVideoModel(list, "gone", "second")?.key).toBe("second");
-    expect(pickVideoModel(list, "", "nope")?.key).toBe("first");
-    expect(pickVideoModel(list, "", "gone")?.key).toBe("first");
+    expect(pickVideoModel(list, "gone", "second")).toBeUndefined();
+    expect(pickVideoModel(list, "", "nope")).toBeUndefined();
+    expect(pickVideoModel(list, "", "gone")).toBeUndefined();
   });
 });

@@ -77,7 +77,8 @@ describe("useDramaVideoModel 回退顺序", () => {
     expect(await resolved(undefined)).toBe("first");
   });
 
-  test("项目选的已下线：回到第一个可用", async () => {
-    expect(await resolved("gone")).toBe("first");
+  test("项目或本机选的已下线：保持为空并要求重选", async () => {
+    expect(await resolved("gone")).toBe("");
+    expect(await resolved("third", "gone")).toBe("");
   });
 });

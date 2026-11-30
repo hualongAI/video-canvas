@@ -111,8 +111,8 @@ export function segmentParams(
 }
 
 /**
- * 默认选哪个视频模型：本机存过选择且仍可用就沿用；没有则用短剧建剧时选的；都不可用取第一个可用的；
- * 一个都没有为 undefined。
+ * 默认选哪个视频模型：本机存过选择就严格沿用；没有则用短剧建剧时选的；
+ * 只有从未指定过时才取第一个可用项。已经指定的模型失效后返回 undefined，要求用户重选。
  * @param models 视频模型清单
  * @param savedKey 本机偏好里的模型 key，空串 = 没选
  * @param projectKey 短剧项目自带的视频模型 key，空串 = 没指定
@@ -123,9 +123,7 @@ export function pickVideoModel(
   projectKey = "",
 ): ModelInfo | undefined {
   const usable = models.filter((info) => videoModelSupport(info).ok);
-  return (
-    usable.find((info) => !!savedKey && info.key === savedKey) ??
-    usable.find((info) => !!projectKey && info.key === projectKey) ??
-    usable[0]
-  );
+  if (savedKey) return usable.find((info) => info.key === savedKey);
+  if (projectKey) return usable.find((info) => info.key === projectKey);
+  return usable[0];
 }

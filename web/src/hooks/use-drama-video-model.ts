@@ -12,7 +12,8 @@ import {
 /**
  * 一部短剧当前所选的视频模型：分集页生成脚本（带上模型 key 和时长上限）和片段工作区生成视频共用，
  * 选择存在本机（按短剧分开）。
- * 本机没选时用建剧时选的（projectModel）；再不行或模型已下线 / 不可用，回到第一个可用的。
+ * 本机没选时用建剧时选的（projectModel）；只有两者都未指定时才取第一个可用项。
+ * 已保存的模型失效时保持为空，让用户明确重选。
  */
 export function useDramaVideoModel(dramaId: string, projectModel = "") {
   const remote = useRemoteModels("video");
