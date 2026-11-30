@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"sync"
@@ -1265,7 +1266,18 @@ func (o *operation) writePart(ctx context.Context, mw *multipart.Writer, p partS
 	if filename == "" {
 		filename = "upload"
 	}
-	part, err := mw.CreateFormFile(p.name, filename)
+	// CreateFormFile 固定发送二进制类型，会被严格的图片上游拒绝；保留素材库已经识别的真实类型。
+	// 无效元数据沿用二进制兜底，并先解析再格式化，避免把换行等非法内容写进文件头。
+	contentType := "application/octet-stream"
+	if mediaType, params, parseErr := mime.ParseMediaType(f.Asset.MimeType); parseErr == nil && strings.Contains(mediaType, "/") {
+		if formatted := mime.FormatMediaType(mediaType, params); formatted != "" {
+			contentType = formatted
+		}
+	}
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Disposition", multipart.FileContentDisposition(p.name, filename))
+	header.Set("Content-Type", contentType)
+	part, err := mw.CreatePart(header)
 	if err != nil {
 		return err
 	}

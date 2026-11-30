@@ -42,6 +42,12 @@ func newOpenAIImageEnv(t *testing.T) *openaiimageEnv {
 
 func newOpenAIImageEnvWithRunner(t *testing.T, failParse bool) *openaiimageEnv {
 	t.Helper()
+	assets := &fakeAssets{userID: 9, files: map[uint64][]byte{1: []byte("PNG1"), 2: []byte("PNG2")}}
+	return newOpenAIImageEnvForAssets(t, failParse, assets)
+}
+
+func newOpenAIImageEnvForAssets(t *testing.T, failParse bool, assets provider.AssetStore) *openaiimageEnv {
+	t.Helper()
 	src, err := plugins.Source("openai-image")
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +65,6 @@ func newOpenAIImageEnvWithRunner(t *testing.T, failParse bool) *openaiimageEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assets := &fakeAssets{userID: 9, files: map[uint64][]byte{1: []byte("PNG1"), 2: []byte("PNG2")}}
 	saver := &imageSaver{}
 	activeRunner := runner
 	if failParse {
