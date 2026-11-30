@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
-import { Bot, History, ListChecks, Settings2 } from "lucide-react";
+import { History, ListChecks, Settings2 } from "lucide-react";
 
 import { MOD } from "@/components/canvas-editor/keys";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAdminPageContext } from "@/hooks/use-admin-page-context";
-import { useAgentController, useAgentModels } from "@/hooks/use-agent-controller";
+import { useAgentController, useAgentModelCatalog } from "@/hooks/use-agent-controller";
 import { AgentPanel } from "@/pages/canvas/agent/agent-panel";
 import type { AgentEmptyCopy } from "@/pages/canvas/agent/agent-empty";
 import { useAdminStore } from "@/store/admin";
@@ -44,12 +44,15 @@ export function AdminCanvasScope({ children }: { children: ReactNode }) {
  * 页面上下文（当前页面、选中的渠道 / 模型 / 插件）作为输入框里的引用 chip，发送时带上。
  */
 export function AdminAssistantPanel() {
-  const models = useAgentModels();
+  const catalog = useAgentModelCatalog();
+  const models = catalog.status === "idle" || catalog.status === "loading" ? null : catalog.models;
   const page = useAdminPageContext();
   const setOpen = useAdminStore((s) => s.setAssistantOpen);
   const ctl = useAgentController({
     canvasId: ADMIN_SESSION_SCOPE,
-    models: models ?? [],
+    models: catalog.models,
+    modelsStatus: catalog.status,
+    modelsCredentialId: catalog.credentialId,
     mode: "admin",
     pageContext: page.context,
   });
@@ -61,24 +64,13 @@ export function AdminAssistantPanel() {
       </div>
     );
   }
-  if (models.length === 0) {
-    return (
-      <div className="flex flex-col items-center gap-2 px-6 py-16 text-center">
-        <span className="bg-muted grid size-10 place-items-center rounded-xl">
-          <Bot className="size-5" />
-        </span>
-        <div className="text-sm font-medium">暂时没有可用的 Agent 模型</div>
-        <p className="text-muted-foreground text-xs">请先在模型渠道发布 Agent 模型</p>
-      </div>
-    );
-  }
   return (
     <AdminCanvasScope>
       <AgentPanel
         variant="embedded"
         label={ASSISTANT_NAME}
         ctl={ctl}
-        models={models}
+        models={models ?? []}
         selection={NO_NODES}
         nodes={NO_NODES}
         refNodes={NO_NODES}

@@ -21,6 +21,7 @@ import { MediaLightbox, type LightboxTarget } from "@/components/canvas/media-li
 import { ModelMenu } from "@/components/canvas/model-menu";
 import { PANEL_CHIP_CLASS } from "@/components/canvas/node-prompt-input";
 import { toggleVoice, useVoicePlaying } from "@/components/characters/voice-player";
+import { LOCAL_CONTENT_ONLY } from "@/components/local-mode/unsupported";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -330,11 +331,15 @@ export function CharacterDetailDialog({
                       label: "素材库",
                       onClick: () => media.openLibrary("image", "main"),
                     },
-                    {
-                      icon: <UsersRound />,
-                      label: "真人库",
-                      onClick: () => setPickingHuman(true),
-                    },
+                    ...(!LOCAL_CONTENT_ONLY
+                      ? [
+                          {
+                            icon: <UsersRound />,
+                            label: "真人库",
+                            onClick: () => setPickingHuman(true),
+                          },
+                        ]
+                      : []),
                   ]}
                 />
               )}
@@ -346,14 +351,16 @@ export function CharacterDetailDialog({
                 <span className="text-muted-foreground/70 text-xs tabular-nums">
                   {character.extras.length}/{MAX_EXTRAS}
                 </span>
-                <ChromeButton
-                  className="ml-auto"
-                  aria-label="从真人库引入"
-                  title="从真人库引入（替换主图和补充图）"
-                  onClick={() => setPickingHuman(true)}
-                >
-                  <UsersRound />
-                </ChromeButton>
+                {!LOCAL_CONTENT_ONLY && (
+                  <ChromeButton
+                    className="ml-auto"
+                    aria-label="从真人库引入"
+                    title="从真人库引入（替换主图和补充图）"
+                    onClick={() => setPickingHuman(true)}
+                  >
+                    <UsersRound />
+                  </ChromeButton>
+                )}
                 <ChromeButton
                   aria-label="从素材库选补充图"
                   title={

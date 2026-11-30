@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import type { AssetDto } from "@/api/asset/type";
 import type { AssetKind, LibraryItemDto } from "@/api/asset-library/type";
 import { Segmented } from "@/components/home/segmented";
+import { LOCAL_CONTENT_ONLY } from "@/components/local-mode/unsupported";
 import { ChromeButton, ChromeSeparator } from "@/components/canvas/chrome/chrome";
 import { Button } from "@/components/ui/button";
 import {
@@ -227,7 +228,9 @@ function PickerBody({
   const humans = view.source === "humans";
   const official = view.source === "official";
   const sourceOptions = SOURCE_OPTIONS.filter(
-    (o) => (withHumans || o.value !== "humans") && (withOfficialVoices || o.value !== "official"),
+    (o) =>
+      ((!LOCAL_CONTENT_ONLY && withHumans) || o.value !== "humans") &&
+      (withOfficialVoices || o.value !== "official"),
   );
 
   return (

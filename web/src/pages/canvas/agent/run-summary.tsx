@@ -1,10 +1,10 @@
 import { useState } from "react";
 import NumberFlow from "@number-flow/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { ChevronDown, GitCommitHorizontal, Loader2, LocateFixed, Undo2 } from "lucide-react";
-import { toast } from "sonner";
+import { ChevronDown, GitCommitHorizontal, LocateFixed, Undo2 } from "lucide-react";
 
 import { ChromeTooltip } from "@/components/canvas/chrome/chrome";
+import { AGENT_UNDO_UNAVAILABLE } from "@/components/local-mode/unsupported";
 import type { AgentController } from "@/hooks/use-agent-controller";
 import { DURATION, EASE_OUT, TAP } from "@/lib/motion";
 import { cn } from "@/lib/utils";
@@ -48,8 +48,6 @@ export function useRunChanges(item: Summary, ctl: AgentController, nodes: NodeOp
   const focus = useFocusNode();
   const fit = useFitNodes();
   const [open, setOpen] = useState(false);
-  const [pending, setPending] = useState(false);
-  const [skipped, setSkipped] = useState(0);
   const undone = ctl.undone.has(item.runId);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const touched = [...item.created, ...item.updated];
@@ -66,19 +64,7 @@ export function useRunChanges(item: Summary, ctl: AgentController, nodes: NodeOp
   const labelOf = (id: string) =>
     byId.get(id)?.label ?? item.deleted.find((d) => d.id === id)?.label ?? "已删除的节点";
 
-  const undo = async () => {
-    setPending(true);
-    const result = await ctl.undo(item.runId);
-    setPending(false);
-    if (!result) return;
-    setOpen(false);
-    setSkipped(result.skipped.length);
-    toast.success(
-      result.skipped.length
-        ? `已撤销 ${result.reverted} 项，${result.skipped.length} 项你之后改过，保持不动`
-        : `已撤销 ${result.reverted} 项`,
-    );
-  };
+  const undo = async () => null;
   const locateAll = () => {
     if (fit(touched)) useAgentHighlight.getState().touch(touched);
   };
@@ -90,8 +76,6 @@ export function useRunChanges(item: Summary, ctl: AgentController, nodes: NodeOp
     item,
     open,
     setOpen,
-    pending,
-    skipped,
     undone,
     rows,
     touched,
@@ -150,13 +134,9 @@ export function ChangesPill({ changes }: { changes: Changes }) {
 /** 改动明细：逐行定位，底部「全部定位」和「撤销本轮」；从胶囊下方长出来 */
 export function ChangesPanel({ changes }: { changes: Changes }) {
   const reduce = useReducedMotion();
-  const { open, undone, skipped, rows, touched, labelOf, pending, undo, locate, locateAll } =
-    changes;
+  const { open, undone, rows, touched, labelOf, locate, locateAll } = changes;
   return (
     <>
-      {undone && skipped > 0 && (
-        <p className="text-muted-foreground text-xs">{skipped} 项你之后改过，保持不动</p>
-      )}
       <AnimatePresence initial={false}>
         {open && (
           <motion.div
@@ -186,28 +166,29 @@ export function ChangesPanel({ changes }: { changes: Changes }) {
               ))}
             </ul>
             {!undone && (
-              <div className="border-foreground/8 flex items-center gap-1 border-t p-1">
-                {touched.length > 0 && (
-                  <ChromeTooltip label="把改动过的节点框进视口">
-                    <button type="button" onClick={locateAll} className={FOOT_BTN}>
-                      <LocateFixed className="size-3.5" />
-                      全部定位
-                    </button>
-                  </ChromeTooltip>
-                )}
-                <button
-                  type="button"
-                  disabled={pending}
-                  onClick={() => void undo()}
-                  className={cn(FOOT_BTN, "hover:text-destructive ml-auto")}
-                >
-                  {pending ? (
-                    <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
-                  ) : (
-                    <Undo2 className="size-3.5" />
+              <div className="border-foreground/8 flex flex-col gap-1 border-t p-1">
+                <div className="flex items-center gap-1">
+                  {touched.length > 0 && (
+                    <ChromeTooltip label="把改动过的节点框进视口">
+                      <button type="button" onClick={locateAll} className={FOOT_BTN}>
+                        <LocateFixed className="size-3.5" />
+                        全部定位
+                      </button>
+                    </ChromeTooltip>
                   )}
-                  {pending ? "撤销中" : "撤销本轮"}
-                </button>
+                  <button
+                    type="button"
+                    disabled
+                    title={AGENT_UNDO_UNAVAILABLE}
+                    className={cn(FOOT_BTN, "ml-auto")}
+                  >
+                    <Undo2 className="size-3.5" />
+                    撤销暂不支持
+                  </button>
+                </div>
+                <p role="status" className="text-muted-foreground px-2 pb-1 text-[11px] leading-4">
+                  {AGENT_UNDO_UNAVAILABLE}
+                </p>
               </div>
             )}
           </motion.div>

@@ -16,14 +16,15 @@ type ctxKey struct{}
 
 // state 是一份不可变的关联字段快照：每次 With* 复制一份再改，不影响父 context。
 type state struct {
-	requestID  string
-	userID     uint64
-	attempt    int
-	parentKind string
-	parentID   string
-	extra      []zap.Field   // 其他固定字段，如队列任务的 job_kind
-	run        *Run          // 当前运行；可能被多个协程共享，内部字段并发安全
-	request    *requestScope // 同一个 HTTP 请求共享，访问日志从这里读请求里创建的运行
+	requestID      string
+	userID         uint64
+	attempt        int
+	parentKind     string
+	parentID       string
+	privateContent bool
+	extra          []zap.Field   // 其他固定字段，如队列任务的 job_kind
+	run            *Run          // 当前运行；可能被多个协程共享，内部字段并发安全
+	request        *requestScope // 同一个 HTTP 请求共享，访问日志从这里读请求里创建的运行
 }
 
 // requestScope 记下一个 HTTP 请求里创建或开始的运行，访问日志汇总行据此带上 run_kind / run_id。

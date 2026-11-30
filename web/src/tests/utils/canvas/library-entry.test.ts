@@ -3,6 +3,10 @@ import { describe, expect, test } from "bun:test";
 import { NODE_TOOLBAR } from "@/constants/node-toolbar";
 import type { CanvasNodeData } from "@/types";
 import { addNodeToLibrary, canAddToLibrary } from "@/utils/canvas/library-entry";
+import {
+  getManagedObjectUrl,
+  releaseLocalAssetObjectUrl,
+} from "@/utils/local-content/object-url-registry";
 import { toolbarGate, visibleTail } from "@/utils/canvas/node-toolbar-state";
 
 const node = (over: Partial<CanvasNodeData> = {}): CanvasNodeData => ({
@@ -25,6 +29,20 @@ describe("canAddToLibrary：节点「加入资产库」的显示条件", () => {
   test("不限来源：生成的、上传的都可以", () => {
     expect(canAddToLibrary(node({ uploaded: true, fileName: "a.png" }))).toBe(true);
     expect(canAddToLibrary(node({ uploaded: undefined, taskId: "9" }))).toBe(true);
+  });
+
+  test("store 管理 URL 可加入资产库，未登记纯预览不可", () => {
+    const managed = getManagedObjectUrl(
+      "library-user",
+      "12",
+      new Blob(["image"]),
+      "i1",
+      () => "blob:managed-library",
+      () => {},
+    )!;
+    expect(canAddToLibrary(node({ src: managed, assetId: "12" }))).toBe(true);
+    expect(canAddToLibrary(node({ src: "blob:pure-preview", assetId: undefined }))).toBe(false);
+    releaseLocalAssetObjectUrl("library-user", "12");
   });
 
   test("没有素材 ID、还在生成中、失败、空闲都不显示", () => {

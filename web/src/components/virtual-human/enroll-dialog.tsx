@@ -9,6 +9,11 @@ import {
 } from "@/api/virtual-human";
 import type { VirtualHumanDto } from "@/api/virtual-human/type";
 import { AssetCover } from "@/components/assets/asset-card";
+import {
+  HUMAN_LIBRARY_UNAVAILABLE,
+  LOCAL_CONTENT_ONLY,
+  LocalModeUnsupported,
+} from "@/components/local-mode/unsupported";
 import { DialogSession } from "@/components/dialog-session";
 import { Segmented } from "@/components/home/segmented";
 import { Button } from "@/components/ui/button";
@@ -54,7 +59,26 @@ export function EnrollDialog({
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="flex max-h-[min(88svh,40rem)] flex-col sm:max-w-md">
         <DialogSession open={open}>
-          {shown && <EnrollForm asset={shown} humans={humans} onClose={onClose} onDone={onDone} />}
+          {LOCAL_CONTENT_ONLY ? (
+            <div className="grid gap-4">
+              <DialogHeader>
+                <DialogTitle>真人库不可用</DialogTitle>
+                <DialogDescription>图片仍保存在当前设备。</DialogDescription>
+              </DialogHeader>
+              <LocalModeUnsupported
+                compact
+                title="备案未开放"
+                message={HUMAN_LIBRARY_UNAVAILABLE}
+              />
+              <DialogFooter>
+                <Button type="button" onClick={onClose}>
+                  知道了
+                </Button>
+              </DialogFooter>
+            </div>
+          ) : (
+            shown && <EnrollForm asset={shown} humans={humans} onClose={onClose} onDone={onDone} />
+          )}
         </DialogSession>
       </DialogContent>
     </Dialog>

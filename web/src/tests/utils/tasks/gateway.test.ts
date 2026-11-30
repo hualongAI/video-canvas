@@ -53,6 +53,8 @@ mock.module("@/api/credit", () => ({
   },
 }));
 
+const { useHualongCredentialsStore } = await import("@/store/credentials");
+const { useModelsStore } = await import("@/store/models");
 const { acceptTasks, cancelTasks, submitCanvasTasks, submitRecordTasks } =
   await import("@/utils/tasks/gateway");
 const { useTasksStore } = await import("@/store/tasks");
@@ -67,6 +69,8 @@ beforeEach(() => {
   calls.credits = 0;
   useTasksStore.setState({ tasks: {} });
   useCreditsStore.setState({ credits: null });
+  useModelsStore.getState().clear();
+  useHualongCredentialsStore.setState({ view: null, status: "idle", sessionKey: null });
   createImpl = async () => ({ items: [] });
   cancelImpl = async () => null;
 });
@@ -132,6 +136,59 @@ describe("submitCanvasTasks：画布节点的提交", () => {
     };
     await expect(submitCanvasTasks(request())).rejects.toMatchObject({ code: 40003 });
     expect(calls.create).toHaveLength(1);
+  });
+
+  test("本次点击冻结对应用途 Key，重试期间默认 Key 变化也不漂移", async () => {
+    useHualongCredentialsStore.setState({
+      status: "ready",
+      view: {
+        credentials: [
+          {
+            id: "image-a",
+            name: "图片 A",
+            maskedKey: "sk-****mage",
+            groupIds: ["25"],
+            groupNames: ["生图"],
+            usages: ["image"],
+            defaultFor: ["image"],
+          },
+          {
+            id: "image-b",
+            name: "图片 B",
+            maskedKey: "sk-****mage",
+            groupIds: ["25"],
+            groupNames: ["生图"],
+            usages: ["image"],
+            defaultFor: [],
+          },
+        ],
+        defaults: { image: "image-a", video: null, text: null },
+      },
+    });
+    let attempts = 0;
+    createImpl = async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        useHualongCredentialsStore.setState((state) => ({
+          view: state.view
+            ? {
+                ...state.view,
+                credentials: state.view.credentials.map((item) => ({
+                  ...item,
+                  defaultFor: item.id === "image-b" ? (["image"] as const) : [],
+                })),
+                defaults: { ...state.view.defaults, image: "image-b" },
+              }
+            : null,
+        }));
+        throw { code: "NETWORK_ERROR", status: 0 };
+      }
+      return { items: [] };
+    };
+
+    await submitCanvasTasks(request());
+    expect(calls.create).toHaveLength(2);
+    expect(calls.create.map((call) => call.data.credential_id)).toEqual(["image-a", "image-a"]);
   });
 });
 

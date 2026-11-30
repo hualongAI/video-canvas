@@ -11,6 +11,7 @@ import {
   fillAccept,
   fillAssetPatch,
   fillStartPatch,
+  isMediaAsset,
   replaceImagePatch,
   takeFillFile,
 } from "@/utils/canvas/fill-upload";
@@ -177,6 +178,7 @@ export function useFillUpload({
         patchNode(id, patch);
         return;
       }
+      if (!isMediaAsset(asset)) return warn("素材种类和节点对不上");
       if (asset.kind !== node.data.kind) return warn("素材种类和节点对不上");
       dropIncoming(id);
       patchNode(id, fillAssetPatch(asset));

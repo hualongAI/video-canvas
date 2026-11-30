@@ -223,7 +223,7 @@ export function TaskPromptPanel({
           vm.addRef("audios", asset.id, {
             url: asset.url,
             fileName: asset.fileName ?? "音色",
-            mediaType: asset.kind,
+            mediaType: "audio",
           });
         },
       }

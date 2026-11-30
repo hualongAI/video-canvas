@@ -10,31 +10,23 @@ export function clearSession() {
 }
 
 /**
- * 退出登录前清理本机的画布数据：先尽力把打开着的画布同步到云端，同步完才清草稿，视口记录总是清掉。
- * 动态引入，免得请求层为了退出登录多带一份 IndexedDB 封装。
+ * 退出登录前将打开的画布写入本机。作品和未保存草稿均按账号保留，只释放当前页面的文件地址。
  */
 async function cleanupCanvasData() {
   try {
-    const [{ cleanupBeforeLogout }, { flushAllExit }, { draftStore }, { clearUserViewports }] =
-      await Promise.all([
-        import("@/utils/canvas/logout-cleanup"),
-        import("@/utils/canvas/exit-flush"),
-        import("@/utils/canvas/draft-idb"),
-        import("@/utils/canvas/viewport-store"),
-      ]);
-    await cleanupBeforeLogout({
-      userId: getCurrentUserId(),
-      flushAll: flushAllExit,
-      clearDrafts: (userId) => draftStore.clearUser(userId),
-      clearViewports: (userId) => clearUserViewports(userId),
-    });
+    const [{ flushAllExit }, { releaseLocalFileUrls }] = await Promise.all([
+      import("@/utils/canvas/exit-flush"),
+      import("@/utils/local-content/store"),
+    ]);
+    if (getCurrentUserId()) await flushAllExit();
+    releaseLocalFileUrls();
   } catch {
     // 清理是尽力而为，不能挡住退出登录
   }
 }
 
 /**
- * 退出登录：先同步并清理本机画布数据，再清掉登录数据后整页跳到登录页。
+ * 退出登录：先保存本机画布，再清登录数据后整页跳到登录页；作品保留在所属账号命名空间。
  * 用整页跳转而不是路由跳转：内存里的 store（积分、任务、管理端角色、WebSocket）都随页面销毁，
  * 下一个登录的人不会看到上一个账号的残留。
  */

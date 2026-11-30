@@ -22,6 +22,7 @@ import (
 type credentialMemoryRepo struct {
 	mu               sync.Mutex
 	items            map[string]*model.HualongCredential
+	deleted          map[string]*model.HualongCredential
 	defaults         map[string]map[string]string
 	migrated         map[uint64]bool
 	failDefaultsOnce bool
@@ -29,7 +30,8 @@ type credentialMemoryRepo struct {
 
 func newCredentialMemoryRepo() *credentialMemoryRepo {
 	return &credentialMemoryRepo{
-		items: map[string]*model.HualongCredential{}, defaults: map[string]map[string]string{},
+		items: map[string]*model.HualongCredential{}, deleted: map[string]*model.HualongCredential{},
+		defaults: map[string]map[string]string{},
 		migrated: map[uint64]bool{},
 	}
 }
@@ -71,12 +73,41 @@ func (r *credentialMemoryRepo) GetCredential(_ context.Context, userID uint64, i
 	return &result, nil
 }
 
+func (r *credentialMemoryRepo) GetCredentialBySecretName(_ context.Context, userID uint64, secretName string) (*model.HualongCredential, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, item := range r.items {
+		if item.UserID == userID && item.SecretName == secretName {
+			result := *item
+			return &result, nil
+		}
+	}
+	for _, item := range r.deleted {
+		if item.UserID == userID && item.SecretName == secretName {
+			result := *item
+			return &result, nil
+		}
+	}
+	return nil, repository.ErrNotFound
+}
+
 func (r *credentialMemoryRepo) UpsertCredential(_ context.Context, userID uint64, credential *model.HualongCredential) (*model.HualongCredential, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, item := range r.items {
 		if item.UserID == userID && item.ExternalID == credential.ExternalID {
 			result := *item
+			return &result, nil
+		}
+	}
+	for id, item := range r.deleted {
+		if item.UserID == userID && item.ExternalID == credential.ExternalID {
+			delete(r.deleted, id)
+			result := *item
+			result.Name = credential.Name
+			result.MaskedKey = credential.MaskedKey
+			result.SecretName = credential.SecretName
+			r.items[id] = &result
 			return &result, nil
 		}
 	}
@@ -94,6 +125,20 @@ func (r *credentialMemoryRepo) UpsertCredentialAndSetDefault(_ context.Context, 
 		if item.UserID == userID && item.ExternalID == credential.ExternalID {
 			existing = item
 			break
+		}
+	}
+	if existing == nil {
+		for id, item := range r.deleted {
+			if item.UserID == userID && item.ExternalID == credential.ExternalID {
+				delete(r.deleted, id)
+				result := *item
+				result.Name = credential.Name
+				result.MaskedKey = credential.MaskedKey
+				result.SecretName = credential.SecretName
+				r.items[id] = &result
+				existing = &result
+				break
+			}
 		}
 	}
 	if existing == nil {
@@ -137,6 +182,7 @@ func (r *credentialMemoryRepo) DeleteCredentialReference(_ context.Context, user
 	if item == nil || item.UserID != userID {
 		return repository.ErrNotFound
 	}
+	r.deleted[credentialID] = item
 	delete(r.items, credentialID)
 	for usage, id := range r.defaults[itoaTest(userID)] {
 		if id == credentialID {
@@ -168,9 +214,130 @@ func (s credentialSecrets) Get(_ context.Context, name string) (string, error) {
 	return "", service.ErrAISecretNotSet
 }
 
+func (s credentialSecrets) SecretOwnedBy(_ context.Context, name string, userID uint64) (bool, error) {
+	if _, ok := s[name]; !ok {
+		return false, nil
+	}
+	user := strconv.FormatUint(userID, 10)
+	return strings.HasPrefix(name, "user-gwkey:"+user+":") ||
+		strings.HasPrefix(name, "hcred:v2:user:"+user+":"), nil
+}
+
 func (s credentialSecrets) SetSecret(_ context.Context, name, value string, _ uint64) error {
 	s[name] = value
 	return nil
+}
+
+func TestHualongCredentialServiceResolvesNewVersionedSecretByOwner(t *testing.T) {
+	repo, secrets := newCredentialMemoryRepo(), credentialSecrets{"hcred:v2:user:7:text": "new-secret"}
+	repo.items["cred-1"] = &model.HualongCredential{
+		ID: "cred-1", UserID: 7, SecretName: "hcred:v2:user:7:text",
+		Usages: datatypes.JSON([]byte(`["text"]`)),
+	}
+	svc := service.NewHualongCredentialService(repo, secrets, secrets)
+
+	got, err := svc.ResolveFrozenSecret(context.Background(), 7, "hcred:v2:user:7:text")
+	if err != nil || got != "new-secret" {
+		t.Fatalf("新版本化凭据应按 owner 解析：key=%q err=%v", got, err)
+	}
+	if _, err := svc.ResolveFrozenSecret(context.Background(), 8, "hcred:v2:user:7:text"); err == nil {
+		t.Fatal("其他用户不能读取该冻结凭据")
+	}
+}
+
+func TestHualongCredentialServiceResolvesFrozenSecretAfterReferenceDelete(t *testing.T) {
+	repo, secrets := newCredentialMemoryRepo(), credentialSecrets{"hcred:v2:user:7:image": "frozen-image-secret"}
+	repo.items["cred-frozen"] = &model.HualongCredential{
+		ID: "cred-frozen", UserID: 7, ExternalID: "main-frozen",
+		SecretName: "hcred:v2:user:7:image", Usages: datatypes.JSON([]byte(`["image"]`)),
+	}
+	svc := service.NewHualongCredentialService(repo, secrets, secrets)
+	ctx := context.Background()
+
+	if err := repo.DeleteCredentialReference(ctx, 7, "cred-frozen"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.GetCredential(ctx, 7, "cred-frozen"); !errors.Is(err, repository.ErrNotFound) {
+		t.Fatalf("普通凭据查询应隐藏已删除引用：%v", err)
+	}
+	got, err := svc.ResolveFrozenSecret(ctx, 7, "hcred:v2:user:7:image")
+	if err != nil || got != "frozen-image-secret" {
+		t.Fatalf("已冻结 pending 任务必须仍能使用原 Key：key=%q err=%v", got, err)
+	}
+	if _, err := svc.ResolveFrozenSecret(ctx, 8, "hcred:v2:user:7:image"); err == nil {
+		t.Fatal("其他用户不能借软删除 owner 读取冻结 Key")
+	}
+}
+
+func TestHualongCredentialServiceResolvesOldFrozenSecretAfterKeyRotation(t *testing.T) {
+	credRepo := newCredentialMemoryRepo()
+	secretRepo := aiconfigfake.NewMemRepo()
+	secretSvc := service.NewAIConfigService(secretRepo, secretRepo, secretRepo, "test-master-key")
+	svc := service.NewHualongCredentialService(credRepo, secretSvc, secretSvc)
+	ctx := context.Background()
+
+	first, err := svc.StoreSSO(ctx, 7, service.HualongSSOKey{
+		Key: "old-image-key", ExternalID: "stable-main-id",
+		Usages: []string{model.HualongUsageImage}, DefaultUsage: model.HualongUsageImage,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRow, err := credRepo.GetCredential(ctx, 7, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSecretName := oldRow.SecretName
+
+	second, err := svc.StoreSSO(ctx, 7, service.HualongSSOKey{
+		Key: "rotated-image-key", ExternalID: "stable-main-id",
+		Usages: []string{model.HualongUsageImage}, DefaultUsage: model.HualongUsageImage,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID != first.ID {
+		t.Fatalf("同 external_id 轮换应保留画布凭据 ID：first=%s second=%s", first.ID, second.ID)
+	}
+	got, err := svc.ResolveFrozenSecret(ctx, 7, oldSecretName)
+	if err != nil || got != "old-image-key" {
+		t.Fatalf("轮换后旧任务仍应解析旧版本 Key：key=%q secret=%q err=%v", got, oldSecretName, err)
+	}
+	if _, err := svc.ResolveFrozenSecret(ctx, 8, oldSecretName); err == nil {
+		t.Fatal("其他用户不能读取轮换后的旧冻结 Key")
+	}
+}
+
+func TestHualongCredentialServiceResolvesOldFrozenSecretAfterDefaultSwitch(t *testing.T) {
+	credRepo := newCredentialMemoryRepo()
+	secretRepo := aiconfigfake.NewMemRepo()
+	secretSvc := service.NewAIConfigService(secretRepo, secretRepo, secretRepo, "test-master-key")
+	svc := service.NewHualongCredentialService(credRepo, secretSvc, secretSvc)
+	ctx := context.Background()
+
+	first, err := svc.StoreSSO(ctx, 7, service.HualongSSOKey{
+		Key: "first-image-key", ExternalID: "first-main-id",
+		Usages: []string{model.HualongUsageImage}, DefaultUsage: model.HualongUsageImage,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstRow, err := credRepo.GetCredential(ctx, 7, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.StoreSSO(ctx, 7, service.HualongSSOKey{
+		Key: "second-image-key", ExternalID: "second-main-id",
+		Usages: []string{model.HualongUsageImage}, DefaultUsage: model.HualongUsageImage,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.ResolveSecret(ctx, 7, model.HualongUsageImage, ""); err != nil || got != "second-image-key" {
+		t.Fatalf("图片默认值应切换到新 Key：key=%q err=%v", got, err)
+	}
+	if got, err := svc.ResolveFrozenSecret(ctx, 7, firstRow.SecretName); err != nil || got != "first-image-key" {
+		t.Fatalf("切换默认值后旧任务仍应使用冻结 Key：key=%q err=%v", got, err)
+	}
 }
 
 func TestHualongCredentialServiceSeparatesDefaultsAndKeepsEncryptedSecretAfterDelete(t *testing.T) {

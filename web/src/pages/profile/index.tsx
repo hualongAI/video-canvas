@@ -1,14 +1,21 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { useSearchParams } from "react-router";
 import { CalendarDays, PenLine, RotateCcw } from "lucide-react";
 
 import { UserAvatar } from "@/components/user-avatar";
+import {
+  LocalStorageManager,
+  createLocalStorageManagerOperations,
+  createLegacyMigrationSource,
+} from "@/components/local-storage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useBillingStore } from "@/store/billing";
 import { useMeStore } from "@/store/me";
+import { getLocalContentStore } from "@/utils/local-content/store";
+import { getCurrentUserId } from "@/utils/storage/user-id";
 import {
   displayName,
   isProfileTabVisible,
@@ -112,6 +119,29 @@ function IdentityCard({ onEdit }: { onEdit: () => void }) {
  * 个人中心（设计 docs/design/个人中心）：顶部身份卡 + 概览 / 积分 / 资料 / 安全四个 tab。
  * 当前 tab 同步到 ?tab=，积分页的页码同步到 ?page=，刷新后停在原处，也能直达 /profile?tab=security。
  */
+function LocalStoragePanel() {
+  const state = useMemo(() => {
+    try {
+      const userId = getCurrentUserId();
+      if (!userId) throw new Error("请登录后管理本机作品");
+      return {
+        operations: createLocalStorageManagerOperations({
+          userId,
+          store: getLocalContentStore(userId),
+          migration: createLegacyMigrationSource(),
+        }),
+      };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : "本机存储暂不可用" };
+    }
+  }, []);
+  return state.operations ? (
+    <LocalStorageManager operations={state.operations} className="mt-5" />
+  ) : (
+    <p className="text-destructive mt-5 text-sm">{state.error}</p>
+  );
+}
+
 export default function ProfilePage() {
   const [params, setParams] = useSearchParams();
   const tab = parseProfileTab(params.get("tab"));
@@ -150,6 +180,7 @@ export default function ProfilePage() {
         </TabsList>
         <TabsContent value="overview" className="pt-3">
           <OverviewTab />
+          <LocalStoragePanel />
         </TabsContent>
         <TabsContent value="credits" className="pt-3">
           <CreditsTab />

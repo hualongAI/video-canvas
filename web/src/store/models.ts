@@ -3,7 +3,11 @@ import { create } from "zustand";
 import type { CredentialUsage } from "@/api/credentials/type";
 import { getModels } from "@/api/model";
 import type { ModelInfo } from "@/api/model/type";
-import { useHualongCredentialsStore } from "@/store/credentials";
+import {
+  credentialSupportsUsage,
+  defaultCredentialFor,
+  useHualongCredentialsStore,
+} from "@/store/credentials";
 import { currentSessionScope } from "@/utils/storage/user-id";
 
 export type ModelsEntry = {
@@ -28,6 +32,8 @@ type ModelsState = {
   replaceUsageCredential: (usage: CredentialUsage, credentialId: string | null) => Promise<boolean>;
   /** 凭据刷新完成后，按当前默认值重新加载该用途的模型清单 */
   reloadUsage: (usage: CredentialUsage) => Promise<boolean>;
+  /** 读取当前模型缓存实际绑定的凭据；未加载时回落到该用途默认值 */
+  credentialForKind: (kind: string) => string | null;
   /** 清空所有模型缓存和请求代际 */
   clear: () => void;
 };
@@ -42,6 +48,7 @@ type InflightEntry = {
 const inflight = new Map<string, InflightEntry>();
 const generations = new Map<string, number>();
 const activeScopes = new Map<string, string>();
+const activeCredentialIds = new Map<string, string | null>();
 
 /** 凭据用途对应后端模型类型 */
 export const modelKindForUsage = (usage: CredentialUsage) =>
@@ -89,6 +96,7 @@ export const useModelsStore = create<ModelsState>((set, get) => {
           : null;
     const requestSessionKey = currentSessionScope();
     const scope = scopeOf(kind, credentialId, requestSessionKey);
+    if (usage) activeCredentialIds.set(kind, credentialId);
     const scopeChanged = (activeScopes.get(kind) ?? scope) !== scope;
     if (scopeChanged) {
       generations.set(kind, generationOf(kind) + 1);
@@ -178,6 +186,7 @@ export const useModelsStore = create<ModelsState>((set, get) => {
         generations.set(kind, generationOf(kind) + 1);
         inflight.delete(kind);
         activeScopes.set(kind, scopeOf(kind, credentialId));
+        activeCredentialIds.set(kind, credentialId);
       }
       set((state) => ({
         byKind: {
@@ -198,13 +207,38 @@ export const useModelsStore = create<ModelsState>((set, get) => {
       const credentialId = useHualongCredentialsStore.getState().view?.defaults[usage] ?? null;
       return get().replaceUsageCredential(usage, credentialId);
     },
+    credentialForKind: (kind) => {
+      if (activeCredentialIds.has(kind)) return activeCredentialIds.get(kind) ?? null;
+      const usage = usageForModelKind(kind);
+      return usage ? credentialIdForUsage(usage) : null;
+    },
     clear: () => {
       for (const kind of Object.keys(get().byKind)) {
         generations.set(kind, generationOf(kind) + 1);
       }
       inflight.clear();
       activeScopes.clear();
+      activeCredentialIds.clear();
       set({ byKind: {} });
     },
   };
 });
+
+/**
+ * 读取某用途当前默认且仍支持该用途的凭据。
+ * @param usage 创作用途
+ * @returns 凭据字符串 ID；未加载、未配置或用途不匹配时返回 null
+ */
+export function credentialIdForUsage(usage: CredentialUsage): string | null {
+  const credential = defaultCredentialFor(useHualongCredentialsStore.getState().view, usage);
+  return credential && credentialSupportsUsage(credential, usage) ? credential.id : null;
+}
+
+/**
+ * 读取某模型种类应随生成请求冻结的凭据。
+ * @param kind 模型种类
+ * @returns 已加载模型的实际凭据，或默认凭据；没有用途时返回 null
+ */
+export function credentialIdForModelKind(kind: string): string | null {
+  return useModelsStore.getState().credentialForKind(kind);
+}

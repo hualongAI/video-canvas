@@ -66,7 +66,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	// 卫星授权的请求与响应含客户端密钥、一次性 code、token 和 Key，禁止采集正文。
 	privateURL, _ := ctx.Value(privateURLKey{}).(bool)
-	sensitive := t.purpose == "hualong.satellite" || privateURL
+	sensitive := sensitiveCall(ctx, t.purpose) || privateURL
 	var reqBody string
 	reqBytes := req.ContentLength
 	if !sensitive {
@@ -81,6 +81,12 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	resp.Body = &capture{ReadCloser: resp.Body, rec: rec, resp: resp, text: !sensitive && isText(resp.Header.Get("Content-Type"))}
 	return resp, nil
+}
+
+// sensitiveCall 返回这次调用是否禁止采集正文和底层错误原文。
+func sensitiveCall(ctx context.Context, purpose string) bool {
+	// 卫星授权和本地运行时调用都含用户私密内容。
+	return purpose == "hualong.satellite" || logger.PrivateContent(ctx)
 }
 
 // record 是一次调用要记的东西，在响应读完时写出。
@@ -138,19 +144,31 @@ func (r *record) finish(resp *http.Response, body []byte, n int64, err error) {
 		run.AddExt()
 		run.NoteCall(r.call.ID)
 
-		if r.sensitive || !logger.PayloadEnabled() {
-			return
-		}
-		p := logger.PayloadRecord{CallID: r.call.ID, Kind: "http", Purpose: r.call.Purpose, LatencyMs: latency,
-			Request: &logger.PayloadRequest{Method: r.req.Method, URL: r.req.URL.String(), Headers: flatten(r.req.Header), Body: r.reqBody}}
-		if resp != nil {
-			p.Response = &logger.PayloadResponse{Status: resp.StatusCode, Headers: flatten(resp.Header), Body: responseBody(resp, body, n)}
-		}
-		if err != nil {
-			p.Error = err.Error()
-		}
-		logger.Payload(ctx, p)
+		r.writePayload(ctx, resp, body, n, err, latency)
 	})
+}
+
+// writePayload 写普通出站调用的全文；敏感调用在进入日志前直接跳过。
+func (r *record) writePayload(
+	ctx context.Context,
+	resp *http.Response,
+	body []byte,
+	n int64,
+	err error,
+	latency int64,
+) {
+	if r.sensitive || !logger.PayloadEnabled() {
+		return
+	}
+	p := logger.PayloadRecord{CallID: r.call.ID, Kind: "http", Purpose: r.call.Purpose, LatencyMs: latency,
+		Request: &logger.PayloadRequest{Method: r.req.Method, URL: r.req.URL.String(), Headers: flatten(r.req.Header), Body: r.reqBody}}
+	if resp != nil {
+		p.Response = &logger.PayloadResponse{Status: resp.StatusCode, Headers: flatten(resp.Header), Body: responseBody(resp, body, n)}
+	}
+	if err != nil {
+		p.Error = err.Error()
+	}
+	logger.Payload(ctx, p)
 }
 
 // capture 包住响应体：文本响应边读边留一份（最多 MaxPayloadField），读到结尾或关闭时写日志。

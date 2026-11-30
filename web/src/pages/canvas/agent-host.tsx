@@ -6,11 +6,12 @@ import type { ReactNode } from "react";
 import { useCanvasEditor } from "@/components/canvas-editor/editor-api";
 import {
   useAgentController,
-  useAgentModels,
+  useAgentModelCatalog,
   type AgentController,
 } from "@/hooks/use-agent-controller";
 import type { AgentModelDto } from "@/api/agent/type";
 import { usePetStore } from "@/store/pet";
+import type { ModelsEntry } from "@/store/models";
 import type { CanvasNode } from "@/types";
 import { isReferableKind, type RefNode } from "@/utils/agent/selection-refs";
 
@@ -20,6 +21,8 @@ import { PetPeek } from "./pet/pet-peek";
 type AgentHost = {
   /** 可用的 Agent 模型；null 是还在加载 */
   models: AgentModelDto[] | null;
+  /** 当前文字 Key 的 Agent 模型目录状态 */
+  modelsStatus: ModelsEntry["status"];
   /** 浮窗是否打开 */
   open: boolean;
   toggle: () => void;
@@ -48,9 +51,16 @@ export function AgentHostProvider({
   children: ReactNode;
 }) {
   const { getViewport } = useReactFlow();
-  const models = useAgentModels();
+  const catalog = useAgentModelCatalog();
+  const models = catalog.status === "idle" || catalog.status === "loading" ? null : catalog.models;
   const [open, setOpen] = useState(false);
-  const ctl = useAgentController({ canvasId, models: models ?? [], getViewport });
+  const ctl = useAgentController({
+    canvasId,
+    models: catalog.models,
+    modelsStatus: catalog.status,
+    modelsCredentialId: catalog.credentialId,
+    getViewport,
+  });
   const toggle = useCallback(() => setOpen((current) => !current), []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -62,7 +72,10 @@ export function AgentHostProvider({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const value = useMemo(() => ({ models, open, toggle, ctl }), [ctl, models, open, toggle]);
+  const value = useMemo(
+    () => ({ models, modelsStatus: catalog.status, open, toggle, ctl }),
+    [catalog.status, ctl, models, open, toggle],
+  );
   return <AgentHostContext.Provider value={value}>{children}</AgentHostContext.Provider>;
 }
 
@@ -102,11 +115,11 @@ export function AgentDock() {
   );
   return (
     <AnimatePresence>
-      {open && models && models.length > 0 && (
+      {open && (
         <AgentPanel
           key="agent-panel"
           ctl={ctl}
-          models={models}
+          models={models ?? []}
           selection={selection}
           nodes={nodeOptions}
           refNodes={refOptions}

@@ -20,6 +20,7 @@ import { FolderNameDialog } from "@/components/assets/folder-name-dialog";
 import { FolderPickerDialog } from "@/components/assets/folder-picker-dialog";
 import { NewMenu } from "@/components/assets/new-menu";
 import { UploadCard } from "@/components/assets/upload-card";
+import { LOCAL_CONTENT_ONLY } from "@/components/local-mode/unsupported";
 import { EnrollDialog } from "@/components/virtual-human/enroll-dialog";
 import { EmptyMark } from "@/components/home/empty-mark";
 import {
@@ -86,7 +87,7 @@ export function LibraryView({
   const [enrolling, setEnrolling] = useState<AssetDto | null>(null);
 
   /** 真人库：哪些图片已经加入（显示角标、不再提供「加入真人库」），管理员没配置虚拟人像库时不提供入口 */
-  const humans = useVirtualHumans(true);
+  const humans = useVirtualHumans(!LOCAL_CONTENT_ONLY);
   const ownerOf = useMemo(() => humanOfAsset(humans.humans ?? []), [humans.humans]);
 
   /** 地址栏里的文件夹已经不存在（别处删了、链接过期）：回到根目录并提示 */

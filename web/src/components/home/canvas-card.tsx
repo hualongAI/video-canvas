@@ -7,6 +7,7 @@ import { Loader2, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 
 import type { CanvasListItemDto } from "@/api/canvas/type";
 import { CanvasCover } from "@/components/home/canvas-cover";
+import { LOCAL_CONTENT_ONLY, SHARING_UNAVAILABLE } from "@/components/local-mode/unsupported";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -83,7 +84,15 @@ function CardActions({
           <MoreHorizontal />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" sideOffset={6} className="w-36">
-          {onShare && <DropdownMenuItem onClick={onShare}>共享画布</DropdownMenuItem>}
+          {onShare && (
+            <DropdownMenuItem
+              disabled={LOCAL_CONTENT_ONLY}
+              title={LOCAL_CONTENT_ONLY ? SHARING_UNAVAILABLE : undefined}
+              onClick={onShare}
+            >
+              {LOCAL_CONTENT_ONLY ? "共享画布（不支持）" : "共享画布"}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem variant="destructive" onClick={() => setConfirmOpen(true)}>
             <Trash2 />
             删除

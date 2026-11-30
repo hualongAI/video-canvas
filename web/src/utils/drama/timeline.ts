@@ -1,5 +1,11 @@
 import type { AssetDto } from "@/api/asset/type";
-import type { DramaClipHost, Segment, Timeline, TimelineChange } from "@/api/drama/type";
+import type {
+  DramaClipHost,
+  Segment,
+  Timeline,
+  TimelineChange,
+  TimelineMedia,
+} from "@/api/drama/type";
 import {
   IMAGE_DEFAULT_MS,
   MAX_IMAGE_MS,
@@ -170,7 +176,7 @@ export function takeClip(segment: Segment, taskId: string): EditorClip {
 }
 
 /** 一个素材做成的段：视频和音频全长，图片默认 3 秒 */
-export function assetClip(asset: AssetDto): EditorClip {
+export function assetClip(asset: AssetDto & { kind: TimelineMedia }): EditorClip {
   const host: DramaClipHost = {
     kind: "asset",
     segmentId: "",
@@ -181,6 +187,15 @@ export function assetClip(asset: AssetDto): EditorClip {
   };
   const outMs = asset.kind === "image" ? IMAGE_DEFAULT_MS : asset.durationMs || IMAGE_DEFAULT_MS;
   return blankClip(newClipId(), { type: asset.kind, ref: clipRef(host), outMs, host });
+}
+
+/**
+ * 判断素材能否进入短剧时间线。
+ * @param asset 素材
+ * @returns 是图片、视频或音频；文档返回 false
+ */
+export function isTimelineAsset(asset: AssetDto): asset is AssetDto & { kind: TimelineMedia } {
+  return asset.kind === "image" || asset.kind === "video" || asset.kind === "audio";
 }
 
 /** 没剪过的集：主轨按序号、全长、跟随采用，附属轨为空（共享只读时前端自己算，和后端默认时间线一致） */

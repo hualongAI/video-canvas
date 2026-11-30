@@ -1,4 +1,5 @@
 import type { CanvasNodeData, FlowNode, NodeDrama } from "@/types";
+import { isStoredMediaSource } from "@/utils/canvas/media";
 import { characterImageUploaded } from "@/utils/characters/node-character";
 
 import { isBoardNode } from "./board";
@@ -91,7 +92,7 @@ export function assetStatusOf(data: CanvasNodeData, ctx: StatusContext = {}): As
   if (data.status === "error") return "error";
   // 角色卡节点的主图就是节点自己的 src，和图片节点同一个判断
   const hasContent =
-    data.kind === "script" ? !!data.text?.trim() : !!data.src && !data.src.startsWith("blob:");
+    data.kind === "script" ? !!data.text?.trim() : isStoredMediaSource(data.src, data.assetId);
   if (hasContent) return "done";
   const hasPrompt = typeof data.params?.prompt === "string" && data.params.prompt.trim() !== "";
   if (ctx.analyzing && !hasPrompt && !data.prompt) return "analyzing";

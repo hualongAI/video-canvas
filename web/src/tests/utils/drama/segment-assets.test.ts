@@ -10,6 +10,10 @@ import {
   referenceWarning,
   splitByEpisode,
 } from "@/utils/drama/segment-assets";
+import {
+  getManagedObjectUrl,
+  releaseLocalAssetObjectUrl,
+} from "@/utils/local-content/object-url-registry";
 
 type GraphNode = CanvasGraphDto["nodes"][number];
 
@@ -120,6 +124,26 @@ describe("assetsFromGraph：短剧画布上的资产节点", () => {
   test("画布没有节点时是空数组", () => {
     expect(assetsFromGraph(undefined)).toEqual([]);
     expect(assetsFromGraph([])).toEqual([]);
+  });
+
+  test("store 管理的本地对象 URL 视为已保存并还原 assetId", () => {
+    const managed = getManagedObjectUrl(
+      "drama-segment-user",
+      "77",
+      new Blob(["scene"]),
+      "s1",
+      () => "blob:managed-drama-segment",
+      () => {},
+    )!;
+    const [asset] = assetsFromGraph([
+      node("local", {
+        kind: "scene",
+        src: managed,
+        drama: { type: "scene", name: "本地场景", episodes: [] },
+      }),
+    ]);
+    expect(asset).toMatchObject({ src: managed, assetId: "77" });
+    releaseLocalAssetObjectUrl("drama-segment-user", "77");
   });
 });
 

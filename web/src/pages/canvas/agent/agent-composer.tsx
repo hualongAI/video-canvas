@@ -29,18 +29,20 @@ function AgentModelMenu({
   models,
   modelKey,
   busy,
+  issue,
 }: {
   models: AgentModelDto[];
   modelKey: string;
   busy: boolean;
+  issue: string | null;
 }) {
   const patch = useAgentSettings((s) => s.patch);
   const current = models.find((m) => m.key === modelKey);
   return (
     <Popover>
-      <ChromeTooltip label={busy ? "运行中不能换模型" : "Agent 模型"}>
+      <ChromeTooltip label={busy ? "运行中不能换模型" : (issue ?? "Agent 模型")}>
         <PopoverTrigger
-          disabled={busy}
+          disabled={busy || models.length === 0}
           aria-label="Agent 模型"
           className={cn(AGENT_BAR_BTN, "min-w-0 shrink")}
         >
@@ -124,6 +126,7 @@ export function AgentComposer({
   sending,
   models,
   modelKey,
+  modelIssue,
   context,
   selection,
   refNodes,
@@ -148,6 +151,8 @@ export function AgentComposer({
   /** 可选的 Agent 模型和当前选中的 */
   models: AgentModelDto[];
   modelKey: string;
+  /** 当前模型目录不能开始新一轮时的明确原因 */
+  modelIssue?: string | null;
   /** 当前会话的上下文用量和模型的上限（Token） */
   context: { tokens: number; window: number };
   /** 画布上选中的节点 id（含组）：输入框光标处显示浅色占位，激活输入框后变成引用 */
@@ -178,7 +183,9 @@ export function AgentComposer({
   const empty = text.trim() === "";
   const stopMode = busy && empty;
   /** 托盘里的图片让发送不能点的原因（上传中、失败、模型不能看图）；停止不受影响 */
-  const blocked = stopMode ? null : attachmentBlockReason(attachments.items, vision);
+  const blocked = stopMode
+    ? null
+    : (modelIssue ?? attachmentBlockReason(attachments.items, vision));
   const ready = !stopMode && !empty && !blocked;
 
   const sendLabel = stopMode ? "停止" : (blocked ?? (busy ? "插话" : "发送"));
@@ -211,6 +218,11 @@ export function AgentComposer({
         mentions={canMention}
         skills={canSkill}
       />
+      {modelIssue && (
+        <p role="alert" className="text-status-warning px-1.5 text-xs">
+          {modelIssue}
+        </p>
+      )}
       {/* 底栏永远一行：放不下时先截断模型名、再截断模式名，窄到 360px 以下只留模型 logo */}
       <div className="flex min-w-0 flex-nowrap items-center gap-0.5">
         {canAttach && (
@@ -226,7 +238,12 @@ export function AgentComposer({
         {canSkill && <SkillPopover onPick={(chip) => handle.current?.insertChip(chip)} />}
         <GenerationCredentialBadge usage="text" className="@max-[460px]:hidden" />
         <span className="min-w-1 flex-1" />
-        <AgentModelMenu models={models} modelKey={modelKey} busy={busy} />
+        <AgentModelMenu
+          models={models}
+          modelKey={modelKey}
+          busy={busy}
+          issue={modelIssue ?? null}
+        />
         <ContextRing tokens={context.tokens} window={context.window} />
         <ChromeTooltip label={sendLabel} shortcut={stopMode ? "Esc" : "Enter"} side="top">
           <motion.button

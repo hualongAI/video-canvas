@@ -205,4 +205,22 @@ describe("AgentComposer：画布能力开关", () => {
     });
     expect(removed).toEqual(["model"]);
   });
+
+  test("当前模型不可用：显示原因，发送按钮禁用且模型菜单不可打开", async () => {
+    await mount({
+      text: "继续",
+      modelKey: "",
+      models: [],
+      modelIssue: "已选择的 Agent 模型已不在当前文字 Key 的目录中，请重新选择",
+    });
+    expect(container.textContent).toContain("已选择的 Agent 模型已不在当前文字 Key 的目录中");
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        '[aria-label="已选择的 Agent 模型已不在当前文字 Key 的目录中，请重新选择"]',
+      )?.disabled,
+    ).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>('[aria-label="Agent 模型"]')?.disabled).toBe(
+      true,
+    );
+  });
 });

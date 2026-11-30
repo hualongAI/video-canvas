@@ -103,7 +103,7 @@ test("已打开的素材详情跟随作者保存的当前版本，保留查看�
   }
 });
 
-test("编辑器共享遇到保存失败时停在原画布", async () => {
+test("编辑器共享在本地模式下禁用，不触发保存或版本读取", async () => {
   const dom = await installReaderDom();
   const { MemoryRouter } = await import("react-router");
   const { TopLeftBar } = await import("@/pages/canvas/chrome/top-left-bar");
@@ -135,11 +135,12 @@ test("编辑器共享遇到保存失败时停在原画布", async () => {
       );
     });
     const share = [...document.querySelectorAll('[role="menuitem"]')].find((item) =>
-      item.textContent?.includes("共享画布"),
+      item.textContent?.includes("共享画布（不支持）"),
     );
     expect(share).toBeDefined();
+    expect(share?.getAttribute("aria-disabled")).toBe("true");
     await dom.click(share);
-    expect(saves).toBe(1);
+    expect(saves).toBe(0);
     expect(versionsRead).toBe(0);
     await view.unmount();
     await dom.flush(20);

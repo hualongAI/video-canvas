@@ -51,6 +51,8 @@ export function planAssetNodes(
   let rowHeight = 0;
 
   assets.forEach((asset, index) => {
+    // 文档由 Agent 附件处理，不能把故事正文误建成图片节点。
+    if (asset.kind === "document") return;
     if (index > 0 && index % ASSET_STACK_COLUMNS === 0) {
       rowTop += rowHeight + ASSET_STACK_GAP;
       cursorX = 0;

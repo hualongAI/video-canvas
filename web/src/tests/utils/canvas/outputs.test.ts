@@ -3,6 +3,10 @@ import { describe, expect, test } from "bun:test";
 import type { CanvasNodeData, NodeOutput } from "@/types";
 import { serializeGraph } from "@/utils/canvas/canvas-persistence";
 import {
+  getManagedObjectUrl,
+  releaseLocalAssetObjectUrl,
+} from "@/utils/local-content/object-url-registry";
+import {
   MAX_NODE_OUTPUTS,
   activeOutputIdOf,
   appendOutput,
@@ -33,8 +37,21 @@ describe("readOutputs：读出节点的历次产物", () => {
     ]);
   });
 
-  test("本地 blob、没有 assetId 的素材不算一版", () => {
+  test("有 assetId 的本地 blob 和 store 管理 blob 都算，未登记纯预览不算", () => {
     expect(readOutputs(makeData({ src: "blob:x", assetId: "5" }))).toEqual([]);
+    expect(readOutputs(makeData({ src: "blob:pure-preview" }))).toEqual([]);
+    const managed = getManagedObjectUrl(
+      "outputs-user",
+      "6",
+      new Blob(["a"]),
+      "a",
+      () => "blob:managed-outputs",
+      () => {},
+    )!;
+    expect(readOutputs(makeData({ src: managed, assetId: "stale-id" }))).toEqual([
+      expect.objectContaining({ id: "6", src: managed, assetId: "6" }),
+    ]);
+    releaseLocalAssetObjectUrl("outputs-user", "6");
     expect(readOutputs(makeData({ src: "/files/a.png" }))).toEqual([]);
   });
 });

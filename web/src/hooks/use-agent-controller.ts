@@ -6,12 +6,10 @@ import {
   createAgentSession,
   decideAgentApproval,
   deleteAgentSession,
-  getAgentModels,
   interjectAgentRun,
   renameAgentSession,
   resumeAgentRun,
   startAgentRun,
-  undoAgentRun,
 } from "@/api/agent";
 import type {
   AdminPageContext,
@@ -25,34 +23,57 @@ import type {
 import { useAgentSettings } from "@/store/agent-settings";
 import { ADMIN_SESSION_SCOPE, useAgentStore } from "@/store/agent";
 import { useCreditsStore } from "@/store/credits";
+import { useModelsStore, type ModelsEntry } from "@/store/models";
 import { visibleSessions } from "@/utils/agent/drama";
 import { activeRunId, emptySession } from "@/utils/agent/session-state";
 import { buildRunStrip, buildStatusLine, buildTimeline } from "@/utils/agent/timeline";
 import { activeWatches, ensureNotificationPermission, summarizeWatches } from "@/utils/agent/watch";
+import { useRemoteModels } from "./use-models";
 
 /** 没有会话时共用的空数组，免得每次渲染都是新引用 */
 const NO_SESSIONS: AgentSessionDto[] = [];
+const NO_UNDONE: ReadonlySet<string> = new Set();
 
 /** 输入框不再提供任务模式切换：画布按全能创作运行（后端的另外几种模式和接口保留）；短剧助手传 drama */
 const DEFAULT_MODE: AgentMode = "all";
 
-/** 可用的 Agent 模型：打开浮窗时拉一次；没有已发布的模型时入口按钮变淡 */
-export function useAgentModels() {
-  const [models, setModels] = useState<AgentModelDto[] | null>(null);
-  useEffect(() => {
-    let active = true;
-    void getAgentModels()
-      .then((list) => active && setModels(list))
-      .catch(() => active && setModels([]));
-    return () => {
-      active = false;
-    };
-  }, []);
-  return models;
+/**
+ * 当前文字 Key 可用的 Agent 模型目录。
+ * 直接订阅共享模型缓存，切文字 Key 时由模型 store 换掉这一项并保留请求代际。
+ */
+export function useAgentModelCatalog() {
+  const remote = useRemoteModels("agent");
+  const credentialId = useModelsStore((state) => state.credentialForKind("agent"));
+  const models = useMemo<AgentModelDto[]>(
+    () =>
+      remote.models.map((model) => ({
+        key: model.key,
+        name: model.label,
+        vendor: model.vendor,
+        vision: model.capabilities.vision ?? false,
+        video: model.capabilities.video,
+        context_window: model.capabilities.context?.window ?? 0,
+      })),
+    [remote.models],
+  );
+  return {
+    models,
+    status: remote.status,
+    credentialId,
+    reload: remote.reload,
+  };
 }
 
 /**
- * 画布 Agent 浮窗的全部状态和动作：会话列表与当前会话、发送 / 停止 / 插话、审批决定、撤销本轮、继续。
+ * 兼容只需要模型数组的调用方。
+ * @returns 当前文字 Key 的 Agent 模型
+ */
+export function useAgentModels() {
+  return useAgentModelCatalog().models;
+}
+
+/**
+ * 画布 Agent 浮窗的全部状态和动作：会话列表与当前会话、发送 / 停止 / 插话、审批决定、继续。
  * 数据都来自 agent store（WebSocket 推送 + HTTP 回放）；这里只管「现在看哪个会话」和调用接口。
  * 接口失败的提示由全局请求拦截器弹出，这里只恢复状态。
  * 同一个控制器也驱动短剧助手：传 mode: "drama"，会话建在短剧画布上，只列 drama 会话，不带视口。
@@ -62,12 +83,18 @@ export function useAgentModels() {
 export function useAgentController({
   canvasId,
   models,
+  modelsStatus = "ready",
+  modelsCredentialId = null,
   getViewport,
   mode = DEFAULT_MODE,
   pageContext,
 }: {
   canvasId: string;
   models: AgentModelDto[];
+  /** 当前 Agent 模型目录状态；缺省按 ready，兼容只传静态清单的测试和旧入口 */
+  modelsStatus?: ModelsEntry["status"];
+  /** 当前 Agent 模型目录实际使用的文字 Key；发起运行时冻结为 credential_ref */
+  modelsCredentialId?: string | null;
   /** 当前视口；没有画布视口的入口（短剧助手）不传 */
   getViewport?: () => { x: number; y: number; zoom: number };
   /** 会话与运行的任务模式，默认全能创作 */
@@ -83,8 +110,6 @@ export function useAgentController({
   const [sending, setSending] = useState(false);
   /** 用户点 ✕ 隐藏了计划的那几轮运行 */
   const [hiddenPlans, setHiddenPlans] = useState<ReadonlySet<string>>(new Set());
-  /** 已经撤销过的运行（撤销在服务端只能做一次） */
-  const [undone, setUndone] = useState<ReadonlySet<string>>(new Set());
   const state =
     useAgentStore((s) => (sessionId ? s.sessions[sessionId] : undefined)) ?? emptySession();
   const session = sessions.find((s) => s.id === sessionId) ?? null;
@@ -95,9 +120,20 @@ export function useAgentController({
   const [loadedCanvas, setLoadedCanvas] = useState<string | null>(null);
   const listLoaded = loadedCanvas === canvasId;
 
-  const modelKey = models.some((m) => m.key === settings.modelKey)
-    ? settings.modelKey
-    : (models[0]?.key ?? "");
+  const selectedModel = models.find((model) => model.key === settings.modelKey);
+  const configuredModelKey = settings.modelKey.trim();
+  const modelKey = selectedModel?.key ?? (!configuredModelKey ? (models[0]?.key ?? "") : "");
+  const modelIssue =
+    modelsStatus === "idle" || modelsStatus === "loading"
+      ? "正在加载当前文字 Key 的 Agent 模型"
+      : modelsStatus === "error"
+        ? "无法读取当前文字 Key 的 Agent 模型，请检查网络后重试"
+        : configuredModelKey && !selectedModel
+          ? "已选择的 Agent 模型已不在当前文字 Key 的目录中，请重新选择"
+          : models.length === 0
+            ? "当前文字 Key 没有可用的 Agent 模型"
+            : "";
+  const modelStartBlocked = modelIssue !== "";
 
   /** 切到一个会话：先放上去，再取最新一页聊天记录（加载过的不重复取）；更早的往上翻时再取 */
   const openSession = useCallback(
@@ -221,6 +257,7 @@ export function useAgentController({
     async (text: string, attachments?: AgentAttachmentReq[]) => {
       const message = text.trim();
       if (!message || sendingRef.current) return false;
+      if (!activeRun && modelStartBlocked) return false;
       sendingRef.current = true;
       setSending(true);
       try {
@@ -240,6 +277,7 @@ export function useAgentController({
           // 选中的节点不再整批带上：要引用哪个，就在输入框里变成消息里的 node: chip
           viewport: getViewport?.(),
           agent_model_key: modelKey || undefined,
+          ...(modelsCredentialId && { credential_ref: modelsCredentialId }),
           ...(attachments?.length && { attachments }),
           ...(admin && pageContext && { page_context: pageContext }),
         });
@@ -254,7 +292,19 @@ export function useAgentController({
         setSending(false);
       }
     },
-    [activeRun, admin, decide, ensureSession, getViewport, mode, modelKey, pageContext, pending],
+    [
+      activeRun,
+      admin,
+      decide,
+      ensureSession,
+      getViewport,
+      mode,
+      modelKey,
+      modelStartBlocked,
+      modelsCredentialId,
+      pageContext,
+      pending,
+    ],
   );
 
   const stop = useCallback(async () => {
@@ -271,17 +321,6 @@ export function useAgentController({
       useAgentStore.getState().ingestRun(await resumeAgentRun(runId, addBudget));
     } catch {
       // 全局提示已经弹了
-    }
-  }, []);
-
-  /** 撤销本轮；返回结果（成功）或 null */
-  const undo = useCallback(async (runId: string) => {
-    try {
-      const result = await undoAgentRun(runId);
-      setUndone((prev) => new Set(prev).add(runId));
-      return result;
-    } catch {
-      return null;
     }
   }, []);
 
@@ -367,12 +406,15 @@ export function useAgentController({
     olderFailed: state.historyReady && state.loadError,
     loadOlder,
     modelKey,
-    undone,
+    modelIssue,
+    modelStartBlocked,
+    modelsCredentialId,
+    modelsStatus,
+    undone: NO_UNDONE,
     send,
     stop,
     resume,
     decide,
-    undo,
     rateRun,
     clearRunRating,
     openSession,

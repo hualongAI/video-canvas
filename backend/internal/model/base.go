@@ -21,6 +21,7 @@ func All() []any {
 		&CanvasProject{},
 		&CanvasViewer{}, &CanvasDelivery{}, &CanvasDeliveryStage{},
 		&GenerationTask{},
+		&LocalRuntimeTaskReceipt{},
 		&GenerationTaskEvent{},
 		&WorkerInstance{},
 		&UserCredit{},

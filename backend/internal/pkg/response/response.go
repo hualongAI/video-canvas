@@ -45,7 +45,13 @@ func Fail(c *gin.Context, err error) {
 	var e *errcode.Error
 	if !errors.As(err, &e) {
 		// 带上请求的关联字段（request_id、user_id、请求里的运行），和访问日志、业务日志能用同一个编号串起来
-		logger.Ctx(c.Request.Context()).Error("internal error", zap.Error(err), zap.String("path", c.Request.URL.Path))
+		fields := []zap.Field{zap.String("path", c.Request.URL.Path)}
+		if logger.PrivateContent(c.Request.Context()) {
+			fields = append(fields, zap.String("error_type", "private_content_error"))
+		} else {
+			fields = append(fields, zap.Error(err))
+		}
+		logger.Ctx(c.Request.Context()).Error("internal error", fields...)
 		e = errcode.ErrInternal
 	}
 	c.AbortWithStatusJSON(e.HTTPStatus(), Body{Code: e.Code, Msg: e.Msg, RequestID: utils.GetRequestID(c)})

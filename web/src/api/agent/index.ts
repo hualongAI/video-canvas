@@ -16,13 +16,28 @@ import type {
   SetAgentFeedbackReq,
   StartAgentRunReq,
 } from "./type";
+import type { ModelInfo } from "@/api/model/type";
 
 /**
- * 获取可用的 Agent 模型（后台已发布的 agent 类型模型）
+ * 获取指定文字 Key 可用的 Agent 模型。
+ * @param credentialId 当前文字默认 Key；不传时由后端读取当前默认值
  * @returns 模型列表
  */
-export const getAgentModels = async (): Promise<AgentModelDto[]> =>
-  (await service.get<AgentModelDto[] | null>("/agent/models", undefined)) ?? [];
+export const getAgentModels = async (credentialId?: string): Promise<AgentModelDto[]> => {
+  const list =
+    (await service.get<ModelInfo[] | null>("/models", {
+      kind: "agent",
+      ...(credentialId ? { credential_id: credentialId } : {}),
+    })) ?? [];
+  return list.map((model) => ({
+    key: model.key,
+    name: model.label,
+    vendor: model.vendor,
+    vision: model.capabilities.vision ?? false,
+    video: model.capabilities.video,
+    context_window: model.capabilities.context?.window ?? 0,
+  }));
+};
 
 /**
  * 列出画布上的会话，最近更新的在前

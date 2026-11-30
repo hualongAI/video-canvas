@@ -157,6 +157,22 @@ func (s *AIConfigService) SecretIsSet(ctx context.Context, name string) (bool, e
 	return true, nil
 }
 
+// SecretOwnedBy 只检查不可变凭证名是否由该用户写入，不解密也不返回密文。
+// 用户版本化凭证一旦写入，后续轮换会使用新的 secret_name，旧任务仍可按旧名确认归属。
+func (s *AIConfigService) SecretOwnedBy(ctx context.Context, name string, userID uint64) (bool, error) {
+	if userID == 0 {
+		return false, nil
+	}
+	row, err := s.repo.GetSecret(ctx, name)
+	if errors.Is(err, repository.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return row.UpdatedBy == userID, nil
+}
+
 // Get 实现 provider.SecretResolver：解密并返回凭证明文，只给插件宿主的鉴权注入环节使用。
 // 明文不进日志；不可变版本可缓存，用户 current alias 每次读库以便跨实例换 Key 立即生效。
 func (s *AIConfigService) Get(ctx context.Context, name string) (string, error) {

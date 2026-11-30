@@ -163,6 +163,9 @@ func (s *UserGatewayService) ResolveUserKeyForUsage(ctx context.Context, userID 
 // ResolveCredentialSecret 按任务已冻结的名称读取密文。
 // 这里再次校验用户命名空间，防止历史任务误读其他用户的密钥。
 func (s *UserGatewayService) ResolveCredentialSecret(ctx context.Context, userID uint64, secretName string) (string, error) {
+	if s.creds != nil {
+		return s.creds.ResolveFrozenSecret(ctx, userID, secretName)
+	}
 	prefix := UserGatewaySecretName(userID) + ":"
 	secretName = strings.TrimSpace(secretName)
 	if userID == 0 || !strings.HasPrefix(secretName, prefix) || len(secretName) == len(prefix) {

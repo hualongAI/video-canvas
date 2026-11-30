@@ -132,7 +132,7 @@ export function AgentPanel({
   const [text, setText] = useState("");
   const attachments = useAgentAttachments();
   /** 当前模型能不能看图；没选模型时按会话默认（清单第一个）算 */
-  const vision = (models.find((m) => m.key === ctl.modelKey) ?? models[0])?.vision ?? true;
+  const vision = models.find((m) => m.key === ctl.modelKey)?.vision ?? false;
   const [scrolled, setScrolled] = useState(false);
   const editor = useRef<AgentEditorHandle>(null);
   const bounds = useRef<HTMLDivElement>(null);
@@ -304,6 +304,7 @@ export function AgentPanel({
               sending={ctl.sending}
               models={models}
               modelKey={ctl.modelKey}
+              modelIssue={ctl.busy ? null : ctl.modelIssue}
               context={ctl.context}
               selection={selection}
               refNodes={refNodes}

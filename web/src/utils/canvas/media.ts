@@ -1,12 +1,45 @@
 import { UPLOAD_SIZE_LIMIT } from "@/constants/canvas";
 import type { MediaType, UploadTaken } from "@/types";
+import { assetIdForObjectUrl } from "@/utils/local-content/object-url-registry";
 
 /**
- * blob: 开头的地址是本地文件临时挂出来的，
- * 删节点时得还回去，不然那份文件一直占着内存直到刷新。
+ * 返回地址对应的已保存素材 ID。blob 只认 store 管理的对象 URL，避免旧图替换时残留 assetId。
+ * @param src 媒体地址
+ * @param assetId 节点显式素材 ID
+ * @returns 素材 ID；远程地址或纯临时预览可能为空
+ */
+export function storedAssetIdOf(
+  src: string | null | undefined,
+  assetId?: string | null,
+): string | undefined {
+  if (!src) return undefined;
+  if (src.startsWith("blob:")) return assetIdForObjectUrl(src);
+  return assetId?.trim() || undefined;
+}
+
+/**
+ * 判断媒体是否已经保存。blob 只认 store 管理的对象 URL，显式 assetId 不能把纯预览变成已保存。
+ * @param src 媒体地址
+ * @param assetId 节点显式素材 ID
+ * @returns 已保存返回 true
+ */
+export function isStoredMediaSource(
+  src: string | null | undefined,
+  assetId?: string | null,
+): boolean {
+  if (!src) return false;
+  if (src.startsWith("blob:")) return !!assetIdForObjectUrl(src);
+  void assetId;
+  return true;
+}
+
+/**
+ * 删除节点时回收未登记的纯临时预览地址。
+ * store 管理的 URL 由 object-url-registry 统一释放，不能在这里撤销，否则其它节点会断图。
+ * @param src 媒体地址
  */
 export function releaseObjectUrl(src?: string | null) {
-  if (src?.startsWith("blob:")) URL.revokeObjectURL(src);
+  if (src?.startsWith("blob:") && !assetIdForObjectUrl(src)) URL.revokeObjectURL(src);
 }
 
 /** 按 MIME 前缀认种类，三类之外的文件一概不收 */

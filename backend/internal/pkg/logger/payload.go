@@ -66,7 +66,7 @@ func PayloadEnabled() bool { return payload != nil }
 
 // Payload 往 payload.log 写一条记录，带上 ctx 的关联字段；未开启时是空操作。
 func Payload(ctx context.Context, rec PayloadRecord) {
-	if payload == nil {
+	if payload == nil || PrivateContent(ctx) {
 		return
 	}
 	truncated := false

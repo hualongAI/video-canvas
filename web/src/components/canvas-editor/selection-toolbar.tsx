@@ -34,9 +34,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { DURATION, EASE_OUT } from "@/lib/motion";
-import type { CanvasEdge, CanvasNode, FlowNode, PendingGroup } from "@/types";
+import type { CanvasEdge, CanvasNode, CanvasNodeData, FlowNode, PendingGroup } from "@/types";
 import { arrangeNodes, type ArrangeMode } from "@/utils/canvas/arrange";
 import { absolutePosition, isGroupNode, localizePositions } from "@/utils/canvas/group";
+import { isStoredMediaSource } from "@/utils/canvas/media";
 
 import { animatePositions } from "./arrange-animation";
 import { MOD } from "./keys";
@@ -132,6 +133,22 @@ const ARRANGE_OPTIONS: { mode: ArrangeMode; label: string; icon: typeof Rows3 }[
 ];
 
 /**
+ * 从当前选区提取可下载的已保存素材；未登记的纯 blob 预览不能下载。
+ * @param nodes 当前画布节点
+ * @returns 地址和下载文件名
+ */
+export const selectedDownloadFiles = (
+  nodes: readonly FlowNode[],
+): Array<{ url: string; name: string }> =>
+  nodes.flatMap((node) => {
+    if (!node.selected || node.type !== "canvas") return [];
+    const data = node.data as CanvasNodeData;
+    return data.src && isStoredMediaSource(data.src, data.assetId)
+      ? [{ url: data.src, name: data.fileName ?? data.label }]
+      : [];
+  });
+
+/**
  * 多选时的选区工具条（参考 neoWow）：浮在选区上方，不随缩放变化。
  * 节点数 | 整理布局 | 复制 | 下载 | 删除。
  */
@@ -167,11 +184,7 @@ export function SelectionToolbar({
   );
 
   const download = useCallback(() => {
-    const files = getNodes().flatMap((node) =>
-      node.selected && node.type === "canvas" && node.data.src && !node.data.src.startsWith("blob:")
-        ? [{ url: node.data.src, name: node.data.fileName ?? node.data.label }]
-        : [],
-    );
+    const files = selectedDownloadFiles(getNodes());
     if (files.length === 0) {
       toast.info("选中的节点里还没有可下载的素材");
       return;

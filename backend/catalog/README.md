@@ -40,10 +40,10 @@ node scripts/image-catalog.mjs \
 
 已有非 pending 定价必须已经是 `external_billing:true + per_call + unit=0`，且不能带内部 tiers/cost。任何非 pending、未标记外部计费或价格形态不符的已有模型都会在 21 个目标全部预读后、首次保存前明确拒绝；CLI 不会把原 `unit` 改成 0 后继续启用，也不会擅自替换已有计价。
 
-启用顺序固定为：只读预读全部目标并完成定价/审核预检 → 保存全部草稿并检查校验问题 → 逐个启用原本未启用的模型 → 核验 registry 21/21。保存阶段任一失败时不会发出 `enabled=true`；启用阶段或最终 registry 核验失败时，CLI 会逆序尝试把本次启用的模型恢复到原 `enabled=false`，原本已启用的模型不会被回滚操作关闭。
+启用顺序固定为：只读预读全部目标并完成定价/审核预检 → 保存全部草稿并检查校验问题 → 逐个启用原本未启用的模型 → 通过管理员模型列表、每个精确 targetKey 的详情和 `/validate` 核验 21/21。最终核验不调用用户侧 `/models`，因此不依赖执行发布的管理员是否配置了 image 默认 Key，也不把其个人 Key 的子集误当全站目录。每项必须 enabled、channel/upstream/plugin/version 正确，健康状态为 online 且校验无 issues。保存阶段任一失败时不会发出 `enabled=true`；启用阶段或最终管理员核验失败时，CLI 会逆序尝试把本次启用的模型恢复到原 `enabled=false`，原本已启用的模型不会被回滚操作关闭。
 
 管理 API 没有跨 21 个模型的原子事务，这里的回退是申请间补偿：已保存的草稿可能保留；如果某个回退请求也失败，CLI 会以非零状态明确列出回退失败的目标和原因，不能把这种情况当成已原子恢复。
 
-可用 `--base-url` 或 `VIDEO_CANVAS_ADMIN_BASE_URL` 指向本地测试实例。loopback 地址允许用审核文件完成本地集成，不必伪造生产认证接口。管理员 JWT 只放环境变量，不会写进工件或输出。同步完成后仍需逐模型确认渠道 Key、价卡和真实请求；目录和 registry 可见不等于收费生成验收。
+可用 `--base-url` 或 `VIDEO_CANVAS_ADMIN_BASE_URL` 指向本地测试实例。loopback 地址允许用审核文件完成本地集成，不必伪造生产认证接口。管理员 JWT 只放环境变量，不会写进工件或输出。同步完成后仍需逐模型确认渠道 Key、价卡和真实请求；目录和管理员可见不等于收费生成验收。
 
-本轮独立 PG/Redis 的本地结果见 `LOCAL-VERIFICATION-20261130.md`：21 个唯一模型全部进入 registry，未做真实收费生成，也未部署生产。
+Node 回归已覆盖管理员全站目录核验及用户默认 Key 缺失/子集不回退的场景。最终独立 PG/Redis 结果和限制见 `LOCAL-VERIFICATION-20261130.md`；未做真实收费生成，也未部署生产。

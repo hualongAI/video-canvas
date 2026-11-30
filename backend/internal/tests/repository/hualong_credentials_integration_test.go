@@ -87,6 +87,16 @@ func TestHualongCredentialRepositoryKeepsEncryptedSecretOnDeleteAndIsolatesUsers
 	if err := repo.DeleteCredentialReference(ctx, 88, saved.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := repo.GetCredential(ctx, 88, saved.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("删除引用后普通查询必须隐藏：%v", err)
+	}
+	frozenOwner, err := repo.GetCredentialBySecretName(ctx, 88, secret.Name)
+	if err != nil || frozenOwner.ID != saved.ID {
+		t.Fatalf("已冻结任务必须仍能查询软删除 owner：owner=%+v err=%v", frozenOwner, err)
+	}
+	if _, err := repo.GetCredentialBySecretName(ctx, 89, secret.Name); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("跨用户不能查询冻结 owner：%v", err)
+	}
 	var count int64
 	if err := db.Model(&model.AISecret{}).Where("name = ?", secret.Name).Count(&count).Error; err != nil || count != 1 {
 		t.Fatalf("删除画布引用不能删除加密 secret: count=%d err=%v", count, err)

@@ -3,6 +3,7 @@ import { useCallback, useState } from "react";
 import { useSearchParams } from "react-router";
 
 import { Segmented } from "@/components/home/segmented";
+import { HUMAN_LIBRARY_UNAVAILABLE } from "@/components/local-mode/unsupported";
 import {
   buildAssetsSearch,
   parseAssetsParams,
@@ -58,7 +59,11 @@ export default function AssetsPage() {
             { value: "history", label: "生成历史" },
             { value: "library", label: "个人资产库" },
             { value: "official", label: "音色库" },
-            { value: "humans", label: "真人库" },
+            {
+              value: "humans",
+              label: "真人库",
+              disabledReason: HUMAN_LIBRARY_UNAVAILABLE,
+            },
           ]}
         />
       </div>

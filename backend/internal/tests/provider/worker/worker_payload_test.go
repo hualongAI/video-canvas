@@ -103,6 +103,28 @@ func TestWorker_LogsProviderCallForEveryTask(t *testing.T) {
 	}
 }
 
+// TestWorker_PrivateContextSuppressesProviderPayload 验证本地运行时任务仍记调用状态，但不写插件钩子 payload。
+func TestWorker_PrivateContextSuppressesProviderPayload(t *testing.T) {
+	readApp, readPayload := logFilesWk(t)
+	env := newWkEnv(nil)
+	env.task(1, model.TaskPending, nil)
+	env.exec.submitFn = func(int, provider.SubmitInput) (*provider.SubmitResult, error) {
+		return &provider.SubmitResult{ProviderTaskID: "private-pt"}, nil
+	}
+	task, _ := env.store.GetTask(context.Background(), 1)
+	ctx := logger.WithPrivateContent(context.Background())
+	ctx, run := logger.BeginRun(ctx, logger.RunRef{Kind: "gen", ID: "a1"})
+	env.w.Handle(ctx, *task)
+	run.End(logger.StatusSucceeded)
+
+	if calls := providerCalls(readApp()); len(calls) != 1 {
+		t.Fatalf("应保留不含正文的 provider.call：%v", calls)
+	}
+	if payload := readPayload(); len(payload) != 0 {
+		t.Fatalf("本地运行时插件 payload 必须为空：%v", payload)
+	}
+}
+
 // 连续轮询结果相同时折叠：只记第一次和最后一次，中间记一条 folded=N。
 func TestWorker_FoldsIdenticalPolls(t *testing.T) {
 	readApp, readPayload := logFilesWk(t)

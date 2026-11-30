@@ -90,6 +90,8 @@ export interface CreateTaskRequest {
   kind: string;
   /** 使用的模型 key */
   model_id: string;
+  /** 提交时冻结的华龙凭据 ID；只在当前用途配置了凭据时发送 */
+  credential_id?: string;
   /** 所属画布 ID，十六进制串 */
   canvas_id: string;
   /** 所属画布节点 ID */

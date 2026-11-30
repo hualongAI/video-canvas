@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 // 华龙凭据用途。用途只决定画布默认路由，不改变 Key 在主站本身的权限。
@@ -43,6 +44,7 @@ type HualongCredential struct {
 	Usages     datatypes.JSON `gorm:"type:jsonb;not null;default:'[]'" json:"usages"`
 	CreatedAt  time.Time      `gorm:"not null" json:"created_at"`
 	UpdatedAt  time.Time      `gorm:"not null" json:"updated_at"`
+	DeletedAt  gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
 // TableName 返回画布华龙凭据引用表名。

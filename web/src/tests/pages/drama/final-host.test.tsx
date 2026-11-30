@@ -153,6 +153,17 @@ describe("素材面板标签", () => {
     expect((items[2].payload as { type: string }).type).toBe("asset");
     expect(items[0].title).toBe("旁白.mp3");
   });
+
+  test("「已导入」排除 TXT/Markdown 文档，不把文档放进时间线轨道", () => {
+    const documentAsset = {
+      ...asset("d1", "image"),
+      kind: "document",
+      fileName: "剧本.md",
+      mimeType: "text/markdown",
+    } as AssetDto;
+    const tab = importsTab([documentAsset, asset("v1", "video", 6000)], [], new Set());
+    expect(tab.sections[0].items.map((item) => item.id)).toEqual(["asset:v1"]);
+  });
 });
 
 describe("导入文件分类", () => {

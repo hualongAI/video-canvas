@@ -99,7 +99,16 @@ export function CanvasChrome() {
             >
               <AgentLauncher
                 open={agent.open}
-                available={agent.models === null ? null : agent.models.length > 0}
+                available={
+                  agent.modelsStatus === "idle" || agent.modelsStatus === "loading"
+                    ? null
+                    : agent.modelsStatus === "ready" && (agent.models?.length ?? 0) > 0
+                }
+                unavailableReason={
+                  agent.modelsStatus === "error"
+                    ? "无法读取当前文字 Key 的 Agent 模型"
+                    : "当前文字 Key 没有可用的 Agent 模型"
+                }
                 running={agent.ctl.busy}
                 onToggle={agent.toggle}
               />

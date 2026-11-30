@@ -15,6 +15,8 @@ export type SegmentedOption<T extends string> = {
   ariaLabel?: string;
   /** 还没有功能：禁用并提示「即将上线」 */
   soon?: boolean;
+  /** 当前模式不可用时的具体原因；设置后禁用并把原因暴露给鼠标和读屏 */
+  disabledReason?: string;
 };
 
 /**
@@ -99,6 +101,7 @@ export function Segmented<T extends string>({
     >
       {options.map((option) => {
         const selected = option.value === value;
+        const disabled = option.soon || Boolean(option.disabledReason);
         const button = (
           <motion.button
             key={option.value}
@@ -106,8 +109,10 @@ export function Segmented<T extends string>({
             role="tab"
             aria-selected={selected}
             aria-label={option.ariaLabel}
-            disabled={option.soon}
-            whileTap={option.soon ? undefined : TAP}
+            aria-description={option.disabledReason}
+            title={option.disabledReason}
+            disabled={disabled}
+            whileTap={disabled ? undefined : TAP}
             onClick={() => onChange(option.value)}
             className={cn(
               "text-muted-foreground relative inline-flex items-center justify-center whitespace-nowrap outline-none select-none",

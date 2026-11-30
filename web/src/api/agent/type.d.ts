@@ -693,6 +693,8 @@ export interface StartAgentRunReq {
   viewport?: { x: number; y: number; zoom: number };
   /** Agent 模型 key，不传沿用会话的 */
   agent_model_key?: string;
+  /** 本次运行冻结的文字 Key；目录请求与执行都必须使用同一凭据 */
+  credential_ref?: string;
   /** 图片附件，最多 9 张；当前模型不能看图时不能带 */
   attachments?: AgentAttachmentReq[];
   /** 页面上下文，只对后台助手会话生效，画布会话忽略 */

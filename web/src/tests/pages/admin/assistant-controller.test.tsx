@@ -21,6 +21,7 @@ import type {
   useAgentController as UseAgentController,
 } from "@/hooks/use-agent-controller";
 import type { useAgentStore as UseAgentStore } from "@/store/agent";
+import type { useAgentSettings as UseAgentSettings } from "@/store/agent-settings";
 import type { useCreditsStore as UseCreditsStore } from "@/store/credits";
 
 /**
@@ -53,6 +54,7 @@ let createElement: typeof CreateElement;
 let useEffect: typeof UseEffect;
 let useAgentController: typeof UseAgentController;
 let useAgentStore: typeof UseAgentStore;
+let useAgentSettings: typeof UseAgentSettings;
 let useCreditsStore: typeof UseCreditsStore;
 
 const models: AgentModelDto[] = [
@@ -154,6 +156,7 @@ beforeAll(async () => {
   createRoot = (await import("react-dom/client")).createRoot;
   useAgentController = (await import("@/hooks/use-agent-controller")).useAgentController;
   useAgentStore = (await import("@/store/agent")).useAgentStore;
+  useAgentSettings = (await import("@/store/agent-settings")).useAgentSettings;
   useCreditsStore = (await import("@/store/credits")).useCreditsStore;
   realRefresh = useCreditsStore.getState().refresh;
 });
@@ -180,6 +183,7 @@ beforeEach(() => {
   adminList = [];
   failDecide = false;
   useAgentStore.setState({ sessions: {}, sessionsByCanvas: {} });
+  useAgentSettings.setState({ modelKey: "" });
   // 画布发送后会刷新积分，不让它真的发请求（afterEach 还原）
   useCreditsStore.setState({ refresh: async () => {} });
 });
@@ -249,7 +253,14 @@ describe("useAgentController：后台助手场景", () => {
   });
 
   test("发送：没有会话时新建后台会话，运行带 mode=admin 和 page_context，不带视口", async () => {
-    const m = await mount({ canvasId: "0", models, mode: "admin", pageContext: context });
+    const m = await mount({
+      canvasId: "0",
+      models,
+      modelsStatus: "ready",
+      modelsCredentialId: "text-key-a",
+      mode: "admin",
+      pageContext: context,
+    });
     await send(m.out, "把可灵涨价 10%");
     expect(names("createAdminAssistantSession")[0].args).toEqual([{ model_key: "m1" }]);
     expect(names("createAgentSession")).toHaveLength(0);
@@ -259,6 +270,7 @@ describe("useAgentController：后台助手场景", () => {
     expect(body.message).toBe("把可灵涨价 10%");
     expect(body.page_context).toEqual(context);
     expect(body.agent_model_key).toBe("m1");
+    expect(body.credential_ref).toBe("text-key-a");
     expect(body.viewport).toBeUndefined();
     await m.unmount();
   });
@@ -342,6 +354,26 @@ describe("useAgentController：画布和短剧的调用不变", () => {
     const m = await mount({ canvasId: "c1", models, mode: "admin" });
     expect(names("listAgentSessions")[0].args).toEqual(["c1"]);
     expect(names("listAdminAssistantSessions")).toHaveLength(0);
+    await m.unmount();
+  });
+
+  test("文字 Key 换目录后已选模型失效：不回退第一个模型，也不提交", async () => {
+    useAgentSettings.setState({ modelKey: "old-only" });
+    const m = await mount({
+      canvasId: "c1",
+      models,
+      modelsStatus: "ready",
+      modelsCredentialId: "text-key-b",
+    });
+    expect(m.out.ctl?.modelKey).toBe("");
+    expect(m.out.ctl?.modelIssue).toContain("已不在当前文字 Key");
+    let sent = false;
+    await act(async () => {
+      sent = await m.out.ctl!.send("继续");
+    });
+    expect(sent).toBe(false);
+    expect(names("startAgentRun")).toHaveLength(0);
+    expect(names("createAgentSession")).toHaveLength(0);
     await m.unmount();
   });
 });

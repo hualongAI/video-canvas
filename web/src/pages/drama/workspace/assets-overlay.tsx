@@ -14,6 +14,7 @@ import {
 } from "@/components/canvas-editor/node-actions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { LOCAL_CONTENT_ONLY } from "@/components/local-mode/unsupported";
 import { EnrollDialog } from "@/components/virtual-human/enroll-dialog";
 import { useRemoteModels } from "@/hooks/use-models";
 import { useVirtualHumans } from "@/hooks/use-virtual-humans";
@@ -181,7 +182,7 @@ function AssetList({ items }: { items: AssetItem[] }) {
    * 真人库：已有形象图的角色卡可以把形象图加入真人库备案。管理员没配置虚拟人像库时不给入口，
    * 已在真人库里的图只显示状态；还没生成形象、上传中、生成中的卡都没有按钮。
    */
-  const humans = useVirtualHumans(true);
+  const humans = useVirtualHumans(!LOCAL_CONTENT_ONLY);
   const ownerOf = useMemo(() => humanOfAsset(humans.humans ?? []), [humans.humans]);
   const [enrolling, setEnrolling] = useState<AssetDto | null>(null);
   const enrollOf = (item: AssetItem) => {

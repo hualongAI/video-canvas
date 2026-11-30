@@ -272,3 +272,46 @@ func TestSatelliteTransportFailureDoesNotLogErrorText(t *testing.T) {
 		t.Fatal("敏感出站错误不能写payload.log")
 	}
 }
+
+// TestPrivateContentSuppressesBodiesAndTransportError 验证本地运行时标记与卫星敏感调用走同一套脱敏路径。
+func TestPrivateContentSuppressesBodiesAndTransportError(t *testing.T) {
+	readApp, readPayload := logFiles(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"result":"runtime-private-response"}`))
+	}))
+	defer srv.Close()
+
+	ctx := logger.WithPrivateContent(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, strings.NewReader(`{"prompt":"runtime-private-request"}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := outbound.Client("agent.web", nil).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+
+	errorReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.test/private", nil)
+	resp, err = outbound.Client("agent.web", &http.Client{Transport: privateErrorTransport{}}).Do(errorReq)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("预期 transport 失败")
+	}
+
+	if payload := readPayload(); len(payload) != 0 {
+		t.Fatalf("本地运行时调用禁止写 payload.log：%v", payload)
+	}
+	app, _ := json.Marshal(readApp())
+	for _, secret := range []string{"runtime-private-request", "runtime-private-response", "test-private-transport-secret"} {
+		if bytes.Contains(app, []byte(secret)) {
+			t.Errorf("app.log 泄漏私密内容 %q：%s", secret, app)
+		}
+	}
+	if len(extCalls(readApp())) != 2 {
+		t.Fatal("应保留不含正文的调用状态观测")
+	}
+}

@@ -5,6 +5,11 @@ import type { AssetDto } from "@/api/asset/type";
 import type { VirtualHumanDto } from "@/api/virtual-human/type";
 import { AssetCover } from "@/components/assets/asset-card";
 import { DialogSession } from "@/components/dialog-session";
+import {
+  HUMAN_LIBRARY_UNAVAILABLE,
+  LOCAL_CONTENT_ONLY,
+  LocalModeUnsupported,
+} from "@/components/local-mode/unsupported";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -60,7 +65,7 @@ function PickerBody({
   onClose: () => void;
   onConfirm: (images: AssetDto[], human: VirtualHumanDto) => void;
 }) {
-  const { humans, loading, error, reload } = useVirtualHumans(true);
+  const { humans, loading, error, reload } = useVirtualHumans(!LOCAL_CONTENT_ONLY);
   const [picked, setPicked] = useState<string | null>(null);
   const list = humans ?? [];
   const chosen = list.find((h) => h.id === picked) ?? null;
@@ -70,6 +75,27 @@ function PickerBody({
     const images = readyImages(chosen).flatMap((img) => (img.asset ? [img.asset] : []));
     if (images.length > 0) onConfirm(images, chosen);
   };
+
+  if (LOCAL_CONTENT_ONLY) {
+    return (
+      <>
+        <DialogHeader>
+          <DialogTitle>真人库不可用</DialogTitle>
+          <DialogDescription>图片仍保存在当前设备。</DialogDescription>
+        </DialogHeader>
+        <LocalModeUnsupported
+          compact
+          title="真人库备案未开放"
+          message={HUMAN_LIBRARY_UNAVAILABLE}
+        />
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onClose}>
+            知道了
+          </Button>
+        </DialogFooter>
+      </>
+    );
+  }
 
   return (
     <>

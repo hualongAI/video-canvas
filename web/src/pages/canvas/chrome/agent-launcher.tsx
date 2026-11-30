@@ -9,6 +9,7 @@ export function AgentLauncher({
   open,
   available,
   running,
+  unavailableReason,
   onToggle,
 }: {
   /** 浮窗是否打开 */
@@ -17,6 +18,8 @@ export function AgentLauncher({
   available: boolean | null;
   /** Agent 是否正在运行：浮窗收起时用一个小点提示 */
   running: boolean;
+  /** 当前文字 Key 没有可用模型时的具体原因 */
+  unavailableReason?: string;
   onToggle: () => void;
 }) {
   const disabled = available === false;
@@ -25,7 +28,7 @@ export function AgentLauncher({
       <ChromeTooltip
         label={
           disabled
-            ? "管理员尚未配置 Agent 模型"
+            ? (unavailableReason ?? "管理员尚未配置 Agent 模型")
             : open
               ? `收起${ASSISTANT_NAME}`
               : `打开${ASSISTANT_NAME}`

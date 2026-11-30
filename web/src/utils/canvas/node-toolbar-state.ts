@@ -1,6 +1,7 @@
 import type { ToolbarTail } from "@/constants/node-toolbar";
 import type { CanvasNodeData } from "@/types";
 
+import { isStoredMediaSource } from "./media";
 import { readOutputs } from "./outputs";
 
 /** 功能区哪些按钮能点 */
@@ -21,7 +22,7 @@ export function toolbarGate(data: CanvasNodeData): ToolbarGate {
   // 分镜表空表也出功能区：「编辑分镜」随时能点
   if (data.kind === "storyboard") return { visible: true, actionsDisabled: false };
   const hasOutput =
-    data.kind === "script" ? !!data.text?.trim() : !!data.src && !data.src.startsWith("blob:");
+    data.kind === "script" ? !!data.text?.trim() : isStoredMediaSource(data.src, data.assetId);
   const running = data.status === "running";
   const historyCount = readOutputs(data).length;
   return {

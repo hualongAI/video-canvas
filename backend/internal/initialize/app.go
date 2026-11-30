@@ -31,6 +31,7 @@ import (
 	"video-canvas/internal/pkg/logger"
 	"video-canvas/internal/pkg/videoframe"
 	"video-canvas/internal/pkg/ws"
+	"video-canvas/internal/provider"
 	"video-canvas/internal/provider/arkasset"
 	"video-canvas/internal/provider/fx"
 	"video-canvas/internal/provider/plugin"
@@ -54,17 +55,19 @@ type App struct {
 	rdb    *redis.Client
 	server *http.Server
 
-	hub        *ws.Hub                   // WebSocket 连接管理，退出时需要显式关闭（Shutdown 不会等已劫持的连接）
-	taskQueue  *queue.Runtime            // 生成任务队列（River）：本实例是否执行任务由 ai.worker.enabled 决定，但入队和后台操作总是可用
-	queueConn  *pgxpool.Pool             // 队列用来 LISTEN 新任务通知的专用连接池，退出时关闭
-	skills     *agentsvc.SkillService    // Agent 技能库；后台周期清理过期暂存和待删除的版本
-	agent      *agentRuntime             // 画布 Agent 的桥和运行进程；agent.enabled=false 时为 nil
-	runnerStop func()                    // 停止 plugin-runner 子进程的监督并结束进程；非 spawn 模式为 nil
-	assets     *service.AssetService     // 素材服务；后台定期用它清理过期未登记的直传对象
-	loginLogs  *service.LoginLogCleaner  // 登录记录清理器；后台每天清理超过保留天数的记录
-	cliDevices *service.CLIDeviceCleaner // 命令行设备授权清理器；后台每天清理过期的设备码
-	observe    *agentsvc.ObserveService  // Agent 运行观测；后台每天清理超过 30 天的工具参数和结果
-	payment    *service.PaymentService   // 积分充值；后台每 30 秒补单、处理超时订单
+	hub          *ws.Hub                      // WebSocket 连接管理，退出时需要显式关闭（Shutdown 不会等已劫持的连接）
+	taskQueue    *queue.Runtime               // 生成任务队列（River）：本实例是否执行任务由 ai.worker.enabled 决定，但入队和后台操作总是可用
+	queueConn    *pgxpool.Pool                // 队列用来 LISTEN 新任务通知的专用连接池，退出时关闭
+	skills       *agentsvc.SkillService       // Agent 技能库；后台周期清理过期暂存和待删除的版本
+	agent        *agentRuntime                // 画布 Agent 的桥和运行进程；agent.enabled=false 时为 nil
+	runnerStop   func()                       // 停止 plugin-runner 子进程的监督并结束进程；非 spawn 模式为 nil
+	assets       *service.AssetService        // 素材服务；后台定期用它清理过期未登记的直传对象
+	localRuntime *service.LocalRuntimeService // 用户创作的临时内存计算，退出时停止清理与轮询
+	localAgent   *service.LocalAgentService   // 文字计算的受限内存与最小幂等回执
+	loginLogs    *service.LoginLogCleaner     // 登录记录清理器；后台每天清理超过保留天数的记录
+	cliDevices   *service.CLIDeviceCleaner    // 命令行设备授权清理器；后台每天清理过期的设备码
+	observe      *agentsvc.ObserveService     // Agent 运行观测；后台每天清理超过 30 天的工具参数和结果
+	payment      *service.PaymentService      // 积分充值；后台每 30 秒补单、处理超时订单
 }
 
 // NewApp 初始化基础设施并手动组装依赖：repository -> service -> handler -> router。
@@ -188,6 +191,29 @@ func NewApp(cfg *config.Config) (*App, error) {
 		AllowedHosts: hualong.Hosts(), // 华龙部署只允许自己的模型网关
 		UseCallerKey: userGW.UserKeyEnabled(),
 	})
+	localRuntime, err := service.NewLocalRuntimeService(service.LocalRuntimeDeps{
+		Repo: repository.NewLocalRuntimeTaskRepository(db), Registry: aiCfgSvc, Identity: userGW,
+		ExecutorFactory: func(assets provider.AssetStore, saver provider.AssetSaver) provider.Executor {
+			return plugin.New(plugin.Options{
+				Runner: runnerClient, Codes: pluginCodeStore{repo: aiPluginRepo}, Secrets: aiCfgSvc,
+				Assets: assets, Saver: saver, IPAllowed: outboundIPPolicy(cfg),
+				AllowedHosts: hualong.Hosts(), UseCallerKey: true,
+			})
+		},
+		Options: service.LocalRuntimeOptions{AssetBaseURL: cfg.Storage.Local.BaseURL},
+	})
+	if err != nil {
+		stopRunner(runnerStop)
+		closeRedis(rdb)
+		closeDB(db)
+		return nil, fmt.Errorf("初始化本机内容计算通道失败: %w", err)
+	}
+	keepLocalRuntime := false
+	defer func() {
+		if !keepLocalRuntime {
+			localRuntime.Close()
+		}
+	}()
 
 	// 生成任务：提交 / 对账 / 取消 / 积分事务
 	taskRepo := repository.NewGenerationTaskRepository(db)
@@ -227,6 +253,26 @@ func NewApp(cfg *config.Config) (*App, error) {
 	if cfg.Drama.PromptPresetsEnabled {
 		dramaPresets = repository.NewDramaPromptPresetRepository(db)
 	}
+	// 本机作品的文字计算不使用旧观测器，避免提示词/正文被记录到观测表或磁盘。
+	localAgent, err := service.NewLocalAgentService(service.LocalAgentDeps{
+		Models: aiCfgSvc, Identity: userGW,
+		Repo: repository.NewLocalRuntimeTaskRepository(db),
+		Streamer: llmgateway.New(llmgateway.Options{
+			IPAllowed: outboundIPPolicy(cfg), AllowedHosts: hualong.Hosts(),
+		}),
+	})
+	if err != nil {
+		stopRunner(runnerStop)
+		closeRedis(rdb)
+		closeDB(db)
+		return nil, fmt.Errorf("初始化本机文字计算通道失败: %w", err)
+	}
+	keepLocalAgent := false
+	defer func() {
+		if !keepLocalAgent {
+			localAgent.Close()
+		}
+	}()
 	dramaSvc := service.NewDramaService(service.DramaDeps{
 		Presets:     dramaPresets,
 		OutboundKey: service.OutboundKeyResolver(userGW, aiCfgSvc),
@@ -259,6 +305,7 @@ func NewApp(cfg *config.Config) (*App, error) {
 		Registry: stepRegistry, Repo: stepRepo, Skills: skillSvc, Models: aiCfgSvc, Credits: settingsSvc, Billing: userGW, Audit: auditRepo,
 		Caller: stepCaller, Stats: service.NewMarketingStats(marketingRepo, nil), // 环节失败率读营销环节运行记录
 	})
+	configureLocalAgentRuntime(cfg, localAgent, skillSvc, stepSvc, stepRegistry)
 	// 营销工作室：四个环节按后台绑定的方法运行（Resolver），写脚本走 River，出片走现有生成任务（node_id = mkt:{脚本id}）。
 	marketingSvc := service.NewMarketingService(service.MarketingDeps{
 		Repo: marketingRepo, Steps: stepRegistry, Resolver: stepSvc.Resolver(), Caller: stepCaller, Models: aiCfgSvc,
@@ -409,6 +456,8 @@ func NewApp(cfg *config.Config) (*App, error) {
 	userHandler.SetHualongCredentials(hualongCredentialSvc)
 
 	engineHTTP := router.New(cfg.Server.Mode, cfg.JWT.Secret, router.Handlers{
+		LocalRuntime:    handler.NewLocalRuntimeHandler(localRuntime),
+		LocalAgent:      handler.NewLocalAgentHandler(localAgent),
 		PricingSettings: handler.NewPricingSettingsHandler(pricingSvc),
 		AgentProxy:      agentProxy,
 		Health:          handler.NewHealthHandler(db, rdb),
@@ -486,22 +535,26 @@ func NewApp(cfg *config.Config) (*App, error) {
 		UserState:      stateLookup,
 	})
 
+	keepLocalRuntime = true
+	keepLocalAgent = true
 	return &App{
-		fx:         fx.New(pricingRepo, outboundIPPolicy(cfg)),
-		cfg:        cfg,
-		db:         db,
-		rdb:        rdb,
-		hub:        hub,
-		agent:      agentRT,
-		skills:     skillSvc,
-		taskQueue:  taskQueue,
-		queueConn:  queueConn,
-		runnerStop: runnerStop,
-		assets:     assetSvc,
-		loginLogs:  service.NewLoginLogCleaner(userRepo),
-		cliDevices: service.NewCLIDeviceCleaner(cliDeviceRepo, nil),
-		observe:    observeSvc,
-		payment:    pay.svc,
+		fx:           fx.New(pricingRepo, outboundIPPolicy(cfg)),
+		cfg:          cfg,
+		db:           db,
+		rdb:          rdb,
+		hub:          hub,
+		agent:        agentRT,
+		skills:       skillSvc,
+		taskQueue:    taskQueue,
+		queueConn:    queueConn,
+		runnerStop:   runnerStop,
+		assets:       assetSvc,
+		localRuntime: localRuntime,
+		localAgent:   localAgent,
+		loginLogs:    service.NewLoginLogCleaner(userRepo),
+		cliDevices:   service.NewCLIDeviceCleaner(cliDeviceRepo, nil),
+		observe:      observeSvc,
+		payment:      pay.svc,
 		server: &http.Server{
 			Addr:         cfg.Server.Addr(),
 			Handler:      engineHTTP,
@@ -876,6 +929,12 @@ func (a *App) cleanupObserve(ctx context.Context) {
 }
 
 func (a *App) close() {
+	if a.localAgent != nil {
+		a.localAgent.Close()
+	}
+	if a.localRuntime != nil {
+		a.localRuntime.Close()
+	}
 	// 画布 Agent 的进程要先于关库停：它们退出后的状态修正（标为中断）还要写库
 	if a.agent != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

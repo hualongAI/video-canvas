@@ -1,4 +1,4 @@
-import { Bot, BookOpenText, Clapperboard, FilePen } from "lucide-react";
+import { BookOpenText, Clapperboard, FilePen } from "lucide-react";
 
 import { Skeleton } from "@/components/ui/skeleton";
 import { AgentPanel } from "@/pages/canvas/agent/agent-panel";
@@ -34,23 +34,12 @@ export function AssistantPane() {
       </div>
     );
   }
-  if (models.length === 0) {
-    return (
-      <div className="flex flex-col items-center gap-2 px-6 py-16 text-center">
-        <span className="bg-muted grid size-10 place-items-center rounded-xl">
-          <Bot className="size-5" />
-        </span>
-        <div className="text-sm font-medium">暂时没有可用的 Agent 模型</div>
-        <p className="text-muted-foreground text-xs">请联系管理员发布 Agent 模型后再来。</p>
-      </div>
-    );
-  }
   return (
     <AgentPanel
       variant="embedded"
       label="短剧助手"
       ctl={ctl}
-      models={models}
+      models={models ?? []}
       selection={NO_NODES}
       nodes={NO_NODES}
       refNodes={NO_NODES}

@@ -7,6 +7,7 @@ import type { AssetDto } from "@/api/asset/type";
 import type { AssetKind, LibraryItemDto } from "@/api/asset-library/type";
 import { listAllOfficialVoices, peekOfficialVoices } from "@/api/official-voice";
 import { EmptyMark } from "@/components/home/empty-mark";
+import { HUMAN_LIBRARY_UNAVAILABLE, LOCAL_CONTENT_ONLY } from "@/components/local-mode/unsupported";
 import { TAP_CARD } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -360,7 +361,12 @@ export function HumansPane({
   rules: PickRules;
   onToggle: (asset: AssetDto) => void;
 }) {
-  const { humans, loading, error, reload } = useVirtualHumans(true);
+  const { humans, loading, error, reload } = useVirtualHumans(!LOCAL_CONTENT_ONLY);
+  if (LOCAL_CONTENT_ONLY) {
+    return (
+      <EmptyMark className={EMPTY_CLASS} title="真人库不可用" hint={HUMAN_LIBRARY_UNAVAILABLE} />
+    );
+  }
   if (loading) return <PaneLoading />;
   if (error) {
     return (

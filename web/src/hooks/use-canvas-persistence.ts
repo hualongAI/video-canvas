@@ -15,7 +15,7 @@ export type { SaveStatus };
 /**
  * 画布保存的 React 封装，调度逻辑都在 SaveCoordinator 里：
  * - 本地草稿：改动后停手 0.3 秒写进 IndexedDB，关页、断网、崩溃都不丢
- * - 云端：停手 3 秒（最长 10 秒）上传，成功后删草稿；失败自动重试 3 次
+ * - 本机作品库：停手 3 秒（最长 10 秒）保存，成功后删草稿；失败自动重试 3 次
  * - 图谱不在每次改动时序列化，写草稿和发请求那一刻才通过 getGraph 取最新的
  * - 页面隐藏、关闭、离开画布时立即写草稿并尝试上传；409 不静默丢内容，交给调用方弹窗让用户选
  * - 视口不走这里：它是视图状态，由画布页单独存本机
@@ -97,8 +97,7 @@ export function useCanvasPersistence({
           }
         : null,
       onStatus: setStatus,
-      onDraftUnavailable: () =>
-        console.warn("本地草稿不可用（IndexedDB 被禁用或空间不足），已退化为只保存到云端"),
+      onDraftUnavailable: () => console.warn("本机草稿保存失败，请检查浏览器存储权限和剩余空间"),
       now: Date.now,
       setTimer: (fn, ms) => window.setTimeout(fn, ms),
       clearTimer: (handle) => window.clearTimeout(handle as number),

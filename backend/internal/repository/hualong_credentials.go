@@ -48,6 +48,18 @@ func (r *HualongCredentialRepository) GetCredential(ctx context.Context, userID 
 	return &row, nil
 }
 
+// GetCredentialBySecretName 按用户与 secret_name 查询冻结凭据归属，包含已软删除的画布引用。
+// 删除引用不撤销外部 Key，因此已经提交的 pending 任务仍必须解析到原 secret。
+func (r *HualongCredentialRepository) GetCredentialBySecretName(ctx context.Context, userID uint64, secretName string) (*model.HualongCredential, error) {
+	var row model.HualongCredential
+	err := r.db.WithContext(ctx).Unscoped().
+		Where("user_id = ? AND secret_name = ?", userID, secretName).First(&row).Error
+	if err != nil {
+		return nil, translate(err)
+	}
+	return &row, nil
+}
+
 // UpsertCredential 保存或更新脱敏凭据引用，但不设置任何用途默认值；供旧单 Key 以待确认状态迁入。
 func (r *HualongCredentialRepository) UpsertCredential(ctx context.Context, userID uint64, credential *model.HualongCredential) (*model.HualongCredential, error) {
 	var saved *model.HualongCredential
@@ -56,7 +68,7 @@ func (r *HualongCredentialRepository) UpsertCredential(ctx context.Context, user
 			return err
 		}
 		var existing model.HualongCredential
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("user_id = ? AND external_id = ?", userID, credential.ExternalID).First(&existing).Error
 		switch {
 		case errors.Is(err, gorm.ErrRecordNotFound):
@@ -71,6 +83,7 @@ func (r *HualongCredentialRepository) UpsertCredential(ctx context.Context, user
 		case err != nil:
 			return err
 		default:
+			existing.DeletedAt = gorm.DeletedAt{}
 			existing.Name = credential.Name
 			existing.MaskedKey = credential.MaskedKey
 			existing.SecretName = credential.SecretName
@@ -80,7 +93,7 @@ func (r *HualongCredentialRepository) UpsertCredential(ctx context.Context, user
 			if !jsonArrayEmpty(credential.GroupNames) {
 				existing.GroupNames = credential.GroupNames
 			}
-			if err := tx.Model(&existing).Select("name", "masked_key", "secret_name", "group_ids", "group_names", "updated_at").Updates(&existing).Error; err != nil {
+			if err := tx.Unscoped().Model(&existing).Select("name", "masked_key", "secret_name", "group_ids", "group_names", "updated_at", "deleted_at").Updates(&existing).Error; err != nil {
 				return err
 			}
 			saved = &existing
@@ -102,7 +115,7 @@ func (r *HualongCredentialRepository) UpsertCredentialAndSetDefault(ctx context.
 			return err
 		}
 		var existing model.HualongCredential
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("user_id = ? AND external_id = ?", userID, credential.ExternalID).
 			First(&existing).Error
 		switch {
@@ -116,6 +129,7 @@ func (r *HualongCredentialRepository) UpsertCredentialAndSetDefault(ctx context.
 		case err != nil:
 			return err
 		default:
+			existing.DeletedAt = gorm.DeletedAt{}
 			existing.Usages = mergeHualongUsageJSON(existing.Usages, usage)
 			existing.Name = credential.Name
 			existing.MaskedKey = credential.MaskedKey
@@ -126,7 +140,7 @@ func (r *HualongCredentialRepository) UpsertCredentialAndSetDefault(ctx context.
 			if !jsonArrayEmpty(credential.GroupNames) {
 				existing.GroupNames = credential.GroupNames
 			}
-			if err := tx.Model(&existing).Select("name", "masked_key", "secret_name", "group_ids", "group_names", "usages", "updated_at").Updates(&existing).Error; err != nil {
+			if err := tx.Unscoped().Model(&existing).Select("name", "masked_key", "secret_name", "group_ids", "group_names", "usages", "updated_at", "deleted_at").Updates(&existing).Error; err != nil {
 				return err
 			}
 			saved = &existing
@@ -158,7 +172,8 @@ func (r *HualongCredentialRepository) SetDefault(ctx context.Context, userID uin
 	})
 }
 
-// DeleteCredentialReference 删除画布元数据和所有指向它的默认值；不删除 ai_secrets，历史任务仍可读取冻结密文。
+// DeleteCredentialReference 软删除画布元数据并清除默认值；不删除 ai_secrets，
+// 历史任务仍可按 user_id + secret_name 读取冻结密文。
 // 不存在或属于其他用户返回 ErrNotFound。
 func (r *HualongCredentialRepository) DeleteCredentialReference(ctx context.Context, userID uint64, credentialID string) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

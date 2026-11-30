@@ -16,6 +16,11 @@ import {
 import { ImportCanvasButton } from "@/components/home/import-canvas-button";
 import { ImportResultDialog } from "@/components/home/import-result-dialog";
 import { Segmented } from "@/components/home/segmented";
+import {
+  LOCAL_CONTENT_ONLY,
+  LocalModeUnsupported,
+  SHARING_UNAVAILABLE,
+} from "@/components/local-mode/unsupported";
 import { Button } from "@/components/ui/button";
 import { RECENT_CANVAS_LIMIT } from "@/constants/creation";
 import { useCanvasImport } from "@/hooks/use-canvas-import";
@@ -23,7 +28,6 @@ import { useCanvasList } from "@/hooks/use-canvas-list";
 import { useDramaList } from "@/hooks/use-drama-list";
 import { useMarketingList } from "@/hooks/use-marketing-list";
 import { DramaCard } from "@/pages/drama/drama-grid";
-import { SharedDramaList } from "@/pages/drama/shared-list";
 import { ProjectCard } from "@/pages/marketing/project-grid";
 import { mixWorks, parseWorksScope, type WorksScope } from "@/utils/home/works";
 import { PendingDeliveries } from "./pending-deliveries";
@@ -195,7 +199,11 @@ export default function CanvasList() {
             { value: "all", label: "全部" },
             { value: "mine", label: "个人画布" },
             { value: "drama", label: "个人短剧" },
-            { value: "shared-canvas", label: "共享给我" },
+            {
+              value: "shared-canvas",
+              label: "共享给我",
+              disabledReason: SHARING_UNAVAILABLE,
+            },
             { value: "marketing", label: "个人营销片" },
           ]}
         />
@@ -209,7 +217,7 @@ export default function CanvasList() {
 
       {showCanvases && <PendingDeliveries onComplete={list.reload} />}
 
-      {(scope === "shared-canvas" || scope === "shared-drama") && (
+      {!LOCAL_CONTENT_ONLY && (scope === "shared-canvas" || scope === "shared-drama") && (
         <div className="mb-5">
           <Segmented<WorksScope>
             label="共享作品类型"
@@ -224,11 +232,9 @@ export default function CanvasList() {
       )}
       <div className={GRID}>
         {scope === "shared-drama" || scope === "shared-canvas" ? (
-          <SharedDramaList
-            canvas={scope === "shared-canvas"}
-            key={scope + list.keyword}
-            keyword={list.keyword}
-          />
+          <div className="col-span-full">
+            <LocalModeUnsupported title="共享与交付未开放" message={SHARING_UNAVAILABLE} />
+          </div>
         ) : scope === "drama" ? (
           <NewStudioCard to="/drama" label="新建短剧" />
         ) : scope === "marketing" ? (

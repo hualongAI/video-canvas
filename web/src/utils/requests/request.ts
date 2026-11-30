@@ -19,6 +19,8 @@ export interface ApiResponse<T = unknown> {
   msg: string;
   data?: T;
   request_id?: string;
+  /** 长计算发送心跳后保留的业务 HTTP 状态；仅专用计算入口使用。 */
+  http_status?: number;
   [key: string]: unknown;
 }
 
@@ -148,13 +150,19 @@ instance.interceptors.response.use(
     if (!isApiResponse(response.data)) return response.data;
 
     if (response.data.code !== 0) {
+      const status =
+        response.config.url?.startsWith("/local-runtime/") &&
+        Number.isInteger(response.data.http_status) &&
+        response.data.http_status! >= 400 &&
+        response.data.http_status! <= 599
+          ? response.data.http_status!
+          : response.status;
+      if (status === 401) clearSession();
+      if (response.data.code === ACCOUNT_DISABLED_CODE) {
+        handleAccountDisabled(response.config.url);
+      }
       return reject(
-        new ApiError(
-          response.data.msg || "请求失败",
-          response.data.code,
-          response.status,
-          response.data,
-        ),
+        new ApiError(response.data.msg || "请求失败", response.data.code, status, response.data),
         response.config.silent,
       );
     }

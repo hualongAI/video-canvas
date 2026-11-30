@@ -1,5 +1,7 @@
 import type { CanvasNodeData, NodeKind, NodeOutput } from "@/types";
 
+import { storedAssetIdOf } from "./media";
+
 /** 每个节点最多留几版，超出丢最旧的（只丢引用，素材本身不删） */
 export const MAX_NODE_OUTPUTS = 50;
 
@@ -9,13 +11,14 @@ export const MAX_NODE_OUTPUTS = 50;
  */
 export function readOutputs(data: CanvasNodeData): NodeOutput[] {
   if (data.outputs?.length) return data.outputs;
-  if (!data.src || !data.assetId || data.src.startsWith("blob:")) return [];
+  const assetId = storedAssetIdOf(data.src, data.assetId);
+  if (!data.src || !assetId) return [];
   return [
     {
-      id: data.assetId,
+      id: assetId,
       src: data.src,
       mediaType: data.mediaType ?? "image",
-      assetId: data.assetId,
+      assetId,
       taskId: data.taskId,
       model: data.model,
       createdAt: 0,

@@ -11,6 +11,7 @@ import type { CreateTaskItem, CreateTaskRequest, TaskView } from "@/api/generati
 import { useBillingStore } from "@/store/billing";
 import { useCreditsStore } from "@/store/credits";
 import { useTasksStore } from "@/store/tasks";
+import { credentialIdForModelKind } from "@/store/models";
 import { cancelableTaskIds } from "@/utils/tasks/status";
 import { submitWithRetry } from "@/utils/tasks/submit";
 import { handleTaskView } from "@/utils/ws/task-events";
@@ -51,8 +52,10 @@ export function acceptTasks(views: ReadonlyArray<TaskView | null | undefined>) {
  * @returns 每个节点的结果
  */
 export async function submitCanvasTasks(data: CreateTaskRequest): Promise<CreateTaskItem[]> {
+  const credentialId = data.credential_id ?? credentialIdForModelKind(data.kind) ?? undefined;
+  const pinned = credentialId ? { ...data, credential_id: credentialId } : data;
   const { items } = await submitWithRetry(
-    (key) => createGenerationTask(data, key),
+    (key) => createGenerationTask(pinned, key),
     crypto.randomUUID(),
   );
   acceptTasks(items.map((item) => item.task));

@@ -27,13 +27,15 @@ type HualongCredentialRepo interface {
 	ListDefaults(ctx context.Context, userID uint64) ([]model.HualongCredentialDefault, error)
 	// GetCredential 按用户与画布 ID 查询；不存在返回 repository.ErrNotFound。
 	GetCredential(ctx context.Context, userID uint64, id string) (*model.HualongCredential, error)
+	// GetCredentialBySecretName 按用户与 secret_name 查询，包含已软删除引用，用于已冻结任务重试。
+	GetCredentialBySecretName(ctx context.Context, userID uint64, secretName string) (*model.HualongCredential, error)
 	// UpsertCredential 保存待确认引用，但不设置用途或默认值。
 	UpsertCredential(ctx context.Context, userID uint64, credential *model.HualongCredential) (*model.HualongCredential, error)
 	// UpsertCredentialAndSetDefault 幂等保存凭据、合并用途并设置默认值。
 	UpsertCredentialAndSetDefault(ctx context.Context, userID uint64, credential *model.HualongCredential, usage string) (*model.HualongCredential, error)
 	// SetDefault 修改一个已有凭据的用途默认值。
 	SetDefault(ctx context.Context, userID uint64, usage, credentialID string) error
-	// DeleteCredentialReference 只删除画布引用，不删除加密 Key。
+	// DeleteCredentialReference 软删除画布引用，不删除加密 Key 或冻结任务所需 owner。
 	DeleteCredentialReference(ctx context.Context, userID uint64, credentialID string) error
 	// LegacyMigrated 判断旧单 Key 是否已经处理过迁移。
 	LegacyMigrated(ctx context.Context, userID uint64) (bool, error)
@@ -45,6 +47,8 @@ type HualongCredentialRepo interface {
 type HualongCredentialSecretReader interface {
 	// Get 解密读取指定凭证名；不存在返回底层未设置错误。
 	Get(ctx context.Context, name string) (string, error)
+	// SecretOwnedBy 验证不可变凭证名是否由该用户写入，不读取明文。
+	SecretOwnedBy(ctx context.Context, name string, userID uint64) (bool, error)
 }
 
 // HualongCredentialSecretWriter 是凭据加密写入边界，由现有 AES-GCM 凭证服务实现。
@@ -121,7 +125,7 @@ func (s *HualongCredentialService) SetDefault(ctx context.Context, userID uint64
 	return s.List(ctx, userID)
 }
 
-// Delete 只移除画布对该 Key 的引用和默认值，不撤销华龙 Key，也不删除历史任务所需的加密凭据。
+// Delete 软删除画布对该 Key 的引用并清除默认值，不撤销华龙 Key，也不删除已冻结任务所需的加密凭据。
 func (s *HualongCredentialService) Delete(ctx context.Context, userID uint64, credentialID string) (*model.HualongCredentialsView, error) {
 	// 1. 删除范围只按当前用户和画布 ID，避免枚举或跨用户删除。
 	//    删除前先结算旧 alias 迁移状态，避免 StoreSSO 后尚未 List 时删掉引用又被下一次 List 迁回。
@@ -212,6 +216,31 @@ func (s *HualongCredentialService) ResolveSecret(ctx context.Context, userID uin
 		return "", err
 	}
 	key, err := s.secrets.Get(ctx, name)
+	if err != nil || strings.TrimSpace(key) == "" {
+		return "", errcode.ErrHualongCredentialUnavailable
+	}
+	return strings.TrimSpace(key), nil
+}
+
+// ResolveFrozenSecret 按用户与任务冻结的 secret_name 读取密文。
+// 不依赖历史 user-gwkey 前缀；归属以该用户的凭据引用表为准，新版本化名称同样可用。
+func (s *HualongCredentialService) ResolveFrozenSecret(ctx context.Context, userID uint64, secretName string) (string, error) {
+	if userID == 0 || strings.TrimSpace(secretName) == "" {
+		return "", errcode.ErrHualongCredentialUnavailable
+	}
+	ownedBySecret, err := s.secrets.SecretOwnedBy(ctx, secretName, userID)
+	if err != nil {
+		return "", err
+	}
+	if !ownedBySecret {
+		if _, err := s.repo.GetCredentialBySecretName(ctx, userID, secretName); err != nil {
+			if errors.Is(err, repository.ErrNotFound) {
+				return "", errcode.ErrHualongCredentialUnavailable
+			}
+			return "", err
+		}
+	}
+	key, err := s.secrets.Get(ctx, secretName)
 	if err != nil || strings.TrimSpace(key) == "" {
 		return "", errcode.ErrHualongCredentialUnavailable
 	}

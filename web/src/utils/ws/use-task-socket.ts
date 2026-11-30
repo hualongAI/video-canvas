@@ -68,6 +68,26 @@ export function useTaskSocket() {
       isFatal: isUnauthorized,
     });
     client.start();
+    // 本地运行时不向旧持久化任务频道写事件；唯一的根层定时器负责领取结果及刷新本地创作状态。
+    let stopped = false;
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+    const pollLocal = async () => {
+      if (stopped) return;
+      if (document.visibilityState === "visible" && getToken()) {
+        await Promise.allSettled([
+          reconcileActiveTasks(),
+          reconcileWatchedDramas(),
+          reconcileWatchedSegments(),
+          reconcileWatchedMarketing(),
+          reconcileStoryboardSplit(),
+          ...Object.keys(useAgentStore.getState().sessions).map((id) =>
+            useAgentStore.getState().sync(id),
+          ),
+        ]);
+      }
+      if (!stopped) pollTimer = setTimeout(() => void pollLocal(), 2500);
+    };
+    void pollLocal();
 
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
@@ -83,6 +103,8 @@ export function useTaskSocket() {
     window.addEventListener("online", onOnline);
 
     return () => {
+      stopped = true;
+      clearTimeout(pollTimer);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", onOnline);
       client.stop();

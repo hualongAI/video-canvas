@@ -37,6 +37,8 @@ type Handlers struct {
 
 	// 长任务生成相关
 	GenerationTask *handler.GenerationTaskHandler // 任务提交 / 对账 / 取消 / 积分 / webhook
+	LocalRuntime   *handler.LocalRuntimeHandler   // 内容只经受限内存计算，设备负责持久化
+	LocalAgent     *handler.LocalAgentHandler     // Agent、短剧与营销文字无落盘计算
 	WS             *handler.WSHandler             // 用户级 WebSocket 推送
 	Asset          *handler.AssetHandler          // 素材上传与查询
 	AssetLibrary   *handler.AssetLibraryHandler   // 资产库：文件夹、库归属、生成历史
@@ -134,6 +136,24 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		}
 		v1.GET("/canvas-media/:id/:asset", canvasMediaAuth, middleware.RequireActive(h.UserState), h.CanvasShare.Media)
 		v1.HEAD("/canvas-media/:id/:asset", canvasMediaAuth, middleware.RequireActive(h.UserState), h.CanvasShare.Media)
+		if h.LocalRuntime != nil {
+			auth.Use(middleware.LocalContentOnly())
+			runtime := auth.Group("/local-runtime", middleware.LocalContentPrivacy())
+			runtime.POST("/assets", h.LocalRuntime.UploadAsset)
+			runtime.POST("/tasks", h.LocalRuntime.SubmitTask)
+			runtime.GET("/tasks", h.LocalRuntime.ListTasks)
+			runtime.GET("/tasks/:id", h.LocalRuntime.GetTask)
+			runtime.POST("/tasks/:id/cancel", h.LocalRuntime.CancelTask)
+			v1.GET("/local-runtime/assets/:id",
+				middleware.LocalContentPrivacy(),
+				runtimeAssetAuth(middleware.JWTAuth(jwtSecret)),
+				runtimeAssetAuth(middleware.RequireActive(h.UserState)),
+				h.LocalRuntime.GetAsset,
+			)
+		}
+		if h.LocalAgent != nil {
+			auth.POST("/local-runtime/agent/execute", middleware.LocalContentPrivacy(), h.LocalAgent.Execute)
+		}
 
 		// 首页公告：生效中的公告，最多 5 条，全站共享；只在登录后的首页外壳展示，所以要登录
 		auth.GET("/announcements", h.Announcement.Public)
@@ -607,6 +627,17 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		response.Fail(c, errcode.ErrNotFound)
 	})
 	return r
+}
+
+// 上游读取参考文件使用短期签名，浏览器领取产物仍验证当前有效登录用户。
+func runtimeAssetAuth(check gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Query("token") != "" {
+			c.Next()
+			return
+		}
+		check(c)
+	}
 }
 
 // agentRoute 是画布 Agent 接口的处理函数：启用了 Agent 就反向代理给 Agent 服务；没启用统一返回「Agent 暂不可用」。

@@ -342,5 +342,9 @@ func logCall(ctx context.Context, in pluginproto.CallRequest, out *pluginproto.C
 		logger.Ctx(ctx).Debug("钩子执行完成", fields...)
 		return
 	}
-	logger.Ctx(ctx).Warn("钩子执行失败", append(fields, zap.String("code", out.Error.Code), zap.String("message", out.Error.Message))...)
+	fields = append(fields, zap.String("code", out.Error.Code))
+	if !logger.PrivateContent(ctx) {
+		fields = append(fields, zap.String("message", out.Error.Message))
+	}
+	logger.Ctx(ctx).Warn("钩子执行失败", fields...)
 }

@@ -69,7 +69,7 @@ export function fillStartPatch(file: File, mediaType: MediaType): Partial<Canvas
  * 从素材库选了一个素材放进空的图片 / 视频 / 音频节点：素材已在服务端，直接是完成的上传素材。
  * @param asset 选中的素材
  */
-export function fillAssetPatch(asset: AssetDto): Partial<CanvasNodeData> {
+export function fillAssetPatch(asset: AssetDto & { kind: MediaType }): Partial<CanvasNodeData> {
   return {
     uploaded: true,
     src: asset.url,
@@ -79,6 +79,15 @@ export function fillAssetPatch(asset: AssetDto): Partial<CanvasNodeData> {
     status: "done",
     ...CLEAR_TASK,
   };
+}
+
+/**
+ * 判断素材能否进入图片、视频或音频节点。
+ * @param asset 素材
+ * @returns 是媒体素材；文档素材返回 false
+ */
+export function isMediaAsset(asset: AssetDto): asset is AssetDto & { kind: MediaType } {
+  return asset.kind === "image" || asset.kind === "video" || asset.kind === "audio";
 }
 
 /**

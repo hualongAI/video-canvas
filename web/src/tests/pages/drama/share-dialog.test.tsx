@@ -26,11 +26,8 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(() => dom?.restore());
 
-const byText = (root: ParentNode, text: string) =>
-  Array.from(root.querySelectorAll("button")).find((b) => b.textContent?.trim() === text);
-
-describe("短剧共享弹窗", () => {
-  test("刷新后仅原发送人可核对转移，核对只读取收据", async () => {
+describe("本地模式共享与交付", () => {
+  test("交付收据入口不再展示，也不读取或核对旧收据", async () => {
     const tokenFor = (user_id: number) => `test.${btoa(JSON.stringify({ user_id }))}.test`;
     const storageKey = JSON.stringify([
       "canvas-delivery",
@@ -42,28 +39,15 @@ describe("短剧共享弹窗", () => {
     ]);
     const get = spyOn(service, "get").mockResolvedValue({ status: "complete" });
     const post = spyOn(service, "post").mockResolvedValue(undefined);
-    let completed = false;
     try {
       sessionStorage.setItem(storageKey, "request-key");
       localStorage.setItem("video_design_token", tokenFor(1));
       const other = await dom.mount(<PendingDeliveries onComplete={() => {}} />);
       expect(other.container.textContent).toBe("");
       await other.unmount();
-      localStorage.setItem("video_design_token", tokenFor(42));
-      const sender = await dom.mount(
-        <PendingDeliveries
-          onComplete={() => {
-            completed = true;
-          }}
-        />,
-      );
-      expect(sender.container.textContent).toContain("viewer@example.test");
-      await dom.click(byText(sender.container, "核对交付结果"));
-      expect(completed).toBe(true);
-      expect(get.mock.calls[0]?.[0]).toBe("/canvas/c1/deliveries/request-key");
+      expect(get).not.toHaveBeenCalled();
       expect(post).not.toHaveBeenCalled();
-      expect(sessionStorage.getItem(storageKey)).toBeNull();
-      await sender.unmount();
+      expect(sessionStorage.getItem(storageKey)).toBe("request-key");
     } finally {
       get.mockRestore();
       post.mockRestore();
@@ -72,7 +56,7 @@ describe("短剧共享弹窗", () => {
     }
   });
 
-  test("关闭时内容不先卸载：退出动画期间弹窗里仍是原来的内容", async () => {
+  test("共享弹窗明确说明本地模式不支持，且不加载成员", async () => {
     const members = spyOn(dramaSharing, "members").mockResolvedValue([]);
     const release = holdExitAnimations(dom);
     try {
@@ -88,9 +72,10 @@ describe("短剧共享弹窗", () => {
       const body = dom.win.document.body;
       const popup = () => body.querySelector('[data-slot="dialog-content"]');
       expect(popup()?.className).toContain("backdrop-blur-2xl");
-      await dom.click(byText(body, "取消"));
-      expect(popup()?.hasAttribute("data-ending-style")).toBe(true);
-      expect(popup()?.textContent).toContain("共享《剧》");
+      expect(popup()?.textContent).toContain("本地存储模式不支持共享或交付");
+      expect(popup()?.textContent).toContain("不会上传");
+      expect(members).not.toHaveBeenCalled();
+      expect(body.querySelector("input[type=email]")).toBeNull();
       await m.unmount();
     } finally {
       release();
@@ -99,7 +84,7 @@ describe("短剧共享弹窗", () => {
   });
 });
 
-test("画布转移先核对接收账号，确认后才交付已保存版本", async () => {
+test("画布共享入口同样不发送任何共享或交付请求", async () => {
   const members = spyOn(canvasSharing, "members").mockResolvedValue([]);
   const submit = spyOn(canvasSharing, "submit").mockResolvedValue(undefined);
   let transferred = false;
@@ -121,15 +106,10 @@ test("画布转移先核对接收账号，确认后才交付已保存版本", as
     });
     await dom.flush();
     const body = dom.win.document.body;
-    await dom.type(body.querySelector("input[type=email]"), "viewer@example.test");
-    await dom.click(body.querySelectorAll("input[type=radio]")[2]);
-    await dom.click(byText(body, "核对转移信息"));
     expect(submit).not.toHaveBeenCalled();
-    expect(body.textContent).toContain("viewer@example.test");
-    await dom.click(byText(body, "确认转移"));
-    await dom.flush();
-    expect(submit).toHaveBeenCalledWith("c1", "transfer", "viewer@example.test", 7);
-    expect(transferred).toBe(true);
+    expect(body.textContent).toContain("本地存储模式不支持共享或交付");
+    expect(body.querySelector("input[type=email]")).toBeNull();
+    expect(transferred).toBe(false);
   } finally {
     await mounted.unmount();
     members.mockRestore();

@@ -2,6 +2,10 @@ import { describe, expect, test } from "bun:test";
 
 import type { CanvasNodeData, NodeOutput } from "@/types";
 import { toolbarGate } from "@/utils/canvas/node-toolbar-state";
+import {
+  getManagedObjectUrl,
+  releaseLocalAssetObjectUrl,
+} from "@/utils/local-content/object-url-registry";
 
 const output = (id: string): NodeOutput => ({
   id,
@@ -52,6 +56,26 @@ describe("功能区按钮的可用性", () => {
     const gate = toolbarGate(video({ src: "blob:http://localhost/x", mediaType: "video" }));
     expect(gate.actionsDisabled).toBe(true);
     expect(gate.visible).toBe(false);
+  });
+
+  test("只有 store 管理 URL 的本地 blob 算已保存，残留 assetId 不放行", () => {
+    expect(toolbarGate(video({ src: "blob:with-stale-id", assetId: "12" }))).toEqual({
+      visible: false,
+      actionsDisabled: true,
+    });
+    const managed = getManagedObjectUrl(
+      "toolbar-user",
+      "13",
+      new Blob(["video"]),
+      "v1",
+      () => "blob:managed-toolbar",
+      () => {},
+    )!;
+    expect(toolbarGate(video({ src: managed, mediaType: "video" }))).toEqual({
+      visible: true,
+      actionsDisabled: false,
+    });
+    releaseLocalAssetObjectUrl("toolbar-user", "13");
   });
 
   test("文本节点：有正文才算有素材", () => {

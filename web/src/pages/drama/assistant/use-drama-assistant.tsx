@@ -4,15 +4,18 @@ import type { AgentModelDto } from "@/api/agent/type";
 import type { Drama } from "@/api/drama/type";
 import {
   useAgentController,
-  useAgentModels,
+  useAgentModelCatalog,
   type AgentController,
 } from "@/hooks/use-agent-controller";
 import { subscribeLiveAgentEvents } from "@/store/agent";
+import type { ModelsEntry } from "@/store/models";
 import { dramaRefreshFor } from "@/utils/agent/drama";
 
 type DramaAssistant = {
   /** 可用的 Agent 模型；null 是还在加载 */
   models: AgentModelDto[] | null;
+  /** 当前文字 Key 的 Agent 模型目录状态 */
+  modelsStatus: ModelsEntry["status"];
   /** 和画布 Agent 同一个控制器，会话建在短剧画布上、mode 为 drama */
   ctl: AgentController;
 };
@@ -41,8 +44,15 @@ export function DramaAssistantProvider({
   refresh: () => Promise<void>;
   children: ReactNode;
 }) {
-  const models = useAgentModels();
-  const ctl = useAgentController({ canvasId: drama.canvasId, models: models ?? [], mode: "drama" });
+  const catalog = useAgentModelCatalog();
+  const models = catalog.status === "idle" || catalog.status === "loading" ? null : catalog.models;
+  const ctl = useAgentController({
+    canvasId: drama.canvasId,
+    models: catalog.models,
+    modelsStatus: catalog.status,
+    modelsCredentialId: catalog.credentialId,
+    mode: "drama",
+  });
 
   // refresh 每次详情更新都可能换引用，用 ref 让订阅只建一次
   const refreshRef = useRef(refresh);
@@ -57,6 +67,9 @@ export function DramaAssistantProvider({
     [drama.canvasId],
   );
 
-  const value = useMemo(() => ({ models, ctl }), [ctl, models]);
+  const value = useMemo(
+    () => ({ models, modelsStatus: catalog.status, ctl }),
+    [catalog.status, ctl, models],
+  );
   return <DramaAssistantContext.Provider value={value}>{children}</DramaAssistantContext.Provider>;
 }

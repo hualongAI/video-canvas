@@ -42,7 +42,7 @@ export function AssetPreview({
   const items = useMemo<PreviewItem[]>(
     () =>
       entries.flatMap(({ id, asset, label }) =>
-        asset.kind === "audio"
+        asset.kind !== "image" && asset.kind !== "video"
           ? []
           : [
               {

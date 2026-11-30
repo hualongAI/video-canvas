@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
 import type { ModelInfo } from "@/api/model/type";
 import { useHualongCredentialsStore } from "@/store/credentials";
-import { useModelsStore } from "@/store/models";
+import { credentialIdForModelKind, credentialIdForUsage, useModelsStore } from "@/store/models";
 import service from "@/utils/requests/service";
 import { setToken } from "@/utils/storage/token";
 
@@ -134,7 +134,26 @@ describe("模型清单缓存", () => {
     useHualongCredentialsStore.setState({
       status: "ready",
       view: {
-        credentials: [],
+        credentials: [
+          {
+            id: "old-image",
+            name: "旧图片",
+            maskedKey: "sk-****mage",
+            groupIds: ["25"],
+            groupNames: ["生图"],
+            usages: ["image"],
+            defaultFor: ["image"],
+          },
+          {
+            id: "video-key",
+            name: "视频",
+            maskedKey: "sk-****ideo",
+            groupIds: ["34"],
+            groupNames: ["视频"],
+            usages: ["video"],
+            defaultFor: ["video"],
+          },
+        ],
         defaults: { image: "old-image", video: "video-key", text: null },
       },
     });
@@ -177,6 +196,8 @@ describe("模型清单缓存", () => {
     expect(useModelsStore.getState().byKind.video.models.map((item) => item.key)).toEqual([
       "video-model",
     ]);
+    expect(credentialIdForModelKind("image")).toBe("new-image");
+    expect(credentialIdForUsage("video")).toBe("video-key");
   });
 
   test("连续切换图片 Key 时旧请求晚返回不能覆盖当前 Key", async () => {

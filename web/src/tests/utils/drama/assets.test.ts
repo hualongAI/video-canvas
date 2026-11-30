@@ -2,6 +2,10 @@ import { describe, expect, test } from "bun:test";
 
 import type { CanvasNodeData, FlowNode } from "@/types";
 import {
+  getManagedObjectUrl,
+  releaseLocalAssetObjectUrl,
+} from "@/utils/local-content/object-url-registry";
+import {
   assetEpisodesOf,
   assetStatusOf,
   assetUploaded,
@@ -206,6 +210,19 @@ describe("资产状态", () => {
   test("有素材算已完成，没有算待生成", () => {
     expect(assetStatusOf({ kind: "image", label: "a", src: "https://x/1.png" })).toBe("done");
     expect(assetStatusOf({ kind: "image", label: "a", src: "blob:xx" })).toBe("idle");
+    expect(
+      assetStatusOf({ kind: "image", label: "a", src: "blob:with-stale-id", assetId: "1" }),
+    ).toBe("idle");
+    const managed = getManagedObjectUrl(
+      "drama-assets-user",
+      "2",
+      new Blob(["image"]),
+      "i1",
+      () => "blob:managed-drama-assets",
+      () => {},
+    )!;
+    expect(assetStatusOf({ kind: "image", label: "a", src: managed })).toBe("done");
+    releaseLocalAssetObjectUrl("drama-assets-user", "2");
     expect(assetStatusOf({ kind: "script", label: "a", text: "正文" })).toBe("done");
     expect(assetStatusOf({ kind: "image", label: "a" })).toBe("idle");
   });

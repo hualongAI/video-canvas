@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -18,11 +19,15 @@ func Logger() gin.HandlerFunc {
 
 		status := c.Writer.Status()
 		ctx := c.Request.Context()
+		query := c.Request.URL.RawQuery
+		if strings.HasPrefix(c.Request.URL.Path, "/api/v1/local-runtime/") {
+			query = "" // 短期素材令牌及计算参数不进入服务器日志。
+		}
 		fields := []zap.Field{
 			logger.Event(logger.EventHTTPRequest),
 			zap.String("method", c.Request.Method),
 			zap.String("path", c.Request.URL.Path),
-			zap.String("query", c.Request.URL.RawQuery),
+			zap.String("query", query),
 			zap.Int("status", status),
 			zap.Int64("latency_ms", time.Since(start).Milliseconds()),
 			zap.String("ip", c.ClientIP()),
@@ -34,7 +39,11 @@ func Logger() gin.HandlerFunc {
 			fields = append(fields, logger.RunField(kind, id))
 		}
 		if len(c.Errors) > 0 {
-			fields = append(fields, zap.String("errors", c.Errors.String()))
+			if logger.PrivateContent(ctx) {
+				fields = append(fields, zap.Int("error_count", len(c.Errors)), zap.String("error_type", "private_content_error"))
+			} else {
+				fields = append(fields, zap.String("errors", c.Errors.String()))
+			}
 		}
 
 		// 关联字段只取请求编号：用户和运行在上面按请求结束时的状态取（鉴权在本中间件之后才执行）

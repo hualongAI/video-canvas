@@ -274,6 +274,146 @@ function errorWithRollback(error, rollbackErrors, rolledBackCount) {
   return wrapped;
 }
 
+async function loadAllAdminImageModels(client) {
+  const pageSize = 100;
+  const byKey = new Map();
+  let page = 1;
+  let total = 0;
+  do {
+    const result = await client(`/admin/ai/models?kind=image&page=${page}&page_size=${pageSize}`);
+    if (!result || !Array.isArray(result.list) || !Number.isSafeInteger(result.total)) {
+      throw new Error("管理员模型列表响应缺少 list/total");
+    }
+    total = result.total;
+    for (const item of result.list) {
+      if (typeof item?.key !== "string" || item.key === "") {
+        throw new Error("管理员模型列表包含缺少 key 的行");
+      }
+      if (byKey.has(item.key)) throw new Error(`管理员模型列表重复返回 ${item.key}`);
+      byKey.set(item.key, item);
+    }
+    if (result.list.length === 0 && byKey.size < total) {
+      throw new Error(`管理员模型列表停在 ${byKey.size}/${total}`);
+    }
+    page += 1;
+    if (page > 1000) throw new Error("管理员模型列表分页异常");
+  } while (byKey.size < total);
+  return byKey;
+}
+
+function verifyAdminListItem(item, plan, channel, pluginVersion) {
+  const failures = [];
+  const fail = (message) => failures.push(message);
+  if (item.kind !== "image") fail(`kind=${item.kind ?? "missing"}`);
+  if (item.enabled !== true) fail(`enabled=${item.enabled ?? "missing"}`);
+  if (item.channel !== channel) fail(`channel=${item.channel ?? "missing"}`);
+  if (item.upstream !== plan.model.upstream_model) {
+    fail(`upstream=${item.upstream ?? "missing"}`);
+  }
+  if (item.plugin !== plan.protocolPlugin) {
+    fail(`plugin=${item.plugin ?? "missing"}`);
+  }
+  if (item.plugin_version !== pluginVersion) {
+    fail(`plugin_version=${item.plugin_version ?? "missing"}`);
+  }
+  const readyStatus = item.health?.status ?? item.status;
+  if (readyStatus && readyStatus !== "online" && readyStatus !== "ready") {
+    fail(`status=${readyStatus}`);
+  }
+  if (item.health?.reason) fail(`health_reason=${item.health.reason}`);
+  if (item.available === false) fail("available=false");
+  if (item.ready === false) fail("ready=false");
+  return failures;
+}
+
+function verifyAdminDetail(detail, plan, channel, pluginVersion) {
+  const failures = [];
+  const fail = (message) => failures.push(message);
+  if (!detail || typeof detail !== "object") return ["详情为空"];
+  if (detail.key !== plan.targetKey) fail(`detail.key=${detail.key ?? "missing"}`);
+  if (detail.kind !== "image") fail(`detail.kind=${detail.kind ?? "missing"}`);
+  if (detail.enabled !== true) fail(`detail.enabled=${detail.enabled ?? "missing"}`);
+  const body = detail.body;
+  if (!body || typeof body !== "object") return [...failures, "详情 body 为空"];
+  if (body.key !== plan.targetKey) fail(`body.key=${body.key ?? "missing"}`);
+  if (body.kind !== "image") fail(`body.kind=${body.kind ?? "missing"}`);
+  if (!Array.isArray(body.channels) || body.channels.length !== 1) {
+    return [...failures, "body.channels 必须恰好一个"];
+  }
+  const target = body.channels[0];
+  if (target?.channel !== channel) fail(`body.channel=${target?.channel ?? "missing"}`);
+  if (target?.upstream_model !== plan.model.upstream_model) {
+    fail(`body.upstream_model=${target?.upstream_model ?? "missing"}`);
+  }
+  if (target?.protocol?.plugin !== plan.protocolPlugin) {
+    fail(`body.protocol.plugin=${target?.protocol?.plugin ?? "missing"}`);
+  }
+  if (target?.protocol?.version !== pluginVersion) {
+    fail(`body.protocol.version=${target?.protocol?.version ?? "missing"}`);
+  }
+  if (target?.protocol?.settings?.pathPrefix !== plan.protocolPathPrefix) {
+    fail(
+      `body.protocol.settings.pathPrefix=${target?.protocol?.settings?.pathPrefix ?? "missing"}`,
+    );
+  }
+  return failures;
+}
+
+async function verifyAdminCatalogTargets(client, plans, channel, pluginVersion) {
+  const listByKey = await loadAllAdminImageModels(client);
+  const failures = [];
+  for (const plan of plans) {
+    const targetFailures = [];
+    const item = listByKey.get(plan.targetKey);
+    if (!item) {
+      targetFailures.push("管理员模型列表缺少目标 key");
+    } else {
+      targetFailures.push(...verifyAdminListItem(item, plan, channel, pluginVersion));
+    }
+    try {
+      const detail = await client(`/admin/ai/models/${encodeURIComponent(plan.targetKey)}`);
+      targetFailures.push(...verifyAdminDetail(detail, plan, channel, pluginVersion));
+    } catch (error) {
+      targetFailures.push(`读取详情失败：${error.message}`);
+    }
+    try {
+      const validation = await client(
+        `/admin/ai/models/${encodeURIComponent(plan.targetKey)}/validate`,
+        { method: "POST", body: "{}" },
+      );
+      if (validation?.valid !== true || !Array.isArray(validation?.issues)) {
+        targetFailures.push("validate 没有返回 valid=true/issues[]");
+      } else if (validation.issues.length > 0) {
+        targetFailures.push(`validate issues=${JSON.stringify(validation.issues)}`);
+      }
+    } catch (error) {
+      targetFailures.push(`校验接口失败：${error.message}`);
+    }
+    if (targetFailures.length > 0) {
+      failures.push(`${plan.targetKey}：${targetFailures.join("；")}`);
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(`管理员目录最终核验失败：${failures.join(" | ")}`);
+  }
+  return new Set(plans.map((plan) => plan.targetKey));
+}
+
+async function rollbackEnabledThisRun(client, enabledThisRun) {
+  const rollbackErrors = [];
+  for (const targetKey of [...enabledThisRun].reverse()) {
+    try {
+      await client(`/admin/ai/models/${encodeURIComponent(targetKey)}/enabled`, {
+        method: "PUT",
+        body: JSON.stringify({ enabled: false }),
+      });
+    } catch (rollbackError) {
+      rollbackErrors.push(`${targetKey}：${rollbackError.message}`);
+    }
+  }
+  return rollbackErrors;
+}
+
 function parseArgs(argv) {
   const out = {
     apply: false,
@@ -369,6 +509,8 @@ export async function syncCatalog({
   for (const model of models) {
     const targetKey = upstreamKeys.get(model.upstream_model) || model.key;
     const target = { ...model, key: targetKey };
+    target.protocolPlugin = catalog.protocol.plugin;
+    target.protocolPathPrefix = catalog.protocol.path_prefix;
     let existingDetail = null;
     try {
       existingDetail = await client(`/admin/ai/models/${encodeURIComponent(targetKey)}`);
@@ -379,6 +521,8 @@ export async function syncCatalog({
     plans.push({
       model,
       targetKey,
+      protocolPlugin: target.protocolPlugin,
+      protocolPathPrefix: target.protocolPathPrefix,
       existingDetail,
       originalEnabled: existingDetail?.enabled === true,
       body: modelBody(catalog, target, channel, version, existingBody, enable),
@@ -407,6 +551,11 @@ export async function syncCatalog({
           }),
         },
       );
+      if (plan.saved?.key !== plan.targetKey) {
+        throw new Error(
+          `${plan.targetKey} 保存结果 key 不一致（返回 ${plan.saved?.key ?? "missing"}）`,
+        );
+      }
       if (enable && Array.isArray(plan.saved?.issues) && plan.saved.issues.length > 0) {
         throw new Error(
           `${plan.targetKey} 保存后有校验问题，拒绝启用：${JSON.stringify(plan.saved.issues)}`,
@@ -416,7 +565,7 @@ export async function syncCatalog({
   }
 
   // 3. 全部草稿保存成功后，才逐个启用原本未启用的模型。后续任一步失败或
-  //    registry 核验失败，都逆序把本次启用的模型恢复为原来的 enabled=false。
+  //    管理员全站目录核验失败，都逆序把本次启用的模型恢复为原来的 enabled=false。
   const enabledThisRun = [];
   if (enable && apply) {
     try {
@@ -429,17 +578,17 @@ export async function syncCatalog({
         enabledThisRun.push(plan.targetKey);
       }
     } catch (error) {
-      const rollbackErrors = [];
-      for (const targetKey of [...enabledThisRun].reverse()) {
-        try {
-          await client(`/admin/ai/models/${encodeURIComponent(targetKey)}/enabled`, {
-            method: "PUT",
-            body: JSON.stringify({ enabled: false }),
-          });
-        } catch (rollbackError) {
-          rollbackErrors.push(`${targetKey}：${rollbackError.message}`);
-        }
-      }
+      const rollbackErrors = await rollbackEnabledThisRun(client, enabledThisRun);
+      throw errorWithRollback(error, rollbackErrors, enabledThisRun.length);
+    }
+  }
+
+  let adminVerified = null;
+  if (enable && apply) {
+    try {
+      adminVerified = await verifyAdminCatalogTargets(client, plans, channel, version);
+    } catch (error) {
+      const rollbackErrors = await rollbackEnabledThisRun(client, enabledThisRun);
       throw errorWithRollback(error, rollbackErrors, enabledThisRun.length);
     }
   }
@@ -450,47 +599,9 @@ export async function syncCatalog({
     action: plan.existingDetail ? "update" : "create",
     legacy_key: plan.model.legacy_key,
     issues: plan.saved?.issues || [],
-    enabled: enable && apply,
+    enabled: adminVerified?.has(plan.targetKey) === true,
+    ready: adminVerified?.has(plan.targetKey) === true,
   }));
-  let registry = [];
-  try {
-    registry = (await client("/models?kind=image")) || [];
-  } catch (error) {
-    if (enabledThisRun.length > 0) {
-      const rollbackErrors = [];
-      for (const targetKey of [...enabledThisRun].reverse()) {
-        try {
-          await client(`/admin/ai/models/${encodeURIComponent(targetKey)}/enabled`, {
-            method: "PUT",
-            body: JSON.stringify({ enabled: false }),
-          });
-        } catch (rollbackError) {
-          rollbackErrors.push(`${targetKey}：${rollbackError.message}`);
-        }
-      }
-      throw errorWithRollback(error, rollbackErrors, enabledThisRun.length);
-    }
-    throw error;
-  }
-  const registryKeys = new Set(registry.map((item) => item.key));
-  const visibleCount = results.filter((item) => registryKeys.has(item.key)).length;
-  if (enable && apply && visibleCount !== results.length) {
-    const error = new Error(
-      `registry 只看到 ${visibleCount}/${results.length} 个目录模型，启用未完成`,
-    );
-    const rollbackErrors = [];
-    for (const targetKey of [...enabledThisRun].reverse()) {
-      try {
-        await client(`/admin/ai/models/${encodeURIComponent(targetKey)}/enabled`, {
-          method: "PUT",
-          body: JSON.stringify({ enabled: false }),
-        });
-      } catch (rollbackError) {
-        rollbackErrors.push(`${targetKey}：${rollbackError.message}`);
-      }
-    }
-    throw errorWithRollback(error, rollbackErrors, enabledThisRun.length);
-  }
   return {
     version: catalog.version,
     plugin_version: version,
@@ -498,7 +609,9 @@ export async function syncCatalog({
     mode: enable ? "enabled" : "draft",
     apply,
     results,
-    registry_visible: { count: visibleCount, total: results.length },
+    admin_verified: adminVerified
+      ? { count: adminVerified.size, total: plans.length }
+      : { count: 0, total: 0 },
   };
 }
 

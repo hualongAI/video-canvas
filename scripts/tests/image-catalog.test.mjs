@@ -34,6 +34,128 @@ const jsonResponse = (data, status = 200) =>
     headers: { "Content-Type": "application/json" },
   });
 
+const errorResponse = (msg, code = 500, status = 500) =>
+  new Response(JSON.stringify({ code, msg }), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+
+// createCatalogSyncBackend 模拟管理员全站目录。用户侧 /models 故意返回缺少默认 Key
+// 或只有部分模型，用来证明发布核验不依赖当前管理员自己的用户模型范围。
+function createCatalogSyncBackend(
+  models,
+  {
+    channel = "image-channel",
+    userRegistryMode = "missing",
+    brokenKeys = [],
+    validationBadKeys = [],
+    rollbackFailKeys = [],
+  } = {},
+) {
+  const items = new Map();
+  const calls = [];
+  const writes = [];
+  const broken = new Set(brokenKeys);
+  const validationBad = new Set(validationBadKeys);
+  const rollbackFail = new Set(rollbackFailKeys);
+
+  const itemOf = (key) => {
+    const item = items.get(key);
+    if (!item) return null;
+    return {
+      key,
+      kind: "image",
+      enabled: item.enabled,
+      channel,
+      upstream: item.body.channels[0].upstream_model,
+      plugin: item.body.channels[0].protocol.plugin,
+      plugin_version: item.body.channels[0].protocol.version,
+      health: {
+        status: broken.has(key) ? "broken" : item.enabled ? "online" : "offline",
+        reason: broken.has(key) ? "渠道不可用" : "",
+      },
+      ready: !broken.has(key),
+      available: !broken.has(key),
+    };
+  };
+
+  const fetchImpl = async (url, init = {}) => {
+    const parsed = new URL(url);
+    const path = parsed.pathname;
+    const method = init.method || "GET";
+    calls.push({ method, path, search: parsed.search });
+    if (path.endsWith("/admin/ai/plugins/openai-image")) {
+      return jsonResponse({ versions: [{ version: "1.4.0" }] });
+    }
+    if (path.endsWith("/auth/config")) {
+      return jsonResponse({ hualong_billing_enabled: true });
+    }
+    if (path === "/api/v1/models") {
+      if (userRegistryMode === "missing") {
+        return errorResponse("当前用户没有图片默认 Key", 53016, 409);
+      }
+      return jsonResponse(models.slice(0, 20).map((model) => ({ key: model.key, kind: "image" })));
+    }
+    if (path.endsWith("/admin/ai/models/options")) {
+      return jsonResponse([...items.keys()].map(itemOf).filter(Boolean));
+    }
+    if (path.endsWith("/admin/ai/models") && method === "GET") {
+      const list = [...items.keys()].map(itemOf).filter(Boolean);
+      return jsonResponse({ list, total: list.length, page: 1, page_size: 100 });
+    }
+    if (path.endsWith("/admin/ai/models") && method === "POST") {
+      const request = JSON.parse(init.body);
+      const key = request.body.key;
+      writes.push({ method, path, body: request });
+      items.set(key, { enabled: false, body: structuredClone(request.body) });
+      return jsonResponse({ key, issues: [] });
+    }
+
+    const validate = path.match(/\/admin\/ai\/models\/([^/]+)\/validate$/);
+    if (validate && method === "POST") {
+      const key = decodeURIComponent(validate[1]);
+      if (!items.has(key)) return errorResponse("not found", 40011, 404);
+      if (validationBad.has(key)) {
+        return jsonResponse({ valid: false, issues: [{ path: "channels", message: "坏配置" }] });
+      }
+      return jsonResponse({ valid: true, issues: [] });
+    }
+
+    const enabled = path.match(/\/admin\/ai\/models\/([^/]+)\/enabled$/);
+    if (enabled && method === "PUT") {
+      const key = decodeURIComponent(enabled[1]);
+      const body = JSON.parse(init.body);
+      writes.push({ method, path, body });
+      if (!items.has(key)) return errorResponse("not found", 40011, 404);
+      if (body.enabled === false && rollbackFail.has(key)) {
+        return errorResponse("rollback failed", 500, 500);
+      }
+      items.get(key).enabled = body.enabled === true;
+      return jsonResponse(undefined);
+    }
+
+    const detail = path.match(/\/admin\/ai\/models\/([^/]+)$/);
+    if (detail && method === "GET") {
+      const key = decodeURIComponent(detail[1]);
+      const item = items.get(key);
+      if (!item) return errorResponse("not found", 40011, 404);
+      return jsonResponse({ key, kind: "image", enabled: item.enabled, body: item.body });
+    }
+    if (detail && method === "PUT") {
+      const key = decodeURIComponent(detail[1]);
+      const request = JSON.parse(init.body);
+      writes.push({ method, path, body: request });
+      const item = items.get(key);
+      if (!item) return errorResponse("not found", 40011, 404);
+      item.body = structuredClone(request.body);
+      return jsonResponse({ key, issues: [] });
+    }
+    return errorResponse(`unexpected ${method} ${path}`, 500, 500);
+  };
+
+  return { fetchImpl, calls, writes, items };
+}
+
 test("两个生产分组的精确 ID 清单完整且只有组 25 多出 gpt-image-2-az", () => {
   const group25 = catalog.source.groups.find((group) => group.id === 25).models;
   const group120 = catalog.source.groups.find((group) => group.id === 120).models;
@@ -149,6 +271,7 @@ test("同步器默认只读，并按渠道上游 ID 找已存在模型，保留�
     legacy_key: true,
     issues: [],
     enabled: false,
+    ready: false,
   });
   assert.ok(calls.every((call) => call.method === "GET"));
 });
@@ -174,72 +297,52 @@ test("启用审核必须是精确目录、精确渠道和外部计费确认", ()
   );
 });
 
-test("显式启用模式写入零内部积分并核验 21 个唯一 key 在 registry 可见", async () => {
-  const review = {
-    catalog_version: catalog.version,
-    catalog_sha256: catalogSHA256(catalog),
-    channel: "image-channel",
-    approve_enable: true,
-    hualong_external_billing_verified: true,
-    pricing_mode: "zero_internal_credits",
-    reviewed_by: "local-reviewer",
-    reviewed_at: "2026-11-30T12:00:00+08:00",
-  };
+test("管理员默认 Key 缺失或只覆盖子集时不阻断全站 21 模型发布核验", async () => {
   const models = expandedModels(catalog);
-  const writes = [];
-  const fetchImpl = async (url, init = {}) => {
-    const parsed = new URL(url);
-    const path = parsed.pathname;
-    const method = init.method || "GET";
-    let data;
-    if (path.endsWith("/admin/ai/plugins/openai-image")) {
-      data = { versions: [{ version: "1.4.0" }] };
-    } else if (path.endsWith("/admin/ai/models/options")) {
-      data = [];
-    } else if (path.endsWith("/auth/config")) {
-      data = { hualong_billing_enabled: true };
-    } else if (path.endsWith("/api/v1/models")) {
-      data = models.map((model) => ({ key: model.key, kind: "image" }));
-    } else if (path.endsWith("/enabled")) {
-      writes.push({ method, path, body: JSON.parse(init.body) });
-      data = undefined;
-    } else if (path.endsWith("/admin/ai/models") && method === "POST") {
-      writes.push({ method, path, body: JSON.parse(init.body) });
-      data = { issues: [] };
-    } else {
-      return new Response(JSON.stringify({ code: 40011, msg: "not found" }), {
-        status: 404,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    return new Response(JSON.stringify({ code: 0, data }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
+  for (const userRegistryMode of ["missing", "subset"]) {
+    const backend = createCatalogSyncBackend(models, { userRegistryMode });
+    const result = await syncCatalog({
+      catalog,
+      channel: "image-channel",
+      apply: true,
+      enable: true,
+      review: makeEnableReview(),
+      baseUrl: "https://canvas.example/api/v1",
+      token: "test-token",
+      fetchImpl: backend.fetchImpl,
     });
-  };
-  const result = await syncCatalog({
-    catalog,
-    channel: "image-channel",
-    apply: true,
-    enable: true,
-    review,
-    baseUrl: "https://canvas.example/api/v1",
-    token: "test-token",
-    fetchImpl,
-  });
-  assert.equal(result.billing, "runtime_confirmed");
-  assert.deepEqual(result.registry_visible, { count: 21, total: 21 });
-  assert.equal(writes.filter((call) => call.path.endsWith("/enabled")).length, 21);
-  assert.ok(
-    writes
-      .filter((call) => call.path.endsWith("/admin/ai/models"))
-      .every(
-        (call) =>
-          call.body.body.pricing.unit === 0 &&
-          call.body.body.pricing.external_billing === true &&
-          !call.body.body.pricing.pending,
-      ),
-  );
+    assert.equal(result.billing, "runtime_confirmed");
+    assert.deepEqual(result.admin_verified, { count: 21, total: 21 });
+    assert.ok(result.results.every((item) => item.enabled === true && item.ready === true));
+    assert.equal(backend.writes.filter((call) => call.path.endsWith("/enabled")).length, 21);
+    assert.ok(
+      backend.writes
+        .filter((call) => call.path.endsWith("/admin/ai/models"))
+        .every(
+          (call) =>
+            call.body.body.pricing.unit === 0 &&
+            call.body.body.pricing.external_billing === true &&
+            !call.body.body.pricing.pending,
+        ),
+    );
+    assert.equal(
+      backend.calls.some((call) => call.path === "/api/v1/models"),
+      false,
+      `${userRegistryMode}：不得把当前管理员的用户模型目录当作全站 registry`,
+    );
+    assert.equal(
+      backend.calls.filter((call) => /\/validate$/.test(call.path)).length,
+      models.length,
+      "必须逐个 targetKey 校验已保存配置",
+    );
+    assert.equal(
+      backend.calls.filter(
+        (call) => call.path === "/api/v1/admin/ai/models" && call.search.includes("kind=image"),
+      ).length,
+      1,
+      "必须读取不带用户 Key 过滤的管理员全站模型列表",
+    );
+  }
 });
 
 test("--enable 遇到已有非 pending 非 external_billing 定价时预检拒绝且零写请求", async () => {
@@ -345,7 +448,7 @@ test("保存任一草稿失败时不得提前启用任何模型", async () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      return jsonResponse({ issues: [] });
+      return jsonResponse({ key: JSON.parse(init.body).body.key, issues: [] });
     }
     if (path.endsWith("/enabled")) return jsonResponse(undefined);
     return jsonResponse({ unexpected: `${method} ${path}` }, 500);
@@ -412,10 +515,10 @@ test("启用中途失败会逆序回退本次已启用模型，原本已启用�
       return jsonResponse({ msg: "not found" }, 404);
     }
     if (path.endsWith("/admin/ai/models") && method === "POST") {
-      return jsonResponse({ issues: [] });
+      return jsonResponse({ key: JSON.parse(init.body).body.key, issues: [] });
     }
     if (path.endsWith(`/admin/ai/models/${originallyEnabledKey}`) && method === "PUT") {
-      return jsonResponse({ issues: [] });
+      return jsonResponse({ key: originallyEnabledKey, issues: [] });
     }
     if (path.endsWith("/enabled")) {
       enableCount += 1;
@@ -478,7 +581,7 @@ test("启用回退本身失败时明确上报，不宣称跨请求原子事务",
       return jsonResponse({ msg: "not found" }, 404);
     }
     if (path.endsWith("/admin/ai/models") && method === "POST") {
-      return jsonResponse({ issues: [] });
+      return jsonResponse({ key: JSON.parse(init.body).body.key, issues: [] });
     }
     if (path.endsWith("/enabled")) {
       enableCount += 1;
@@ -520,4 +623,39 @@ test("启用回退本身失败时明确上报，不宣称跨请求原子事务",
     writes.filter((call) => call.path.endsWith("/enabled")).map((call) => call.body.enabled),
     [true, true, false],
   );
+});
+
+test("最终管理员核验发现坏配置时回退，并明确报告回退失败", async () => {
+  const models = expandedModels(catalog);
+  const brokenHealthKey = models[9].key;
+  const badKey = models[10].key;
+  const rollbackFailKey = models[0].key;
+  const backend = createCatalogSyncBackend(models, {
+    brokenKeys: [brokenHealthKey],
+    validationBadKeys: [badKey],
+    rollbackFailKeys: [rollbackFailKey],
+  });
+
+  await assert.rejects(
+    syncCatalog({
+      catalog,
+      channel: "image-channel",
+      apply: true,
+      enable: true,
+      review: makeEnableReview(),
+      baseUrl: "https://canvas.example/api/v1",
+      token: "test-token",
+      fetchImpl: backend.fetchImpl,
+    }),
+    (error) =>
+      error.message.includes("管理员目录最终核验失败") &&
+      error.message.includes(brokenHealthKey) &&
+      error.message.includes(badKey) &&
+      error.message.includes("回退失败") &&
+      error.rollbackErrors?.length === 1 &&
+      error.rollbackErrors[0].includes(rollbackFailKey),
+  );
+  const enabledWrites = backend.writes.filter((call) => call.path.endsWith("/enabled"));
+  assert.equal(enabledWrites.filter((call) => call.body.enabled === true).length, models.length);
+  assert.equal(enabledWrites.filter((call) => call.body.enabled === false).length, models.length);
 });

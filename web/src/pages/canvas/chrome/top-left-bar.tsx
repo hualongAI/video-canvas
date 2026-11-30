@@ -20,6 +20,7 @@ import { canvasNotice } from "@/utils/pet/notice";
 import { createCanvas, exportCanvas } from "@/api/canvas";
 import { Logo } from "@/components/brand/logo";
 import { ChromeButton, ChromePill, ChromeTooltip } from "@/components/canvas/chrome/chrome";
+import { LOCAL_CONTENT_ONLY, SHARING_UNAVAILABLE } from "@/components/local-mode/unsupported";
 import { TransferProgressDialog } from "@/components/canvas/transfer-progress-dialog";
 import {
   AlertDialog,
@@ -360,6 +361,8 @@ export function TopLeftBar({
           <DropdownMenuSeparator />
           {!readOnly && getVersion && (
             <DropdownMenuItem
+              disabled={LOCAL_CONTENT_ONLY}
+              title={LOCAL_CONTENT_ONLY ? SHARING_UNAVAILABLE : undefined}
               onClick={async () => {
                 if (!(await onSaveNow())) {
                   toast.error("共享前保存失败，请先处理未保存的改动");
@@ -373,7 +376,7 @@ export function TopLeftBar({
                 });
               }}
             >
-              共享画布
+              {LOCAL_CONTENT_ONLY ? "共享画布（不支持）" : "共享画布"}
             </DropdownMenuItem>
           )}
           <DropdownMenuItem disabled={exporting} onClick={() => void exportThisCanvas()}>

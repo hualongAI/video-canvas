@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"video-canvas/internal/config"
@@ -64,10 +65,41 @@ func TestRunnerLogsHookFailureWithCorrelation(t *testing.T) {
 		t.Fatal("钩子失败应打一行 Warn")
 	}
 	want := map[string]any{"level": "warn", "service": "plugin-runner", "request_id": "req-9", "run_kind": "gen", "run_id": "a81b",
-		"call_id": callID, "hook": "buildSubmitRequest", "code": pluginproto.CodeUnknownPlugin}
+		"call_id": callID, "hook": "buildSubmitRequest", "code": pluginproto.CodeUnknownPlugin, "message": "runner 未装载该插件"}
 	for k, v := range want {
 		if failed[k] != v {
 			t.Errorf("%s = %v，想要 %v（整行：%v）", k, failed[k], v, failed)
 		}
 	}
+}
+
+// TestRunnerPrivateContentHidesErrorMessage 验证隐私标记经请求头进入 runner 后，钩子错误原文不落 app.log。
+func TestRunnerPrivateContentHidesErrorMessage(t *testing.T) {
+	read := runnerLog(t)
+	const privateMessage = "private-user-content-secret"
+	code := `module.exports = {meta: {}, buildSubmitRequest: function(){ throw new Error("` + privateMessage + `"); }}`
+	c := newClient(pluginrunner.Options{})
+	loaded, err := c.Load(context.Background(), sha(code), code)
+	if err != nil || !loaded.OK {
+		t.Fatalf("装载失败：%v %+v", err, loaded)
+	}
+	ctx := logger.WithPrivateContent(context.Background())
+	resp, err := c.Call(ctx, sha(code), "buildSubmitRequest", []json.RawMessage{json.RawMessage(`{}`)}, 0)
+	if err != nil || resp.Error == nil {
+		t.Fatalf("应返回钩子错误：%v %+v", err, resp)
+	}
+
+	raw, _ := json.Marshal(read())
+	if strings.Contains(string(raw), privateMessage) {
+		t.Fatalf("私密错误原文进入了 runner 日志：%s", raw)
+	}
+	for _, line := range read() {
+		if line["msg"] == "钩子执行失败" {
+			if _, exists := line["message"]; exists {
+				t.Fatalf("私密请求的失败日志不应带 message：%v", line)
+			}
+			return
+		}
+	}
+	t.Fatal("没找到钩子失败日志")
 }

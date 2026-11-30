@@ -9,6 +9,7 @@ import type {
 import { sortSegments } from "@/utils/drama/segments";
 import {
   assetClip,
+  isTimelineAsset,
   segmentLabel,
   swapTake,
   takeClip,
@@ -167,19 +168,24 @@ export function importsTab(
     progress: upload.failed ? 0 : upload.progress,
     payload: null,
   }));
-  const ready: MediaItem[] = imports.map((asset) => ({
-    id: `asset:${asset.id}`,
-    type: asset.kind,
-    title: asset.fileName ?? "",
-    subtitle: assetSubtitle(asset.kind, asset.durationMs),
-    thumbUrl: thumbUrlOf(asset.url, asset.kind),
-    aspect: "square",
-    badge: null,
-    onTimeline: onTimeline.has(`asset:${asset.id}`),
-    status: "ready",
-    progress: 0,
-    payload: { type: "asset", asset } satisfies DramaMediaPayload,
-  }));
+  const ready: MediaItem[] = imports
+    .filter(
+      (asset): asset is AssetDto & { kind: "image" | "video" | "audio" } =>
+        asset.kind !== "document",
+    )
+    .map((asset) => ({
+      id: `asset:${asset.id}`,
+      type: asset.kind,
+      title: asset.fileName ?? "",
+      subtitle: assetSubtitle(asset.kind, asset.durationMs),
+      thumbUrl: thumbUrlOf(asset.url, asset.kind),
+      aspect: "square",
+      badge: null,
+      onTimeline: onTimeline.has(`asset:${asset.id}`),
+      status: "ready",
+      progress: 0,
+      payload: { type: "asset", asset } satisfies DramaMediaPayload,
+    }));
   return {
     id: "imports",
     label: "已导入",
@@ -225,6 +231,7 @@ export async function createDramaClip(
     }
   }
   deps.addAssets([asset]);
+  if (!isTimelineAsset(asset)) return null;
   return assetClip(asset);
 }
 

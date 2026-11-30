@@ -104,7 +104,7 @@ function PetStage({
   mode: Exclude<PetMode, "hidden">;
 }) {
   const mobile = useIsMobile() === true;
-  const { open, toggle, models, ctl } = useAgentHost();
+  const { open, toggle, models, modelsStatus, ctl } = useAgentHost();
   const stageRef = useRef<HTMLDivElement>(null);
   const petRef = useRef<HTMLDivElement>(null);
   const area = useStageArea(stageRef);
@@ -118,7 +118,10 @@ function PetStage({
   const [dragging, setDragging] = useState(false);
   const [dragDir, setDragDir] = useState<DragDir>(null);
 
-  const available = models === null ? null : models.length > 0;
+  const available =
+    modelsStatus === "idle" || modelsStatus === "loading"
+      ? null
+      : modelsStatus === "ready" && (models?.length ?? 0) > 0;
   const pending = ctl.pending;
   const hasPending = pending !== null;
 
@@ -299,7 +302,13 @@ function PetStage({
                     aria-label={ASSISTANT_NAME}
                     aria-pressed={open}
                     aria-disabled={available === false}
-                    title={available === false ? "管理员尚未配置 Agent 模型" : undefined}
+                    title={
+                      available === false
+                        ? modelsStatus === "error"
+                          ? "无法读取当前文字 Key 的 Agent 模型"
+                          : "当前文字 Key 没有可用的 Agent 模型"
+                        : undefined
+                    }
                     className={cn(
                       "focus-visible:ring-node-ring/60 block size-full touch-none rounded-2xl outline-none focus-visible:ring-2",
                       mobile ? "cursor-pointer" : "cursor-grab active:cursor-grabbing",

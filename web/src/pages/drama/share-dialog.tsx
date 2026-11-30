@@ -5,6 +5,11 @@ import { canvasSharing, dramaSharing, type SharingMode, type Viewer } from "@/ap
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  LOCAL_CONTENT_ONLY,
+  LocalModeUnsupported,
+  SHARING_UNAVAILABLE,
+} from "@/components/local-mode/unsupported";
+import {
   Dialog,
   DialogContent,
   DialogHeader,
@@ -72,6 +77,7 @@ export function DramaShareDialog({
   const [failed, setFailed] = useState(false);
   const [reload, setReload] = useState(0);
   useEffect(() => {
+    if (LOCAL_CONTENT_ONLY) return;
     let active = true;
     void api.members(id).then(
       (items) => {
@@ -121,6 +127,35 @@ export function DramaShareDialog({
       setBusy(false);
     }
   };
+  if (LOCAL_CONTENT_ONLY) {
+    return (
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          if (!next) onClose();
+        }}
+        onOpenChangeComplete={(next) => !next && onExited()}
+      >
+        <DialogContent
+          surface="glass"
+          className="flex flex-col gap-0 overflow-hidden p-0 [corner-shape:squircle] sm:max-w-lg"
+        >
+          <DialogHeader className="gap-1.5 px-6 pt-8 pb-4 sm:px-8">
+            <DialogTitle className="text-xl font-semibold tracking-tight">共享不可用</DialogTitle>
+            <DialogDescription>《{title}》仍保存在当前设备。</DialogDescription>
+          </DialogHeader>
+          <div className="border-chrome-border border-y px-6 py-2 sm:px-8">
+            <LocalModeUnsupported compact title="共享与交付未开放" message={SHARING_UNAVAILABLE} />
+          </div>
+          <div className="flex justify-end px-6 py-5 sm:px-8">
+            <Button type="button" className="h-10 rounded-full px-5" onClick={onClose}>
+              知道了
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    );
+  }
   return (
     <Dialog
       open={open}

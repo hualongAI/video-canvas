@@ -7,6 +7,7 @@ import {
   fillAccept,
   fillAssetPatch,
   fillStartPatch,
+  isMediaAsset,
   planFileDrop,
   replaceImagePatch,
   takeFillFile,
@@ -73,6 +74,22 @@ describe("takeFillFile：文件种类要和节点对上", () => {
 });
 
 describe("fillStartPatch / fillAssetPatch：媒体节点变成上传节点", () => {
+  test("文档素材不能进入图片、视频或音频节点", () => {
+    expect(
+      isMediaAsset({
+        id: "d1",
+        url: "local-asset:d1",
+        kind: "document",
+        mimeType: "text/markdown",
+        byteSize: 1,
+        width: null,
+        height: null,
+        durationMs: 0,
+        fileName: "剧本.md",
+      }),
+    ).toBe(false);
+  });
+
   test("开始上传：标成上传素材，清掉失败的生成残留，进度从 0 开始", () => {
     expect(fillStartPatch(new File(["x"], "茶馆.png", { type: "image/png" }), "image")).toEqual({
       uploaded: true,

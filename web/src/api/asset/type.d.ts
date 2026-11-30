@@ -5,7 +5,7 @@ export interface AssetDto {
   /** 素材访问地址 */
   url: string;
   /** 素材类型 */
-  kind: "image" | "video" | "audio";
+  kind: "image" | "video" | "audio" | "document";
   /** MIME 类型 */
   mimeType: string;
   /** 文件大小（字节） */
@@ -33,7 +33,7 @@ export interface BackendAssetDto {
   /** 素材 ID */
   id: number | string;
   /** 素材类型 */
-  kind: "image" | "video" | "audio";
+  kind: "image" | "video" | "audio" | "document";
   /** 素材访问地址 */
   url: string;
   /** MIME 类型 */

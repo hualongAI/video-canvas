@@ -1,6 +1,7 @@
 import type { CanvasGraphDto } from "@/api/canvas/type";
 import type { CanvasNodeData, NodeCharacter, NodeKind, NodeMediaType } from "@/types";
 import { normalizeLegacyCharacter } from "@/utils/characters/node-character";
+import { isStoredMediaSource, storedAssetIdOf } from "@/utils/canvas/media";
 
 import { assetEpisodesOf } from "./assets";
 
@@ -64,7 +65,8 @@ export function assetsFromGraph(nodes: CanvasGraphDto["nodes"] | null | undefine
     if (!type || data.kind === "director") continue;
     const name = data.drama?.name?.trim() || data.label;
     const look = data.drama?.look?.trim() ?? "";
-    const src = data.src && !data.src.startsWith("blob:") ? data.src : null;
+    const saved = isStoredMediaSource(data.src, data.assetId);
+    const src = saved ? (data.src ?? null) : null;
     out.push({
       id: node.id,
       type,
@@ -76,7 +78,7 @@ export function assetsFromGraph(nodes: CanvasGraphDto["nodes"] | null | undefine
       kind: data.kind,
       src,
       mediaType: data.mediaType,
-      assetId: data.assetId,
+      assetId: storedAssetIdOf(data.src, data.assetId),
       character: data.character,
       ...(data.voiceTaskId ? { voiceTaskId: data.voiceTaskId } : {}),
       generating: data.status === "running",

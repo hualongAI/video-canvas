@@ -127,11 +127,7 @@ func (s *UserGatewayService) ValidateUserModel(ctx context.Context, userID uint6
 		err error
 	)
 	if name := strings.TrimSpace(snap.UserSecretName); name != "" {
-		prefix := fmt.Sprintf("user-gwkey:%d:", userID)
-		if !strings.HasPrefix(name, prefix) || len(name) == len(prefix) {
-			return errcode.ErrInternal.WithMsg("模型快照的计费凭据不属于当前用户")
-		}
-		key, err = s.secrets.Get(ctx, name)
+		key, err = s.ResolveCredentialSecret(ctx, userID, name)
 		if err != nil || strings.TrimSpace(key) == "" {
 			return errcode.ErrInternal.WithMsg("模型快照的计费凭据不可用，请重新登录后再试")
 		}

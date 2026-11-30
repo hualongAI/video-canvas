@@ -21,4 +21,9 @@ describe("资产页头部", () => {
     expect(html).toContain("h-8!");
     expect(html).toContain("text-[14px]");
   });
+
+  test("本地模式的真人库页签禁用并说明备案不支持", () => {
+    expect(html).toContain('title="本地存储模式不支持真人库备案');
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>.*真人库/s);
+  });
 });

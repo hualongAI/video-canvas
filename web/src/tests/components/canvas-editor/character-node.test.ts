@@ -5,6 +5,10 @@ import { DEFAULT_NODE_ASPECT } from "@/utils/canvas/node-frame";
 import { selectOutput } from "@/utils/canvas/outputs";
 import { canSetMain, showVersionBadge } from "@/utils/canvas/versions";
 import { characterNodeAspect, characterNodeView, voiceCell } from "@/utils/characters/node-view";
+import {
+  getManagedObjectUrl,
+  releaseLocalAssetObjectUrl,
+} from "@/utils/local-content/object-url-registry";
 
 const character = (patch: Partial<NodeCharacter> = {}): NodeCharacter => ({
   name: "林晚",
@@ -36,6 +40,22 @@ describe("characterNodeView：角色卡节点的封面状态", () => {
 
   test("blob 预览地址不算主图（上传还没落库）", () => {
     expect(characterNodeView(data({ src: "blob:xx" })).phase).toBe("empty");
+  });
+
+  test("只有 store 管理 URL 的本地 blob 可当主图，残留 assetId 不算", () => {
+    expect(characterNodeView(data({ src: "blob:with-stale-id", assetId: "9" })).phase).toBe(
+      "empty",
+    );
+    const managed = getManagedObjectUrl(
+      "character-user",
+      "10",
+      new Blob(["image"]),
+      "i1",
+      () => "blob:managed-character",
+      () => {},
+    )!;
+    expect(characterNodeView(data({ src: managed })).phase).toBe("ready");
+    releaseLocalAssetObjectUrl("character-user", "10");
   });
 
   test("生成中：不论有没有旧主图都显示生成中", () => {

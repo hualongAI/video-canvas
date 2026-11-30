@@ -86,8 +86,9 @@ func TestMigrationsMatchModels(t *testing.T) {
 	delete(left, "index schema_migrations_pkey")
 	delete(left, "constraint schema_migrations.schema_migrations_pkey")
 	for k := range left {
-		// schema_migrations 是迁移器自身维护的表，不属于 model.All；PG18 将 NOT NULL 也列为约束。
-		if strings.HasPrefix(k, "column schema_migrations.") || strings.HasPrefix(k, "constraint schema_migrations.") {
+		// 迁移器的运维表不属于 model.All；PG18 还会为它的 NOT NULL 生成具名约束。
+		if strings.HasPrefix(k, "column schema_migrations.") ||
+			strings.HasPrefix(k, "constraint schema_migrations.") {
 			delete(left, k)
 		}
 	}

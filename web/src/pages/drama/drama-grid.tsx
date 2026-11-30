@@ -7,6 +7,7 @@ import { openDialog } from "@/store/dialog";
 
 import type { DramaSummary } from "@/api/drama/type";
 import { DramaPoster } from "@/components/drama/poster";
+import { LOCAL_CONTENT_ONLY, SHARING_UNAVAILABLE } from "@/components/local-mode/unsupported";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -127,6 +128,8 @@ export function DramaCard({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" sideOffset={6} className="w-36">
           <DropdownMenuItem
+            disabled={LOCAL_CONTENT_ONLY}
+            title={LOCAL_CONTENT_ONLY ? SHARING_UNAVAILABLE : undefined}
             onClick={() =>
               openDialog(DramaShareDialog, {
                 id: drama.id,
@@ -136,7 +139,7 @@ export function DramaCard({
             }
           >
             <Share2 />
-            共享
+            {LOCAL_CONTENT_ONLY ? "共享（不支持）" : "共享"}
           </DropdownMenuItem>
           <DropdownMenuItem variant="destructive" onClick={() => setConfirm(true)}>
             <Trash2 />

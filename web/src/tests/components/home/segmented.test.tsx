@@ -29,4 +29,19 @@ describe("分段控件 track 外观", () => {
     expect(html).toContain("p-[3px]");
     expect(html).not.toContain("h-7!");
   });
+
+  test("不可用项可以禁用并带出具体原因", () => {
+    const html = renderToStaticMarkup(
+      <Segmented
+        value="a"
+        onChange={() => {}}
+        options={[
+          { value: "a", label: "可用" },
+          { value: "b", label: "共享给我", disabledReason: "本地存储模式不支持共享" },
+        ]}
+      />,
+    );
+    expect(html).toContain('title="本地存储模式不支持共享"');
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>.*共享给我/s);
+  });
 });
