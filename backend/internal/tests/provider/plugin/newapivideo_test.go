@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"video-canvas/internal/provider"
@@ -100,7 +102,7 @@ func newAPIVideoJSON(body string) func(w http.ResponseWriter, _ *http.Request, _
 
 func TestNewAPIVideoPrecheckAndMeta(t *testing.T) {
 	env := newNewAPIVideoEnv(t, nil)
-	if env.meta.Key != "new-api-video" || env.meta.Version != "2.0.0" || env.meta.Auth.Type != pluginmeta.AuthBearer || env.meta.Vendor != "new-api" {
+	if env.meta.Key != "new-api-video" || env.meta.Version != "2.1.0" || env.meta.Auth.Type != pluginmeta.AuthBearer || env.meta.Vendor != "new-api" {
 		t.Fatalf("meta 不符合预期：%+v", env.meta)
 	}
 	if ep, ok := env.meta.Endpoint("video"); !ok || ep.Mode != pluginmeta.ModeAsync || ep.Method != "POST" || ep.Path != "/v1/videos" {
@@ -111,6 +113,81 @@ func TestNewAPIVideoPrecheckAndMeta(t *testing.T) {
 			t.Fatalf("不应声明 %s", kind)
 		}
 	}
+}
+
+// 华龙当前只确认 duration / resolution / aspect_ratio / images 这几个视频字段。
+// 官方 xAI 文档里的首尾帧、关键帧、参考音频和音频开关不能被当前插件静默丢弃。
+func TestNewAPIVideoSubmitRejectsUnsupportedInputs(t *testing.T) {
+	cases := []struct {
+		name  string
+		input map[string]any
+	}{
+		{"首帧", map[string]any{"first_frame": "input:images.0"}},
+		{"尾帧", map[string]any{"last_frame": "input:images.1"}},
+		{"关键帧", map[string]any{"keyframes": []any{map[string]any{"timestamp_s": 1, "image": "input:images.0"}}}},
+		{"参考图别名", map[string]any{"reference_images": []any{"input:images.0"}}},
+		{"参考音频", map[string]any{"reference_audios": []any{"input:audios.0"}}},
+		{"音频开关", map[string]any{"generate_audio": false}},
+		{"视频参考", map[string]any{"videos": []uint64{3}}},
+		{"音频素材", map[string]any{"audios": []uint64{1}}},
+		{"旧元数据", map[string]any{"metadata": map[string]any{"content": []any{"x"}}}},
+		{"未知参数", map[string]any{"camera_motion": "pan"}},
+		{"原型键参数", map[string]any{"constructor": "must-not-pass"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"id":"should_not_submit"}`))
+			e := newNewAPIVideoEnv(t, nil)
+			input := map[string]any{"prompt": "测试", "op": "omni"}
+			for key, value := range tc.input {
+				input[key] = value
+			}
+			_, err := e.exec.Submit(context.Background(), e.snapshot(srv.URL), provider.SubmitInput{
+				Task: provider.TaskRef{ID: 1, UserID: 9}, Input: input,
+			})
+			if err == nil {
+				t.Fatalf("%s 未被明确拒绝，上游请求：%+v", tc.name, up.last())
+			}
+			if !strings.Contains(err.Error(), fieldName(tc.input)) {
+				t.Fatalf("%s 的拒绝原因应包含字段名 %q：%v", tc.name, fieldName(tc.input), err)
+			}
+			if len(up.requests) != 0 {
+				t.Fatalf("%s 应在收费提交前拒绝，实际请求：%+v", tc.name, up.requests)
+			}
+		})
+	}
+}
+
+func TestNewAPIVideoSubmitRejectsOperationMediaMismatch(t *testing.T) {
+	cases := []struct {
+		name  string
+		input map[string]any
+	}{
+		{"文生视频不能带图", map[string]any{"prompt": "没有首帧的文生视频", "op": "t2v", "images": []uint64{1}}},
+		{"图生视频必须有图", map[string]any{"prompt": "缺少首帧", "op": "i2v"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"id":"should_not_submit"}`))
+			e := newNewAPIVideoEnv(t, nil)
+			_, err := e.exec.Submit(context.Background(), e.snapshot(srv.URL), provider.SubmitInput{
+				Task: provider.TaskRef{ID: 2, UserID: 9}, Input: tc.input,
+			})
+			if err == nil {
+				t.Fatalf("%s 未被明确拒绝，上游请求：%+v", tc.name, up.last())
+			}
+			if len(up.requests) != 0 {
+				t.Fatalf("%s 应在提交前拒绝，实际请求：%+v", tc.name, up.requests)
+			}
+		})
+	}
+}
+
+func fieldName(input map[string]any) string {
+	for key := range input {
+		return key
+	}
+	return ""
 }
 
 // 文生视频：duration 是数字秒；resolution / aspect_ratio 是顶层键（网关直接解析，不进 metadata）。
@@ -146,7 +223,7 @@ func TestNewAPIVideoSubmitTextToVideo(t *testing.T) {
 	}
 }
 
-// 图生视频：参考图放顶层 images（OpenAI image_url 形状），多余的 videos / audios 素材被忽略（网关视频接口不收）。
+// 图生视频：图片素材放顶层 images（OpenAI image_url 形状）；视频和音频素材由专门用例验证为明确拒绝。
 func TestNewAPIVideoSubmitImageRefs(t *testing.T) {
 	srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"id":"nv_2"}`))
 	env := newNewAPIVideoEnv(t, nil)
@@ -154,7 +231,7 @@ func TestNewAPIVideoSubmitImageRefs(t *testing.T) {
 		Task: provider.TaskRef{ID: 2, UserID: 9},
 		Input: map[string]any{
 			"prompt": "两个人在跳舞", "op": "i2v", "duration": float64(15),
-			"images": []uint64{1, 2}, "videos": []uint64{3}, "audios": []uint64{1},
+			"images": []uint64{1, 2},
 		},
 	})
 	if err != nil {
@@ -269,6 +346,84 @@ func TestNewAPIVideoQueryLifecycle(t *testing.T) {
 	}
 	if saver.body != "MP4DATA" || saver.got.Kind != "video" || saver.got.UserID != 9 {
 		t.Fatalf("二进制应按 video 落库：%+v %q", saver.got, saver.body)
+	}
+}
+
+// 在途任务必须继续使用提交时冻结的 Key；多轮轮询和最终取片都不能重新提交收费任务。
+func TestNewAPIVideoQueryLifecycleUsesFrozenKeyAndNeverResubmits(t *testing.T) {
+	const frozenName = "user-gwkey:9:frozen-video"
+	keys := mapSecrets{
+		"user-gwkey:9":              "rotated-current-key",
+		"user-gwkey:9:frozen-video": "original-video-key",
+	}
+	env := newNewAPIVideoEnv(t, func(o *plugin.Options) {
+		o.UseCallerKey = true
+		o.Secrets = keys
+		o.Saver = &fakeSaver{}
+	})
+	var mu sync.Mutex
+	var requests []recordedRequest
+	up := &fakeNewAPI{}
+	up.handler = func(w http.ResponseWriter, r *http.Request, body map[string]any) {
+		mu.Lock()
+		requests = append(requests, recordedRequest{
+			Method: r.Method, Path: r.URL.Path, Auth: r.Header.Get("Authorization"), Body: body,
+		})
+		mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/videos":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"frozen-task"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/videos/generations/frozen-task":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"done","video":{"url":"https://upstream.example/frozen.mp4"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/videos/generations/frozen-task/content":
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write([]byte("FROZEN-MP4"))
+		default:
+			http.NotFound(w, r)
+		}
+	}
+	srv := httptest.NewServer(up)
+	t.Cleanup(srv.Close)
+
+	snap := env.snapshot(srv.URL)
+	ref := provider.TaskRef{ID: 3, UserID: 9, UserSecretName: frozenName}
+	sub, err := env.exec.Submit(context.Background(), snap, provider.SubmitInput{
+		Task: ref, Input: map[string]any{"prompt": "冻结密钥", "op": "t2v"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref.ProviderTaskID = sub.ProviderTaskID
+
+	done, err := env.exec.Query(context.Background(), snap, ref)
+	if err != nil || done.Status != provider.StatusRunning {
+		t.Fatalf("完成态应先进入取片阶段：%+v %v", done, err)
+	}
+	ref.State = done.State
+	finished, err := env.exec.Query(context.Background(), snap, ref)
+	if err != nil || finished.Status != provider.StatusSucceeded {
+		t.Fatalf("取片后应成功：%+v %v", finished, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 3 {
+		t.Fatalf("提交后只应有一次状态查询和一次取片，实际请求：%+v", requests)
+	}
+	if requests[0].Method != http.MethodPost || requests[0].Path != "/v1/videos" {
+		t.Fatalf("第一次请求应为唯一一次提交：%+v", requests[0])
+	}
+	for index, request := range requests {
+		if request.Auth != "Bearer original-video-key" {
+			t.Fatalf("第 %d 次请求没有使用冻结 Key：%+v", index+1, request)
+		}
+	}
+	for _, request := range requests[1:] {
+		if request.Method != http.MethodGet || !strings.Contains(request.Path, "frozen-task") {
+			t.Fatalf("轮询/取片必须复用 provider 任务 id：%+v", request)
+		}
 	}
 }
 

@@ -2,7 +2,7 @@
  * 华龙视频插件（内置，契约 v1，基于上游 new-api-video 改造）。
  *
  * 对接华龙网关（sub2api，渠道 base_url 填 https://api.hualong-ai.com，不带路径）的视频接口：
- *   - 提交：POST /v1/videos，JSON 请求体（model、prompt、duration 数字秒，可选 resolution / aspect_ratio，参考图放顶层 images）；
+ *   - 提交：POST /v1/videos，JSON 请求体（model、prompt、duration 数字秒，可选 resolution / aspect_ratio，图片素材放顶层 images）；
  *   - 轮询：GET /v1/videos/generations/{id}，响应透传上游（xAI 方言 status=done 表示完成，兼容 succeeded / completed / success）；
  *   - 取片：完成后 GET /v1/videos/generations/{id}/content，响应是 mp4 二进制，由宿主直接落库（asset 产物）。
  *     钩子是纯函数、一次只能发一个请求，所以拆成两轮询：第一轮看到完成时返回 running 并在 state 里记 ready，
@@ -10,8 +10,8 @@
  *
  * 与上游 NewAPI 方言的差异（对照上游 1.1.0）：
  *   - 时长字段是 duration（不是 seconds）；resolution / aspect_ratio 是顶层键（不进 metadata）；
- *   - 参考图放顶层 images（网关解析 image / images / reference_images 数组，OpenAI image_url 形状），
- *     不再使用 metadata.content；网关视频接口不收视频 / 音频参考，多余素材忽略；
+ *   - 图片素材放顶层 images（OpenAI image_url 形状），不再使用 metadata.content；
+ *     视频 / 音频参考尚未开放，插件遇到这类输入会明确拒绝；
  *   - 状态与取片路径在 /v1/videos/generations/ 下；完成态多一个 done（xAI 方言）。
  *
  * 任务 id 的提取顺序与网关一致（extractGrokMediaVideoRequestID）：
@@ -20,11 +20,16 @@
  * 鉴权：bearer，渠道 Key 填华龙网关的 API Key，宿主注入 Authorization: Bearer。
  *
  * 上游模型（upstreamModel 照填网关侧模型 ID，如 grok-imagine-video）：素材上限与时长范围由运营在模型能力里配置，
- * 插件不做本地校验，超限交给宿主（提交前）和上游（提交后）。
+ * 插件只校验当前协议是否支持字段及生成方式，数值范围交给宿主（提交前）和上游（提交后）。
  *
  * 用户输入（宿主按模型 capabilities 校验后传入）：
- *   prompt（必填）、duration（秒，也接受 seconds，以数字发送）、resolution（如 720p）、aspect_ratio（如 16:9）；
- *   images：参考图数组（1 张=首帧，2 张=首帧+尾帧，更多=参考图），每项是文件引用，宿主替换成签名 URL。
+ *   prompt（必填）、op（t2v / i2v / omni）、duration（秒，也接受 seconds，以数字发送）、
+ *   resolution（如 720p）、aspect_ratio（如 16:9）、images：图片素材数组，每项是文件引用。
+ *
+ * 当前华龙网关只确认接收顶层 images，不把数组位置解释成首帧、尾帧或关键帧。
+ * xAI 文档里的 first_frame / last_frame / keyframes / reference_images / reference_audios /
+ * generate_audio 以及视频、音频素材尚未在华龙视频网关完成角色与计费验证，本插件明确拒绝，
+ * 不把未知字段透传或在本地静默丢弃。
  *
  * 写法说明：goja 只保证 ES5.1 + 部分 ES6，所以这里用 var / function，不用可选链与空值合并。
  */
@@ -33,9 +38,9 @@ module.exports = {
     apiVersion: 1,
     key: "new-api-video",
     name: "华龙视频",
-    version: "2.0.0",
+    version: "2.1.0",
     vendor: "new-api",
-    description: "华龙网关的 OpenAI 视频协议：文生视频、图生视频（异步，完成后下载 mp4）",
+    description: "华龙网关的 Grok Video 兼容协议：文生视频、图生视频（异步，完成后下载 mp4）",
     auth: { type: "bearer" },
     channelSettings: {
       as: {
@@ -55,6 +60,7 @@ module.exports = {
 
   buildSubmitRequest: function (ctx) {
     var input = ctx.input || {};
+    rejectUnsupportedInput(input);
     var body = { model: ctx.model.upstreamModel };
     if (input.prompt !== undefined && String(input.prompt) !== "") {
       body.prompt = String(input.prompt);
@@ -147,7 +153,50 @@ module.exports = {
   },
 };
 
-// 参考图：素材用文件引用，宿主替换成签名 URL；网关接受 OpenAI image_url 形状。
+var supportedInputKeys = {
+  prompt: true,
+  op: true,
+  duration: true,
+  seconds: true,
+  resolution: true,
+  aspect_ratio: true,
+  images: true,
+};
+
+// 当前网关没有完成语义和计费验证的字段必须显式失败，避免画布展示可选但请求被悄悄丢弃。
+function rejectUnsupportedInput(input) {
+  for (var key in input) {
+    if (!Object.prototype.hasOwnProperty.call(input, key) || !isProvided(input[key])) {
+      continue;
+    }
+    if (Object.prototype.hasOwnProperty.call(supportedInputKeys, key)) {
+      continue;
+    }
+    throw new Error("华龙 Grok Video 当前未开放参数 " + key + "，请关闭该能力后再提交");
+  }
+
+  var op = typeof input.op === "string" ? input.op : "";
+  var imageCount = isArray(input.images) ? input.images.length : 0;
+  if (op === "t2v" && imageCount > 0) {
+    throw new Error("当前华龙 Grok Video 文生视频不接受 images；请改用图生视频或全能参考");
+  }
+  if (op === "i2v" && imageCount === 0) {
+    throw new Error("当前华龙 Grok Video 图生视频需要至少一个 images 素材");
+  }
+}
+
+// 空字符串、null 和空数组表示用户没有选择该字段；false / 0 仍是明确输入。
+function isProvided(value) {
+  if (value === undefined || value === null || value === "") {
+    return false;
+  }
+  if (isArray(value)) {
+    return value.length > 0;
+  }
+  return true;
+}
+
+// 通用图片素材：用文件引用，宿主替换成签名 URL；网关接受 OpenAI image_url 形状。
 function refImages(input) {
   var out = [];
   var images = isArray(input.images) ? input.images : [];
