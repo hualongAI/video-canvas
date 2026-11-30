@@ -2,6 +2,7 @@ import { useStore } from "@xyflow/react";
 
 import { useRemoteModels } from "@/hooks/use-models";
 import type { CanvasNodeData, StoryboardShot } from "@/types";
+import { selectModelByKey } from "@/utils/models/selection";
 import { actualDurationHint } from "@/utils/storyboard/video";
 
 /** 视频节点的时长和模型：只订阅这两项，节点别的变化不重渲染这一行 */
@@ -31,7 +32,7 @@ function useVideoNodeDuration(nodeId: string | undefined) {
 export function DurationHint({ shot }: { shot: StoryboardShot }) {
   const { model, seconds } = useVideoNodeDuration(shot.videoNodeId);
   const { models } = useRemoteModels("video", model !== undefined);
-  const field = (models.find((m) => m.key === model) ?? models[0])?.capabilities?.params?.duration;
+  const field = selectModelByKey(models, model, (item) => item.key)?.capabilities?.params?.duration;
   const hint = actualDurationHint(shot.duration, seconds, field);
   if (!hint) return null;
   return (

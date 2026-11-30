@@ -17,6 +17,7 @@ import { ComposerRefs } from "@/components/home/composer-refs";
 import { ModelMenu } from "@/components/home/composer-model";
 import { ParamsPopover } from "@/components/home/composer-params";
 import { SoonTip } from "@/components/home/soon";
+import { GenerationCredentialBadge } from "@/components/credentials/generation-credential-badge";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -34,6 +35,7 @@ import { useComposerStore } from "@/store/composer";
 import { useBillingStore } from "@/store/billing";
 import { useCreditsStore } from "@/store/credits";
 import { evaluateSend } from "@/utils/conversation/submission";
+import { selectModelByKey } from "@/utils/models/selection";
 
 /** 输入框最多长到多高（px），再长就在框里滚动 */
 const MAX_HEIGHT = 240;
@@ -78,8 +80,9 @@ export function Composer({
   const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
 
   const { models, status } = useRemoteModels(mode);
-  /** 记住的模型已下线或没记过：取清单第一个（后台的排序） */
-  const model = models.find((item) => item.key === modelKey) ?? models[0];
+  /** 只有没记过模型时才取清单第一个；记住的模型失效时保持为空并提示 */
+  const model = selectModelByKey(models, modelKey, (item) => item.key);
+  const modelUnavailable = status === "ready" && !!modelKey && !model;
   const params = useMemo(
     () => (model ? (paramsByModel[model.key] ?? {}) : {}),
     [model, paramsByModel],
@@ -218,7 +221,7 @@ export function Composer({
         )}
       </div>
 
-      <div className="col-span-full flex items-center gap-0.5">
+      <div className="col-span-full flex flex-wrap items-center gap-0.5">
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger
             render={<motion.button type="button" whileTap={TAP} />}
@@ -255,9 +258,11 @@ export function Composer({
           models={models}
           status={status}
           value={model}
+          unavailableLabel={modelUnavailable ? "原模型已不可用" : undefined}
           onChange={(key) => setModel(mode, key)}
           side={menuSide}
         />
+        {mode !== "audio" && <GenerationCredentialBadge usage={mode} />}
         {model && (
           <ParamsPopover
             model={model}

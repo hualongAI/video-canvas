@@ -4,6 +4,7 @@ import { ArrowUp, Check, ChevronDown, Square } from "lucide-react";
 
 import type { AgentModelDto } from "@/api/agent/type";
 import { ChromeTooltip } from "@/components/canvas/chrome/chrome";
+import { GenerationCredentialBadge } from "@/components/credentials/generation-credential-badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ModelLogo } from "@/components/model-logo";
 import { vendorOf } from "@/constants/vendors";
@@ -223,6 +224,7 @@ export function AgentComposer({
         )}
         {canPickModel && <ModelPopover onPick={(chip) => handle.current?.insertChip(chip)} />}
         {canSkill && <SkillPopover onPick={(chip) => handle.current?.insertChip(chip)} />}
+        <GenerationCredentialBadge usage="text" className="@max-[460px]:hidden" />
         <span className="min-w-1 flex-1" />
         <AgentModelMenu models={models} modelKey={modelKey} busy={busy} />
         <ContextRing tokens={context.tokens} window={context.window} />

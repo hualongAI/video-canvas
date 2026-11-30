@@ -110,6 +110,14 @@ describe("华龙 Key 选择回调", () => {
     expect(mappedFallback.keyOptions.apiKeys[0].groupNames).toEqual(["旧分组"]);
   });
 
+  test("旧后端 selection 没有 usage 时继续兼容视频用途", async () => {
+    const { mapHualongSelection } = await import("@/api/auth");
+    const legacy = rawSelection();
+    delete (legacy as Partial<BackendHualongSelectionDto>).usage;
+
+    expect(mapHualongSelection(legacy).usage).toBe("video");
+  });
+
   test("回调只展示选择页，不写画布 token，也不把主站 token/Key 放进本地存储", async () => {
     post = spyOn(service, "post").mockResolvedValue(rawSelection() as never);
 
@@ -117,6 +125,8 @@ describe("华龙 Key 选择回调", () => {
     await dom.flush();
 
     expect(mounted.container.textContent).toContain("华龙用户");
+    expect(mounted.container.textContent).toContain("配置用途");
+    expect(mounted.container.textContent).toContain("图片");
     expect(mounted.container.textContent).toContain("画布专用");
     expect(mounted.container.textContent).toContain("sk-hualong••••••••1234");
     expect(mounted.container.textContent).toContain("画布分组、视频分组");

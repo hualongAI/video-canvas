@@ -4,6 +4,7 @@ import type { ModelInfo } from "@/api/model/type";
 import { useHualongCredentialsStore } from "@/store/credentials";
 import { useModelsStore } from "@/store/models";
 import service from "@/utils/requests/service";
+import { setToken } from "@/utils/storage/token";
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void;
@@ -17,10 +18,31 @@ const deferred = <T>() => {
 
 const model = (key: string) => ({ key }) as ModelInfo;
 
+const memoryStorage = (): Storage => {
+  const data = new Map<string, string>();
+  return {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => void data.set(key, String(value)),
+    removeItem: (key: string) => void data.delete(key),
+    clear: () => data.clear(),
+    key: (index: number) => [...data.keys()][index] ?? null,
+    get length() {
+      return data.size;
+    },
+  };
+};
+
+/** 拼一个只有 user_id 有意义的 JWT；前端不校验签名 */
+const userToken = (userId: number) => {
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  return `${encode({ alg: "HS256" })}.${encode({ user_id: userId })}.sig`;
+};
+
 describe("模型清单缓存", () => {
   let get: ReturnType<typeof spyOn>;
 
   beforeEach(() => {
+    (globalThis as { localStorage?: Storage }).localStorage = memoryStorage();
     useModelsStore.setState({
       byKind: {
         image: {
@@ -182,5 +204,136 @@ describe("模型清单缓存", () => {
     expect(useModelsStore.getState().byKind.image.models.map((item) => item.key)).toEqual([
       "second-model",
     ]);
+  });
+
+  test("模型 scope 含当前用户，切换账号后同名凭据和模型 key 也不能串用", async () => {
+    setToken(userToken(1), 2_000_000_000);
+    useHualongCredentialsStore.setState({
+      status: "ready",
+      sessionKey: "user:1",
+      view: {
+        credentials: [],
+        defaults: { image: "same-key", video: null, text: null },
+      },
+    });
+    const oldRequest = deferred<ModelInfo[]>();
+    const newRequest = deferred<ModelInfo[]>();
+    get
+      .mockImplementationOnce(() => oldRequest.promise as never)
+      .mockImplementationOnce(() => newRequest.promise as never);
+
+    const oldLoad = useModelsStore.getState().load("image", true);
+    setToken(userToken(2), 2_000_000_000);
+    const newLoad = useModelsStore.getState().load("image", true);
+
+    oldRequest.resolve([model("user-1-model")]);
+    await oldLoad;
+    expect(useModelsStore.getState().byKind.image).toEqual({
+      status: "loading",
+      models: [],
+      loadedAt: 0,
+    });
+
+    newRequest.resolve([model("user-2-model")]);
+    await newLoad;
+    expect(useModelsStore.getState().byKind.image.models.map((item) => item.key)).toEqual([
+      "user-2-model",
+    ]);
+    setToken("", 0);
+  });
+
+  test("切换文字 Key 同时清刷 text 与已加载 agent，旧 Agent 请求不能覆盖", async () => {
+    setToken(userToken(7), 2_000_000_000);
+    useHualongCredentialsStore.setState({
+      status: "ready",
+      sessionKey: "user:7",
+      view: {
+        credentials: [],
+        defaults: { image: null, video: null, text: "old-text-key" },
+      },
+    });
+    useModelsStore.setState({
+      byKind: {
+        text: {
+          status: "ready",
+          models: [model("old-text-model")],
+          loadedAt: Date.now(),
+        },
+        agent: {
+          status: "ready",
+          models: [model("old-agent-model")],
+          loadedAt: Date.now(),
+        },
+        video: {
+          status: "ready",
+          models: [model("video-model")],
+          loadedAt: Date.now(),
+        },
+      },
+    });
+    const oldAgent = deferred<ModelInfo[]>();
+    const newText = deferred<ModelInfo[]>();
+    const newAgent = deferred<ModelInfo[]>();
+    get.mockImplementation((async (_url: string, params: { kind: string }) => {
+      if (params.kind === "agent") {
+        if (get.mock.calls.length === 1) return oldAgent.promise;
+        return newAgent.promise;
+      }
+      if (params.kind === "text") return newText.promise;
+      throw new Error(`unexpected model kind ${params.kind}`);
+    }) as never);
+
+    const oldLoad = useModelsStore.getState().load("agent", true);
+    const switching = useModelsStore.getState().replaceUsageCredential("text", "new-text-key");
+
+    expect(get).toHaveBeenCalledWith("/models", {
+      kind: "text",
+      credential_id: "new-text-key",
+    });
+    expect(get).toHaveBeenCalledWith("/models", {
+      kind: "agent",
+      credential_id: "new-text-key",
+    });
+    expect(useModelsStore.getState().byKind.text).toEqual({
+      status: "loading",
+      models: [],
+      loadedAt: 0,
+    });
+    expect(useModelsStore.getState().byKind.agent).toEqual({
+      status: "loading",
+      models: [],
+      loadedAt: 0,
+    });
+    expect(useModelsStore.getState().byKind.video.models.map((item) => item.key)).toEqual([
+      "video-model",
+    ]);
+
+    newText.resolve([model("new-text-model")]);
+    newAgent.resolve([model("new-agent-model")]);
+    expect(await switching).toBe(true);
+    oldAgent.resolve([model("late-old-agent-model")]);
+    await oldLoad;
+
+    expect(useModelsStore.getState().byKind.text.models.map((item) => item.key)).toEqual([
+      "new-text-model",
+    ]);
+    expect(useModelsStore.getState().byKind.agent.models.map((item) => item.key)).toEqual([
+      "new-agent-model",
+    ]);
+    setToken("", 0);
+  });
+
+  test("显式清空模型单例后，在途旧用户请求也不能回填", async () => {
+    setToken(userToken(9), 2_000_000_000);
+    const pending = deferred<ModelInfo[]>();
+    get.mockImplementationOnce(() => pending.promise as never);
+    const oldLoad = useModelsStore.getState().load("image", true);
+
+    useModelsStore.getState().clear();
+    pending.resolve([model("old-user-model")]);
+    await oldLoad;
+
+    expect(useModelsStore.getState().byKind).toEqual({});
+    setToken("", 0);
   });
 });

@@ -53,6 +53,9 @@ beforeEach(() => {
         items: [],
       };
     }
+    if (url === "/auth/hualong/start") {
+      return { authorize_url: "http://localhost/login/hualong" };
+    }
     throw new Error(`unexpected GET ${url}`);
   }) as never);
 });
@@ -110,6 +113,27 @@ describe("登录页本地登录开关", () => {
     expect(html).not.toContain("邮箱验证码");
     expect(html).not.toContain("忘记密码");
 
+    await mounted.unmount();
+  });
+
+  test("普通登录默认先配置已上架的图片 Key，而不是视频 Key", async () => {
+    authConfig = {
+      register_enabled: true,
+      email_verify_required: true,
+      hualong_auth_enabled: true,
+      hualong_billing_enabled: true,
+      hualong_site_url: "https://hualong.example",
+      local_login_enabled: false,
+    };
+    const mounted = await mountLogin();
+    const assign = spyOn(dom.win.location, "assign").mockImplementation(() => undefined);
+
+    await dom.click(buttonWithText(mounted.container, "使用华龙账号登录"));
+    await dom.flush();
+
+    expect(get).toHaveBeenCalledWith("/auth/hualong/start", { usage: "image" });
+    expect(assign).toHaveBeenCalledWith("http://localhost/login/hualong");
+    assign.mockRestore();
     await mounted.unmount();
   });
 

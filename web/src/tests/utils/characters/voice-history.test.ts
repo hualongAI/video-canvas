@@ -166,10 +166,10 @@ describe("音频模型的选择记在角色数据上", () => {
     );
   });
 
-  test("pickVoiceModel 用记着的模型；没记、或记着的已下架，取清单第一个", () => {
+  test("pickVoiceModel 用记着的模型；没记时取第一个，记着的已下架则要求重选", () => {
     expect(pickVoiceModel(models, "b")?.key).toBe("b");
     expect(pickVoiceModel(models, undefined)?.key).toBe("a");
-    expect(pickVoiceModel(models, "gone")?.key).toBe("a");
+    expect(pickVoiceModel(models, "gone")).toBeUndefined();
     expect(pickVoiceModel([], "a")).toBeUndefined();
   });
 });

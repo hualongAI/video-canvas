@@ -204,6 +204,8 @@ export function TaskPromptPanel({
       : null;
 
   const locked = vm.running || vm.submitting;
+  const credentialUsage =
+    kind === "script" ? "text" : kind === "image" || kind === "video" ? kind : undefined;
   const ops = vm.caps?.ops ?? [];
   const params = openParams(vm.caps);
 
@@ -252,6 +254,7 @@ export function TaskPromptPanel({
         models={vm.modelOptions}
         modelId={vm.modelKey ?? ""}
         onModelChange={vm.setModel}
+        credentialUsage={credentialUsage}
         modelLabel={modelLabel}
         modelInvalid={vm.offline || modelsStatus === "error"}
         credits={vm.price?.total}

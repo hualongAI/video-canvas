@@ -240,8 +240,8 @@ describe("pickOutpaintModel 默认选哪个模型", () => {
     expect(pickOutpaintModel(list, "b")?.key).toBe("b");
   });
 
-  test("不能做或没选过就取第一个", () => {
-    expect(pickOutpaintModel(list, "zzz")?.key).toBe("a");
+  test("没选过时取第一个，记住的模型失效时不再静默替换", () => {
+    expect(pickOutpaintModel(list, "zzz")).toBeUndefined();
     expect(pickOutpaintModel(list, undefined)?.key).toBe("a");
   });
 

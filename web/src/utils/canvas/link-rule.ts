@@ -2,6 +2,7 @@ import { remoteKindOf } from "@/constants/canvas";
 import { useModelsStore } from "@/store/models";
 import type { CanvasNodeData } from "@/types";
 import type { GenerationOp } from "@/api/model/type";
+import { selectModelByKey } from "@/utils/models/selection";
 import {
   acceptsSourceKind,
   currentOp,
@@ -18,11 +19,11 @@ export type LinkEnd = Pick<
   "kind" | "model" | "params" | "prompt" | "status" | "uploadProgress" | "uploaded"
 >;
 
-/** 下游节点当前模型的能力：节点没选模型就按清单第一条，清单还没到或不接模型返回 undefined */
+/** 下游节点当前模型的能力：没选过才按第一条，记住的模型失效后返回 undefined */
 function capabilitiesOf(node: LinkEnd) {
   const remote = remoteKindOf(node.kind);
   const models = (remote && useModelsStore.getState().byKind[remote]?.models) || [];
-  const model = models.find((item) => item.key === node.model) ?? models[0];
+  const model = selectModelByKey(models, node.model, (item) => item.key);
   return model?.capabilities;
 }
 

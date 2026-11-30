@@ -51,7 +51,7 @@ const USAGES: {
   {
     value: "video",
     label: "视频",
-    description: "文生视频、图生视频与续接",
+    description: "文生视频与图生视频",
     icon: Video,
   },
   {

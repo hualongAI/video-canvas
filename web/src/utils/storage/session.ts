@@ -41,5 +41,14 @@ async function cleanupCanvasData() {
 export async function logout() {
   await cleanupCanvasData();
   clearSession();
-  window.location.replace("/login");
+  try {
+    const [{ useHualongCredentialsStore }, { useModelsStore }] = await Promise.all([
+      import("@/store/credentials"),
+      import("@/store/models"),
+    ]);
+    useHualongCredentialsStore.getState().clear();
+    useModelsStore.getState().clear();
+  } finally {
+    window.location.replace("/login");
+  }
 }

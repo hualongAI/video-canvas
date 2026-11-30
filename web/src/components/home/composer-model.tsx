@@ -24,6 +24,7 @@ const BAR_BUTTON =
  * @param models 该种类的模型清单
  * @param status 清单加载状态：没回来时按钮禁用并写明原因
  * @param value 当前选中的模型
+ * @param unavailableLabel 已保存的模型失效时给用户的明确提示
  * @param onChange 选择模型
  * @param side 菜单弹出方向
  */
@@ -31,18 +32,62 @@ export function ModelMenu({
   models,
   status,
   value,
+  unavailableLabel,
   onChange,
   side = "bottom",
 }: {
   models: ModelInfo[];
   status: "idle" | "loading" | "ready" | "error";
   value: ModelInfo | undefined;
+  unavailableLabel?: string;
   onChange: (key: string) => void;
   side?: "top" | "bottom";
 }) {
   if (!value) {
     const label =
-      status === "ready" ? "暂无可用模型" : status === "error" ? "模型加载失败" : "加载模型…";
+      status === "ready"
+        ? (unavailableLabel ?? "暂无可用模型")
+        : status === "error"
+          ? "模型加载失败"
+          : "加载模型…";
+    if (status === "ready" && unavailableLabel && models.length > 0) {
+      return (
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger
+            render={<motion.button type="button" whileTap={TAP} />}
+            aria-label={`选择模型，${label}`}
+            className={cn(BAR_BUTTON, "text-destructive")}
+          >
+            <span className="truncate">{label}</span>
+            <ChevronDown className="size-3.5 shrink-0" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side={side} sideOffset={6} className="max-h-80 w-80 overflow-y-auto">
+            <DropdownMenuRadioGroup onValueChange={onChange}>
+              {models.map((model) => (
+                <DropdownMenuRadioItem
+                  key={model.key}
+                  value={model.key}
+                  className="items-start gap-2.5 rounded-[10px] py-2 pr-8 pl-2.5"
+                >
+                  <VendorAvatar
+                    vendor={model.vendor}
+                    name={model.label}
+                    seed={model.key}
+                    className="mt-0.5 size-6 rounded-md text-[11px]"
+                  />
+                  <span className="grid min-w-0 gap-0.5">
+                    <span className="truncate text-[13.5px] font-medium">{model.label}</span>
+                    <span className="text-muted-foreground text-xs leading-snug">
+                      {[model.hint, priceLabel(model.pricing)].filter(Boolean).join(" · ")}
+                    </span>
+                  </span>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      );
+    }
     return (
       <button type="button" disabled className={BAR_BUTTON}>
         <span className="truncate">{label}</span>

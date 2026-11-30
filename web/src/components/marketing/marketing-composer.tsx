@@ -9,6 +9,7 @@ import {
 import { motion } from "motion/react";
 import { ArrowUp, Coins, Loader2 } from "lucide-react";
 
+import { GenerationCredentialBadge } from "@/components/credentials/generation-credential-badge";
 import { ModelMenu } from "@/components/drama/video-model-menu";
 import { useMarketingComposer } from "@/hooks/use-marketing-composer";
 import { TAP } from "@/lib/motion";
@@ -201,6 +202,11 @@ export function MarketingComposer({ project }: { project?: Project }) {
           onChange={composer.setDraft}
           side={side}
         />
+
+        <span className="flex min-w-0 flex-wrap items-center gap-1">
+          <GenerationCredentialBadge usage="text" />
+          <GenerationCredentialBadge usage="video" />
+        </span>
 
         <div className="flex-1" />
         {!hualongBillingEnabled && (

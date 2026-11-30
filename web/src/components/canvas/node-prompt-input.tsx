@@ -2,13 +2,16 @@ import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
 import { ArrowUp, Loader2, Maximize2, Sparkle } from "lucide-react";
 
+import type { CredentialUsage } from "@/api/credentials/type";
 import { HualongErrorAction } from "@/components/billing/hualong-error-action";
+import { GenerationCredentialBadge } from "@/components/credentials/generation-credential-badge";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { TAP } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { useBillingStore } from "@/store/billing";
 import { canvasDialogGuards } from "@/utils/canvas/dialog-guards";
 import { promptPresets, promptTextLength } from "@/utils/canvas/prompt-tokens";
+import { selectModelByKey } from "@/utils/models/selection";
 
 import { ModelMenu } from "./model-menu";
 import {
@@ -72,6 +75,8 @@ type NodePromptInputProps = {
   /** 当前选中的模型 id */
   modelId: string;
   onModelChange: (id: string) => void;
+  /** 本次生成使用哪一类华龙 Key；文字、图片、视频以外不传 */
+  credentialUsage?: CredentialUsage;
   /** 正在生成：发送按钮转圈并锁住 */
   running?: boolean;
   /** 不给就只存提示词，不跑生成 */
@@ -135,6 +140,8 @@ type PromptFooterProps = {
   /** 当前选中的模型，清单为空时是 undefined */
   model: NodeModelOption | undefined;
   onModelChange: (id: string) => void;
+  /** 本次生成使用哪一类华龙 Key */
+  credentialUsage?: CredentialUsage;
   /** 模型触发器上显示的字，覆盖清单里的名字 */
   modelLabel?: string;
   /** 当前模型有问题，触发器用警示色 */
@@ -168,6 +175,7 @@ function PromptFooter({
   models,
   model,
   onModelChange,
+  credentialUsage,
   modelLabel,
   modelInvalid,
   toolbarExtra,
@@ -208,6 +216,8 @@ function PromptFooter({
           invalid={modelInvalid}
           className={PANEL_CHIP_CLASS}
         />
+
+        {credentialUsage && <GenerationCredentialBadge usage={credentialUsage} />}
 
         {toolbarExtra}
 
@@ -338,6 +348,7 @@ export function NodePromptInput({
   models,
   modelId,
   onModelChange,
+  credentialUsage,
   running,
   onSubmit,
   submitHint = "这类节点还没接入生成服务",
@@ -395,7 +406,7 @@ export function NodePromptInput({
     }),
     [activeEditor, highlight, linkedIds, presetChip, promptMaxLength, setHighlight, value],
   );
-  const model = models.find((item) => item.id === modelId) ?? models[0];
+  const model = selectModelByKey(models, modelId, (item) => item.id);
   const canSubmit = canSubmitOverride ?? (!!onSubmit && !running && value.trim().length > 0);
   const busy = running || submitting;
   const credits = creditsOverride ?? model?.credits;
@@ -424,6 +435,7 @@ export function NodePromptInput({
     models,
     model,
     onModelChange,
+    credentialUsage,
     modelLabel,
     modelInvalid,
     toolbarExtra,

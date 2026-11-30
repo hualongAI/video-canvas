@@ -10,6 +10,7 @@ import type {
   HualongCredential,
   HualongCredentialsView,
 } from "@/api/credentials/type";
+import { currentSessionScope } from "@/utils/storage/user-id";
 
 /** 凭据集合的加载状态 */
 export type HualongCredentialsStatus = "idle" | "loading" | "ready" | "error";
@@ -28,12 +29,16 @@ type HualongCredentialsState = {
   view: HualongCredentialsView | null;
   /** 凭据集合的加载状态 */
   status: HualongCredentialsStatus;
+  /** 当前凭据所属的登录态；用于防止换账号时沿用旧视图 */
+  sessionKey: string | null;
   /** 拉取凭据；force 会开启新代际，旧请求不能覆盖新用户或新标签页的结果 */
   fetch: (force?: boolean) => Promise<boolean>;
   /** 设置某用途默认 Key；失败返回 false，全局请求层负责提示 */
   setDefault: (usage: CredentialUsage, credentialId: string) => Promise<boolean>;
   /** 仅移除画布引用；失败返回 false，全局请求层负责提示 */
   remove: (credentialId: string) => Promise<boolean>;
+  /** 清空当前账号的单例数据并终止在途请求的代际 */
+  clear: () => void;
 };
 
 /**
@@ -54,17 +59,25 @@ export function createHualongCredentialsStore(overrides: Partial<HualongCredenti
   return create<HualongCredentialsState>((set) => ({
     view: null,
     status: "idle",
+    sessionKey: null,
     fetch: (force = false) => {
       if (!force && inflight?.generation === generation) return inflight.promise;
       generation += 1;
       const requestGeneration = generation;
+      const requestSessionKey = currentSessionScope();
 
-      set((state) => ({ status: state.view ? state.status : "loading" }));
+      set((state) =>
+        state.sessionKey === requestSessionKey
+          ? { status: state.view ? state.status : "loading" }
+          : { view: null, status: "loading", sessionKey: requestSessionKey },
+      );
       const promise = api
         .getCredentials()
         .then((view) => {
-          if (requestGeneration !== generation) return false;
-          set({ view, status: "ready" });
+          if (requestGeneration !== generation || requestSessionKey !== currentSessionScope()) {
+            return false;
+          }
+          set({ view, status: "ready", sessionKey: requestSessionKey });
           return true;
         })
         .catch(() => {
@@ -82,10 +95,13 @@ export function createHualongCredentialsStore(overrides: Partial<HualongCredenti
       generation += 1;
       inflight = null;
       const requestGeneration = generation;
+      const requestSessionKey = currentSessionScope();
       try {
         const view = await api.setDefaultCredential(usage, credentialId);
-        if (requestGeneration !== generation) return false;
-        set({ view, status: "ready" });
+        if (requestGeneration !== generation || requestSessionKey !== currentSessionScope()) {
+          return false;
+        }
+        set({ view, status: "ready", sessionKey: requestSessionKey });
         return true;
       } catch {
         return false;
@@ -95,14 +111,22 @@ export function createHualongCredentialsStore(overrides: Partial<HualongCredenti
       generation += 1;
       inflight = null;
       const requestGeneration = generation;
+      const requestSessionKey = currentSessionScope();
       try {
         const view = await api.deleteCredential(credentialId);
-        if (requestGeneration !== generation) return false;
-        set({ view, status: "ready" });
+        if (requestGeneration !== generation || requestSessionKey !== currentSessionScope()) {
+          return false;
+        }
+        set({ view, status: "ready", sessionKey: requestSessionKey });
         return true;
       } catch {
         return false;
       }
+    },
+    clear: () => {
+      generation += 1;
+      inflight = null;
+      set({ view: null, status: "idle", sessionKey: null });
     },
   }));
 }

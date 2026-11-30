@@ -4,6 +4,7 @@ import type { CredentialUsage } from "@/api/credentials/type";
 import { getModels } from "@/api/model";
 import type { ModelInfo } from "@/api/model/type";
 import { useHualongCredentialsStore } from "@/store/credentials";
+import { currentSessionScope } from "@/utils/storage/user-id";
 
 export type ModelsEntry = {
   status: "idle" | "loading" | "ready" | "error";
@@ -27,6 +28,8 @@ type ModelsState = {
   replaceUsageCredential: (usage: CredentialUsage, credentialId: string | null) => Promise<boolean>;
   /** 凭据刷新完成后，按当前默认值重新加载该用途的模型清单 */
   reloadUsage: (usage: CredentialUsage) => Promise<boolean>;
+  /** 清空所有模型缓存和请求代际 */
+  clear: () => void;
 };
 
 type InflightEntry = {
@@ -46,11 +49,29 @@ export const modelKindForUsage = (usage: CredentialUsage) =>
 
 /** 后端模型类型对应凭据用途；音频等旧类型没有用途 */
 export const usageForModelKind = (kind: string): CredentialUsage | null =>
-  kind === "image" ? "image" : kind === "video" ? "video" : kind === "text" ? "text" : null;
+  kind === "image"
+    ? "image"
+    : kind === "video"
+      ? "video"
+      : kind === "text" || kind === "agent"
+        ? "text"
+        : null;
+
+/**
+ * 一个凭据用途对应的后端模型类型。文字 Key 同时服务 text 与 agent；
+ * text 是必要默认，agent 只在已经加载过时一起替换。
+ * @param usage 凭据用途
+ * @param loadedKinds 当前已有缓存或请求的类型
+ * @returns 需要一起切换凭据的模型类型
+ */
+export const modelKindsForUsage = (usage: CredentialUsage, loadedKinds: ReadonlySet<string>) =>
+  usage === "text"
+    ? ["text", ...(loadedKinds.has("agent") ? ["agent"] : [])]
+    : [modelKindForUsage(usage)];
 
 const generationOf = (kind: string) => generations.get(kind) ?? 0;
-const scopeOf = (kind: string, credentialId: string | null) =>
-  `${kind}:${credentialId ?? "default"}`;
+const scopeOf = (kind: string, credentialId: string | null, sessionKey = currentSessionScope()) =>
+  `${sessionKey}:${kind}:${credentialId ?? "default"}`;
 
 export const useModelsStore = create<ModelsState>((set, get) => {
   const startLoad = (
@@ -66,7 +87,8 @@ export const useModelsStore = create<ModelsState>((set, get) => {
         : usage
           ? (useHualongCredentialsStore.getState().view?.defaults[usage] ?? null)
           : null;
-    const scope = scopeOf(kind, credentialId);
+    const requestSessionKey = currentSessionScope();
+    const scope = scopeOf(kind, credentialId, requestSessionKey);
     const scopeChanged = (activeScopes.get(kind) ?? scope) !== scope;
     if (scopeChanged) {
       generations.set(kind, generationOf(kind) + 1);
@@ -91,7 +113,9 @@ export const useModelsStore = create<ModelsState>((set, get) => {
     const requestGeneration = generationOf(kind);
     const entry = { generation: requestGeneration, promise: Promise.resolve(false) };
     const currentRequestIsActive = () =>
-      requestGeneration === generationOf(kind) && activeScopes.get(kind) === scope;
+      requestGeneration === generationOf(kind) &&
+      activeScopes.get(kind) === scope &&
+      requestSessionKey === currentSessionScope();
     const task = getModels(kind, credentialId ?? undefined)
       .then((models) =>
         currentRequestIsActive()
@@ -149,21 +173,38 @@ export const useModelsStore = create<ModelsState>((set, get) => {
       );
     },
     replaceUsageCredential: (usage, credentialId) => {
-      const kind = modelKindForUsage(usage);
-      generations.set(kind, generationOf(kind) + 1);
-      inflight.delete(kind);
-      activeScopes.set(kind, scopeOf(kind, credentialId));
-      set({
+      const kinds = modelKindsForUsage(usage, new Set(Object.keys(get().byKind)));
+      for (const kind of kinds) {
+        generations.set(kind, generationOf(kind) + 1);
+        inflight.delete(kind);
+        activeScopes.set(kind, scopeOf(kind, credentialId));
+      }
+      set((state) => ({
         byKind: {
-          ...get().byKind,
-          [kind]: { status: "loading", models: [], loadedAt: 0 },
+          ...state.byKind,
+          ...Object.fromEntries(
+            kinds.map((kind) => [
+              kind,
+              { status: "loading", models: [], loadedAt: 0 } as ModelsEntry,
+            ]),
+          ),
         },
-      });
-      return startLoad(kind, true, true, credentialId);
+      }));
+      return Promise.all(kinds.map((kind) => startLoad(kind, true, true, credentialId))).then(
+        (results) => results.every(Boolean),
+      );
     },
     reloadUsage: (usage) => {
       const credentialId = useHualongCredentialsStore.getState().view?.defaults[usage] ?? null;
       return get().replaceUsageCredential(usage, credentialId);
+    },
+    clear: () => {
+      for (const kind of Object.keys(get().byKind)) {
+        generations.set(kind, generationOf(kind) + 1);
+      }
+      inflight.clear();
+      activeScopes.clear();
+      set({ byKind: {} });
     },
   };
 });

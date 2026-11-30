@@ -4,6 +4,7 @@ import { createBrowserRouter, Navigate, Outlet, useLocation } from "react-router
 import SharedCanvasReader from "@/pages/canvas/shared-reader";
 import { DialogHost } from "@/components/dialog-host";
 import { WsRuntime } from "@/components/ws-runtime";
+import { useForegroundCredentialRefresh } from "@/hooks/use-foreground-credential-refresh";
 import AdminLayout from "@/pages/admin/layout";
 import ChannelsPage from "@/pages/admin/ai/channels";
 import DramaPresetsPage from "@/pages/admin/drama-presets";
@@ -46,6 +47,7 @@ import { useBillingStore } from "@/store/billing";
 import { useHualongCredentialsStore } from "@/store/credentials";
 import { useMeStore } from "@/store/me";
 import { useModelsStore } from "@/store/models";
+import { resetRuntimeStoresIfSessionChanged } from "@/utils/credentials/foreground";
 import { getToken } from "@/utils/storage/token";
 import CLIPage from "@/pages/cli";
 import CLIDocsPage from "@/pages/cli/docs";
@@ -63,10 +65,12 @@ function LegacyModelsRedirect() {
 function RequireAuth() {
   const location = useLocation();
   const loggedIn = !!getToken();
+  useForegroundCredentialRefresh();
 
   /** 登录后进入应用、或带着有效令牌启动时，拉一次当前用户资料（侧栏、画布右上角、个人中心共用） */
   useEffect(() => {
     if (loggedIn) {
+      resetRuntimeStoresIfSessionChanged();
       void useBillingStore.getState().refreshConfig();
       void useMeStore.getState().fetchMe();
       void useHualongCredentialsStore

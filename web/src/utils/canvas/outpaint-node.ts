@@ -100,7 +100,8 @@ export function pickOutpaintModel(
   preferred: string | undefined,
 ): ModelInfo | undefined {
   const usable = outpaintModels(models);
-  return usable.find((model) => model.key === preferred) ?? usable[0];
+  if (preferred) return usable.find((model) => model.key === preferred);
+  return usable[0];
 }
 
 /**

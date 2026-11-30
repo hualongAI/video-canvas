@@ -46,6 +46,8 @@ describe("Key 与模型设置", () => {
     expect(mounted.container.textContent).toContain("sk-hualong••••1234");
     expect(mounted.container.textContent).toContain("专业生图");
     expect(mounted.container.textContent).toContain("图片、视频");
+    expect(mounted.container.textContent).toContain("文生视频与图生视频");
+    expect(mounted.container.textContent).not.toContain("续接");
     await mounted.unmount();
   });
 

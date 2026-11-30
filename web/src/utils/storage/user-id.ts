@@ -22,3 +22,15 @@ export function userIdFromToken(token: string | null | undefined): string | null
 
 /** 当前登录账号的 user_id；没登录或令牌异常返回 null */
 export const getCurrentUserId = () => userIdFromToken(getToken());
+
+/**
+ * 当前登录态的内存作用域：优先使用可解析的 user_id，旧令牌用长度和尾段组成的短标识兜底。
+ * 只用于隔离浏览器内缓存，不用于权限判断。
+ */
+export function currentSessionScope() {
+  if (typeof localStorage === "undefined") return "anonymous";
+  const userId = getCurrentUserId();
+  if (userId) return `user:${userId}`;
+  const token = getToken();
+  return token ? `token:${token.length}:${token.slice(-16)}` : "anonymous";
+}

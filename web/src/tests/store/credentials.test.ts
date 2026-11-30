@@ -38,6 +38,7 @@ describe("华龙凭据 store", () => {
     useHualongCredentialsStore.setState({
       view: null,
       status: "idle",
+      sessionKey: null,
     });
   });
 
@@ -114,10 +115,26 @@ describe("华龙凭据 store", () => {
     failed.setState({
       view: view("kept", "sk-kept••••9999"),
       status: "ready",
+      sessionKey: "anonymous",
     });
 
     expect(await failed.getState().fetch(true)).toBe(false);
     expect(failed.getState().status).toBe("error");
     expect(failed.getState().view?.defaults.image).toBe("kept");
+  });
+
+  test("退出登录时可显式清空凭据单例", () => {
+    const store = createHualongCredentialsStore();
+    store.setState({
+      view: view("old-user", "sk-old••••1234"),
+      status: "ready",
+      sessionKey: "user:1",
+    });
+
+    store.getState().clear();
+
+    expect(store.getState().view).toBeNull();
+    expect(store.getState().status).toBe("idle");
+    expect(store.getState().sessionKey).toBeNull();
   });
 });

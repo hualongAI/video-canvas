@@ -21,6 +21,7 @@ import { batchImagePlan } from "@/utils/storyboard/shot-image";
 import { emptyStoryboard, formatShotNumber, linkShot } from "@/utils/storyboard/shots";
 import { buildVideoNodeSeed, type VideoImageSource } from "@/utils/storyboard/video";
 import { deriveVideoNodeView } from "@/utils/tasks/node-view";
+import { selectModelByKey } from "@/utils/models/selection";
 
 /** 改完提示词后等一小会儿再提交：节点要重新渲染一次，提交读的才是新的提示词 */
 const SETTLE_MS = 60;
@@ -183,7 +184,7 @@ export function useStoryboardShotGeneration(storyboardId: string) {
         const models = useModelsStore.getState().byKind.video?.models ?? [];
         const existing = shot.videoNodeId ? getNode(shot.videoNodeId) : undefined;
         const chosen = existing?.data.model ?? useSettingsStore.getState().defaultModels.video;
-        const model = models.find((m) => m.key === chosen) ?? models[0];
+        const model = selectModelByKey(models, chosen, (item) => item.key);
         const seed = buildVideoNodeSeed({
           shot,
           caps: model?.capabilities,

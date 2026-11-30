@@ -77,10 +77,8 @@ export function OutpaintOverlay({ id, data }: { id: string; data: CanvasNodeData
 
   const natural = useImageSize(data.src);
   const usable = useMemo(() => outpaintModels(remote.models), [remote.models]);
-  const [modelKey, setModelKey] = useState<string | undefined>(
-    () => pickOutpaintModel(remote.models, data.model)?.key,
-  );
-  const model = usable.find((item) => item.key === modelKey) ?? usable[0];
+  const [modelKey, setModelKey] = useState<string | undefined>(data.model);
+  const model = pickOutpaintModel(usable, modelKey);
   const caps = model?.capabilities;
 
   const [prompt, setPrompt] = useState("");
@@ -204,6 +202,7 @@ export function OutpaintOverlay({ id, data }: { id: string; data: CanvasNodeData
             width={width}
             value={prompt}
             onValueChange={setPrompt}
+            credentialUsage="image"
             placeholder="描述你想如何修改图片（可以留空）"
             models={usable.map(toModelOption)}
             modelId={model?.key ?? ""}

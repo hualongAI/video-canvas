@@ -12,6 +12,7 @@ import {
   refKindOfFile,
   refUploadError,
 } from "@/utils/tasks/capabilities";
+import { selectModelByKey } from "@/utils/models/selection";
 
 /** 正在上传或上传失败的文件：重试要用到原文件，不进 store（File 不可序列化） */
 const pendingFiles = new Map<string, File>();
@@ -25,11 +26,11 @@ const releasePreview = (id: string) => {
   previewUrls.delete(id);
 };
 
-/** 输入卡片此刻选中的模型：记住的那个，已下线或没记过取清单第一个（与输入卡片的取法一致） */
+/** 输入卡片此刻选中的模型：只有没记过才取清单第一项，记住的模型失效时返回 undefined */
 export function currentComposerModel(): ModelInfo | undefined {
   const { mode, modelByMode } = useComposerStore.getState();
   const models = useModelsStore.getState().byKind[mode]?.models ?? [];
-  return models.find((item) => item.key === modelByMode[mode]) ?? models[0];
+  return selectModelByKey(models, modelByMode[mode], (item) => item.key);
 }
 
 /**
