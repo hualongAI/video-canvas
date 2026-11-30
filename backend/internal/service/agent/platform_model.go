@@ -54,7 +54,7 @@ func (b *AgentBridge) ProxyModelPlatform(ctx context.Context, rc RunContext, bod
 		// 后台配置助手是平台级能力，明确由平台渠道 Key 付费，不使用用户密钥。
 		snap, key, err = b.resolveChannelModel(ctx, rc.ModelKey)
 	} else {
-		snap, key, err = b.resolveModelFor(ctx, rc.UserID, rc.ModelKey)
+		snap, key, err = b.resolveModelFor(ctx, rc.UserID, rc.ModelKey, rc.UserSecretName)
 	}
 	if err != nil {
 		return err

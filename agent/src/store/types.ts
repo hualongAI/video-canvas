@@ -39,6 +39,7 @@ export interface Run {
   toolsHash: string;
   buildSha: string;
   harnessKey: string;
+  userSecretName?: string;
   leaseUntil: number;
   createdAt: number;
   updatedAt: number;
@@ -97,6 +98,7 @@ export interface NewRun {
   toolsHash?: string;
   buildSha?: string;
   harnessKey?: string;
+  userSecretName?: string;
   leaseUntil?: number;
 }
 
@@ -128,6 +130,7 @@ export interface RunPatch {
   endedAt?: number | null;
   leaseUntil?: number;
   mode?: string;
+  userSecretName?: string;
   budgetCredits?: number;
   spentCredits?: number;
   steps?: number;

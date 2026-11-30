@@ -120,6 +120,11 @@ func (s *DramaService) jobFreeze(ctx context.Context, p *model.DramaProject, req
 	if err != nil {
 		return nil, 0, err
 	}
+	secretName, err := snapshotTextCredential(ctx, s.billing, p.UserID)
+	if err != nil {
+		return nil, 0, err
+	}
+	snap.UserSecretName = secretName
 	initial, err := s.dramaInitialCredits(ctx)
 	return snap, initial, err
 }

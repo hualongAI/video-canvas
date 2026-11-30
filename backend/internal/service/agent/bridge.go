@@ -94,6 +94,7 @@ type BridgeDeps struct {
 type bridgeSession struct {
 	runID, userID, sessionID, canvasID uint64
 	modelKey, mode                     string
+	secretName                         string
 	selection                          []string
 	skillPins                          map[string]uint64 // 技能名 → 这次运行已固定的版本 id；只在内存里
 	webCalls                           atomic.Int32      // 这个运行里联网工具已调用的次数（搜索和抓取共用上限）
@@ -132,31 +133,36 @@ func NewAgentBridge(d BridgeDeps) *AgentBridge {
 // UserKeySource 华龙用户密钥源（*service.UserGatewayService 满足），避免 agent 包反向依赖 service 包。
 type UserKeySource interface {
 	UserKeyEnabled() bool
+}
+
+type usageUserKeyResolver interface {
 	ResolveUserKeyForUsage(ctx context.Context, userID uint64, usage, credentialID string) (string, error)
+}
+
+type legacyUserKeyResolver interface {
+	ResolveUserKey(ctx context.Context, userID uint64) (string, error)
 }
 
 // resolveModelFor 解析用户调用的模型快照与出网密钥：用户密钥模式必须使用该用户的 user-gwkey；
 // 未启用时沿用渠道 Key。不可用、不是 agent 种类、Key 没设置，都按「Agent 模型不可用」处理。
-func (b *AgentBridge) resolveModelFor(ctx context.Context, userID uint64, modelKey string) (*provider.Snapshot, string, error) {
-	return b.resolveModelSnapshot(ctx, userID, modelKey, false)
+func (b *AgentBridge) resolveModelFor(ctx context.Context, userID uint64, modelKey string, secretName ...string) (*provider.Snapshot, string, error) {
+	name := ""
+	if len(secretName) > 0 {
+		name = secretName[0]
+	}
+	return b.resolveModelSnapshot(ctx, userID, modelKey, false, name)
 }
 
 // resolveChannelModel 解析平台级调用的模型快照与渠道 Key；只用于明确由平台付费的后台配置助手。
 func (b *AgentBridge) resolveChannelModel(ctx context.Context, modelKey string) (*provider.Snapshot, string, error) {
-	return b.resolveModelSnapshot(ctx, 0, modelKey, true)
+	return b.resolveModelSnapshot(ctx, 0, modelKey, true, "")
 }
 
 // resolveModelSnapshot 按计费边界选择用户密钥或渠道密钥；用户密钥模式下缺少用户身份时失败关闭。
-func (b *AgentBridge) resolveModelSnapshot(ctx context.Context, userID uint64, modelKey string, channelKey bool) (*provider.Snapshot, string, error) {
-	snap, err := b.d.Registry.Snapshot(ctx, modelKey)
-	if errors.Is(err, provider.ErrModelUnavailable) {
-		return nil, "", errcode.ErrAgentModelNA
-	}
+func (b *AgentBridge) resolveModelSnapshot(ctx context.Context, userID uint64, modelKey string, channelKey bool, secretName string) (*provider.Snapshot, string, error) {
+	snap, err := b.resolveModelMetadata(ctx, modelKey)
 	if err != nil {
 		return nil, "", err
-	}
-	if snap.Model.Kind != "agent" {
-		return nil, "", errcode.ErrAgentModelNA
 	}
 	snap.UserID = userID
 	var key string
@@ -167,7 +173,23 @@ func (b *AgentBridge) resolveModelSnapshot(ctx context.Context, userID uint64, m
 		if b.d.UserGW == nil {
 			return nil, "", errcode.ErrAgentModelNA
 		}
-		key, err = b.d.UserGW.ResolveUserKeyForUsage(ctx, userID, model.HualongUsageText, "")
+		if secretName != "" {
+			resolver, ok := b.d.UserGW.(interface {
+				ResolveCredentialSecret(context.Context, uint64, string) (string, error)
+			})
+			if !ok {
+				return nil, "", errcode.ErrAgentModelNA
+			}
+			key, err = resolver.ResolveCredentialSecret(ctx, userID, secretName)
+		} else {
+			if resolver, ok := b.d.UserGW.(usageUserKeyResolver); ok {
+				key, err = resolver.ResolveUserKeyForUsage(ctx, userID, "text", "")
+			} else if resolver, ok := b.d.UserGW.(legacyUserKeyResolver); ok {
+				key, err = resolver.ResolveUserKey(ctx, userID)
+			} else {
+				return nil, "", errcode.ErrAgentModelNA
+			}
+		}
 	} else {
 		key, err = b.d.Secrets.Get(ctx, model.ChannelSecretName(snap.Channel.Key))
 	}
@@ -176,6 +198,22 @@ func (b *AgentBridge) resolveModelSnapshot(ctx context.Context, userID uint64, m
 		return nil, "", errcode.ErrAgentModelNA
 	}
 	return snap, key, nil
+}
+
+// resolveModelMetadata 只读取并校验模型快照。
+// 运行准备阶段不发模型请求，因此不能提前读取或刷新用户当前 Key。
+func (b *AgentBridge) resolveModelMetadata(ctx context.Context, modelKey string) (*provider.Snapshot, error) {
+	snap, err := b.d.Registry.Snapshot(ctx, modelKey)
+	if errors.Is(err, provider.ErrModelUnavailable) {
+		return nil, errcode.ErrAgentModelNA
+	}
+	if err != nil {
+		return nil, err
+	}
+	if snap.Model.Kind != "agent" {
+		return nil, errcode.ErrAgentModelNA
+	}
+	return snap, nil
 }
 
 // userKeyMode 返回是否启用华龙用户密钥模式。

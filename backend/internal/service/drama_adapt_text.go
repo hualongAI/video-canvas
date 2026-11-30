@@ -38,6 +38,10 @@ func (s *DramaService) AdaptSegment(ctx context.Context, p *model.DramaProject, 
 	}
 	callCtx, cancel := context.WithTimeout(ctx, adaptTimeout)
 	defer cancel()
+	secretName, err := snapshotTextCredential(ctx, s.billing, p.UserID)
+	if err != nil {
+		return "", 0, err
+	}
 	// 3. 最多两次：第一次不合格时把校验原因交给模型修正，仍不合格才报错；不合格的那次不收费
 	for try := 1; try <= 2; try++ {
 		prompt, err := drama.AdaptPrompt(format, in)
@@ -50,7 +54,7 @@ func (s *DramaService) AdaptSegment(ctx context.Context, p *model.DramaProject, 
 		}
 		tryCtx, callID := logger.WithCall(callCtx, "drama.adapt", zap.Int("try", try), zap.String("format", format), zap.String("model_key", snap.Model.Key))
 		logger.RunOf(ctx).NoteCall(callID)
-		res, err := s.streamText(tryCtx, snap, prompt, func(c context.Context) error { return c.Err() }, p.UserID)
+		res, err := s.streamText(tryCtx, snap, prompt, func(c context.Context) error { return c.Err() }, p.UserID, secretName)
 		if err != nil {
 			// 上游返回了错误就带出原文；网络断开、超时这类不把内部错误透给前端，用统一文案。原始错误留给日志（运行收尾行）
 			msg := "文本模型没有返回结果，请稍后重试"

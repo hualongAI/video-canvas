@@ -1001,6 +1001,11 @@ export class AgentEngine {
     let kickoff: () => Promise<Submission | undefined>;
     try {
       const setup = await this.#o.platform.prepare(rc, o.prepare);
+      if (setup.user_secret_name && setup.user_secret_name !== run.userSecretName) {
+        store.updateRunIf(run.id, [run.status], { userSecretName: setup.user_secret_name });
+        rc.user_secret_name = setup.user_secret_name;
+        run.userSecretName = setup.user_secret_name;
+      }
       if (o.recordHarness)
         store.updateRunIf(run.id, ["queued"], {
           promptVersion: setup.harness.prompt_version,
@@ -1036,6 +1041,7 @@ export class AgentEngine {
       selection,
       ...(run.budgetCredits ? { budget_credits: run.budgetCredits } : {}),
       ...(extras ? { spent_extra: extras } : {}),
+      ...(run.userSecretName ? { user_secret_name: run.userSecretName } : {}),
     };
   }
 

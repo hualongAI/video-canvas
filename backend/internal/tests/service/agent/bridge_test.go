@@ -48,10 +48,15 @@ func (s fakeSecrets) Get(_ context.Context, name string) (string, error) {
 }
 
 type fakeUserKeySource struct {
-	enabled bool
-	key     string
-	userID  uint64
-	usage   string
+	enabled      bool
+	key          string
+	frozenKey    string
+	userID       uint64
+	usage        string
+	snapshot     string
+	resolvedName string
+	snapshotUser uint64
+	snapshotUse  string
 }
 
 func (s *fakeUserKeySource) UserKeyEnabled() bool { return s.enabled }
@@ -63,6 +68,27 @@ func (s *fakeUserKeySource) ResolveUserKeyForUsage(_ context.Context, userID uin
 		return "", errors.New("用户未绑定华龙账号")
 	}
 	return s.key, nil
+}
+
+func (s *fakeUserKeySource) SnapshotCredential(_ context.Context, userID uint64, usage, _ string) (string, error) {
+	s.snapshotUser, s.snapshotUse = userID, usage
+	if s.snapshot == "" {
+		return "", errors.New("没有冻结凭据")
+	}
+	return s.snapshot, nil
+}
+
+func (s *fakeUserKeySource) ResolveCredentialSecret(_ context.Context, userID uint64, name string) (string, error) {
+	s.userID = userID
+	s.resolvedName = name
+	key := s.frozenKey
+	if key == "" {
+		key = s.key
+	}
+	if key == "" {
+		return "", errors.New("冻结凭据不可用")
+	}
+	return key, nil
 }
 
 // fakeStreamer 扮演网关的透传入口：记下收到的目标和请求体，按脚本回放。

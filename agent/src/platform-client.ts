@@ -29,6 +29,8 @@ export interface RunContext {
   budget_credits?: number;
   /** 除模型调用外本轮已花的积分（已批准的生成） */
   spent_extra?: number;
+  /** PrepareRun 首次冻结的 text Key 名称；后续模型请求原样带回 */
+  user_secret_name?: string;
 }
 
 export class PlatformError extends Error {
@@ -132,6 +134,8 @@ export interface RunSetup {
   tools: ToolDecl[];
   disabled_tools?: string[];
   first_message?: string;
+  /** 本次运行冻结的 text Key 名称；由 Agent 服务落库后随运行上下文带回 */
+  user_secret_name?: string;
   harness: { prompt_version: number; tools_hash: string; build_sha: string; key: string };
 }
 

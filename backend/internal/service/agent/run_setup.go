@@ -34,8 +34,9 @@ type RunSetup struct {
 	Tools         []ToolDecl `json:"tools"`
 	DisabledTools []string   `json:"disabled_tools,omitempty"` // 配置里停用的工具名（Agent 自己的工具靠它决定启用与否）
 	// FirstMessage 是带画布目录和运行参数的用户消息；请求里没带 message（续跑）时为空
-	FirstMessage string      `json:"first_message,omitempty"`
-	Harness      HarnessInfo `json:"harness"`
+	FirstMessage   string      `json:"first_message,omitempty"`
+	Harness        HarnessInfo `json:"harness"`
+	UserSecretName string      `json:"user_secret_name,omitempty"` // 运行开始时冻结的 text 凭据
 }
 
 // HarnessInfo 是运行创建时记下的版本：提示词版本、工具声明哈希、构建号，以及合并成的短哈希（版本对比按它分组）。
@@ -63,7 +64,7 @@ func (b *AgentBridge) runSetup(ctx context.Context, run *model.AgentRun, modelKe
 	if mode == model.AgentModeAdmin {
 		snap, _, err = b.resolveChannelModel(ctx, modelKey)
 	} else {
-		snap, _, err = b.resolveModelFor(ctx, run.UserID, modelKey)
+		snap, err = b.resolveModelMetadata(ctx, modelKey)
 	}
 	if err != nil {
 		return nil, err
@@ -121,6 +122,21 @@ func (b *AgentBridge) PrepareRun(ctx context.Context, rc RunContext, req Prepare
 	setup, err := b.runSetup(ctx, run, rc.ModelKey, firstNonEmpty(rc.Mode, model.AgentModeAll), b.disabledTools)
 	if err != nil {
 		return nil, err
+	}
+	if rc.Mode != model.AgentModeAdmin && b.requiresUserKey() {
+		setup.UserSecretName = rc.UserSecretName
+		if setup.UserSecretName == "" {
+			snapshotter, ok := b.d.UserGW.(interface {
+				SnapshotCredential(context.Context, uint64, string, string) (string, error)
+			})
+			if !ok {
+				return nil, errcode.ErrAgentModelNA
+			}
+			setup.UserSecretName, err = snapshotter.SnapshotCredential(ctx, rc.UserID, "text", "")
+			if err != nil {
+				return nil, errcode.ErrAgentModelNA
+			}
+		}
 	}
 	if req.Message == "" {
 		return setup, nil

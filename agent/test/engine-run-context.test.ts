@@ -60,3 +60,21 @@ test("上一轮已结束、还在收尾（命名）时用户发下一条：旧�
     { autoTitle: true },
   );
 });
+
+test("PrepareRun 返回的冻结 text Key 会落库并随每次模型请求带回", () =>
+  withEngine(
+    {
+      turns: [{ text: "好的" }],
+      setup: { user_secret_name: "user-gwkey:1:text-v1" },
+    },
+    async (e) => {
+      const run = await e.start({ message: "开始" });
+      await e.engine.idle();
+
+      assert.equal(e.run(run.id).userSecretName, "user-gwkey:1:text-v1");
+      const request = e.go.modelRequests.find((item) => runIdOf(item.headers) === run.id);
+      assert.ok(request, "应发出模型请求");
+      const context = decodeRunContext(String(request.headers["x-agent-context"]));
+      assert.equal(context.user_secret_name, "user-gwkey:1:text-v1");
+    },
+  ));

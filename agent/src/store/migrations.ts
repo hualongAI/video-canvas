@@ -152,6 +152,12 @@ BEGIN SELECT RAISE(ABORT,'canvas delivery busy'); END;`,
   )
   .join("\n")}`,
   },
+  {
+    version: 7,
+    name: "run-user-secret-name",
+    // 运行开始时冻结的 text 用途凭据名称；执行、重试和恢复只读它。
+    sql: `ALTER TABLE agent_runs ADD COLUMN user_secret_name TEXT NOT NULL DEFAULT '';`,
+  },
 ];
 
 const checksum = (sql: string): string => createHash("sha256").update(sql).digest("hex");

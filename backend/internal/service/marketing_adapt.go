@@ -120,12 +120,17 @@ func (s *MarketingService) callAdapt(ctx context.Context, userID uint64, textMod
 	}
 	callCtx, cancel := context.WithTimeout(ctx, adaptTimeout)
 	defer cancel()
+	secretName, err := snapshotTextCredential(ctx, s.billing, userID)
+	if err != nil {
+		return "", 0, err
+	}
+	caller := billableTextCaller{caller: s.caller, billing: s.billing, userID: userID, secretName: secretName}
 	for range 2 {
 		prompt, err := marketing.AdaptPrompt(in)
 		if err != nil {
 			return "", 0, err
 		}
-		res, err := completeBillableText(callCtx, s.caller, s.billing, userID, snap, []llmgateway.Message{{Role: "user", Text: prompt}})
+		res, err := caller.Complete(callCtx, snap, []llmgateway.Message{{Role: "user", Text: prompt}})
 		if err != nil {
 			// 上游返回了错误就带出原文；没有原文（网络断开、超时）用统一文案
 			logger.Warn("营销出片转写调用失败", zap.String("model", snap.Model.Key), zap.Error(err))

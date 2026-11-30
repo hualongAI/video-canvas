@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 
 	"video-canvas/internal/drama"
 	"video-canvas/internal/model"
+	"video-canvas/internal/provider"
 	"video-canvas/internal/service"
 )
 
@@ -32,6 +34,14 @@ func (b *testBillingMode) ResolveUserKeyForUsage(_ context.Context, userID uint6
 	return b.key, b.err
 }
 
+func (b *testBillingMode) SnapshotCredential(_ context.Context, userID uint64, usage, _ string) (string, error) {
+	return fmt.Sprintf("user-gwkey:%d:%s-test", userID, usage), b.err
+}
+
+func (b *testBillingMode) ResolveCredentialSecret(ctx context.Context, userID uint64, _ string) (string, error) {
+	return b.ResolveUserKey(ctx, userID)
+}
+
 func (b *testBillingMode) resolvedUsers() []uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -42,6 +52,35 @@ func (b *testBillingMode) resolvedUsages() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]string(nil), b.usages...)
+}
+
+type frozenCredentialBilling struct {
+	*testBillingMode
+	snapshot  string
+	frozenKey string
+	mu        sync.Mutex
+	usages    []string
+	resolved  []string
+}
+
+func (b *frozenCredentialBilling) SnapshotCredential(_ context.Context, _ uint64, usage, _ string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.usages = append(b.usages, usage)
+	return b.snapshot, nil
+}
+
+func (b *frozenCredentialBilling) ResolveCredentialSecret(_ context.Context, _ uint64, name string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.resolved = append(b.resolved, name)
+	return b.frozenKey, nil
+}
+
+func (b *frozenCredentialBilling) frozenState() ([]string, []string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.usages...), append([]string(nil), b.resolved...)
 }
 
 type failingCreditPolicy struct{}
@@ -98,7 +137,11 @@ func TestDramaExternalBillingSkipsCanvasCredits(t *testing.T) {
 	r := newDramaMemory()
 	r.credit.Balance = 0
 	dramaAddEpisode(r, 1, "")
-	billing := &testBillingMode{external: true}
+	billing := &frozenCredentialBilling{
+		testBillingMode: &testBillingMode{external: true, key: "changed-current-key"},
+		snapshot:        "user-gwkey:7:text-v1",
+		frozenKey:       "frozen-text-key",
+	}
 	e := &dramaTextStreamer{outputs: []string{`{"script_md":"外部计费剧本"}`}}
 	s, _ := dramaTestServiceWithOptions(r, e, nil, billing, failingCreditPolicy{}, nil)
 
@@ -109,6 +152,13 @@ func TestDramaExternalBillingSkipsCanvasCredits(t *testing.T) {
 	if got := r.jobs[0].FrozenCredits; got != 0 {
 		t.Fatalf("外部计费任务冻结额应为 0：%d", got)
 	}
+	var frozen provider.Snapshot
+	if err := json.Unmarshal(r.jobs[0].ConfigSnapshot, &frozen); err != nil {
+		t.Fatal(err)
+	}
+	if frozen.UserSecretName != billing.snapshot {
+		t.Fatalf("提交时必须冻结 text 用途 Key：%q", frozen.UserSecretName)
+	}
 	if err := s.HandleDrama(context.Background(), 7, 1, uint64(j.ID)); err != nil {
 		t.Fatal(err)
 	}
@@ -118,6 +168,14 @@ func TestDramaExternalBillingSkipsCanvasCredits(t *testing.T) {
 	}
 	if r.credit.Balance != 0 || r.credit.Frozen != 0 || len(r.ledger) != 0 {
 		t.Fatalf("外部计费不应动画布账户或流水：credit=%+v ledger=%+v", r.credit, r.ledger)
+	}
+	if len(e.targets) == 0 || e.targets[0].APIKey != billing.frozenKey {
+		t.Fatalf("worker 必须使用提交时冻结的 Key：%+v", e.targets)
+	}
+	usages, resolved := billing.frozenState()
+	if len(usages) != 1 || usages[0] != "text" ||
+		len(resolved) != 1 || resolved[0] != billing.snapshot {
+		t.Fatalf("提交/执行凭据轨迹不符：usages=%v resolved=%v", usages, resolved)
 	}
 }
 

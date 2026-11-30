@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"video-canvas/internal/provider"
 	"video-canvas/internal/service"
 )
 
@@ -70,17 +69,13 @@ func TestPreflightSkipsAIWhenRulesOrUserDecided(t *testing.T) {
 func TestPreflightAIUsesRequestingUserKey(t *testing.T) {
 	r := newDramaMemory()
 	e := &dramaTextStreamer{outputs: []string{`{"kind":"novel","reason":"叙述为主"}`}}
-	billing := &testBillingMode{external: true}
-	var users []uint64
-	outbound := func(_ context.Context, _ *provider.Snapshot, userID uint64) (string, error) {
-		users = append(users, userID)
-		return "sk-user-7", nil
-	}
-	s, _ := dramaTestServiceWithOptions(r, e, nil, billing, failingCreditPolicy{}, outbound)
+	billing := &testBillingMode{external: true, key: "sk-user-7"}
+	s, _ := dramaTestServiceWithOptions(r, e, nil, billing, failingCreditPolicy{}, nil)
 	if _, err := s.Preflight(context.Background(), 7, &service.DramaPreflightInput{Text: ambiguousSource}); err != nil {
 		t.Fatal(err)
 	}
-	if len(users) != 1 || users[0] != 7 {
-		t.Fatalf("平台承担预检时应使用请求用户密钥：users=%v", users)
+	if len(e.targets) != 1 || e.targets[0].APIKey != "sk-user-7" ||
+		len(billing.resolvedUsers()) != 1 || billing.resolvedUsers()[0] != 7 {
+		t.Fatalf("平台承担预检时应使用请求用户冻结密钥：targets=%+v users=%v", e.targets, billing.resolvedUsers())
 	}
 }

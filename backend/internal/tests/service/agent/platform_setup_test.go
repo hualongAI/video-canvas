@@ -144,6 +144,31 @@ func TestPrepareRun_HarnessVersion(t *testing.T) {
 	}
 }
 
+func TestPrepareRun_FreezesTextCredential(t *testing.T) {
+	userGW := &fakeUserKeySource{
+		enabled:  true,
+		key:      "runtime-key-not-used-during-prepare",
+		snapshot: "user-gwkey:1:text-v1",
+	}
+	b := newBridgeEnvWithBilling(t, nil, &fakeWeb{}, true, userGW)
+	rc := platformCtx(920005, "all")
+	setup, err := b.br.PrepareRun(context.Background(), rc, PrepareRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if setup.UserSecretName != userGW.snapshot || userGW.snapshotUser != rc.UserID || userGW.snapshotUse != "text" {
+		t.Fatalf("运行准备必须冻结本用户 text 凭据：setup=%q user=%d usage=%q",
+			setup.UserSecretName, userGW.snapshotUser, userGW.snapshotUse)
+	}
+
+	userGW.snapshot = ""
+	rc.UserSecretName = setup.UserSecretName
+	resumed, err := b.br.PrepareRun(context.Background(), rc, PrepareRequest{})
+	if err != nil || resumed.UserSecretName != rc.UserSecretName {
+		t.Fatalf("续跑必须沿用已冻结凭据：setup=%+v err=%v", resumed, err)
+	}
+}
+
 func TestPrepareRun_Errors(t *testing.T) {
 	b := newBridgeEnv(t)
 	rc := platformCtx(920007, "all")

@@ -192,7 +192,7 @@ func (s *MarketingService) produce(ctx context.Context, round *model.MarketingRo
 	runCtx, cancel := context.WithTimeout(ctx, marketingStepTimeout)
 	defer cancel()
 	stopWatch := s.watchCancel(runCtx, cancel, round.ID)
-	caller := billableTextCaller{caller: s.caller, billing: s.billing, userID: round.UserID}
+	caller := billableTextCaller{caller: s.caller, billing: s.billing, userID: round.UserID, secretName: run.UserSecretName}
 	res, err := stepkit.NewRunner(caller).Run(runCtx, step, method, snap, prep.input)
 	stopWatch()
 	out := s.classify(ctx, round, project, settings, run.StepKey, snap, res, err)

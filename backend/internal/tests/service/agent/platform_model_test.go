@@ -159,16 +159,17 @@ func TestProxyModelPlatform_AccountAndModelErrors(t *testing.T) {
 }
 
 func TestProxyModelPlatform_ExternalBillingUsesUserKeyAndChargesZero(t *testing.T) {
-	userGW := &fakeUserKeySource{enabled: true, key: "user-key"}
+	userGW := &fakeUserKeySource{enabled: true, key: "default-text-key", frozenKey: "frozen-user-key"}
 	b := newBridgeEnvWithBilling(t, nil, &fakeWeb{}, true, userGW)
 	b.bill.available = 0
 	rc := platformCtx(900114, "all")
+	rc.UserSecretName = "user-gwkey:1:text-v1"
 	_, callID, err := proxyPlatform(context.Background(), b, rc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.str.tg.APIKey != "user-key" || userGW.userID != rc.UserID || userGW.usage != model.HualongUsageText {
-		t.Fatalf("Agent 推理应使用本人 text 默认 Key：target=%+v resolvedUser=%d usage=%s", b.str.tg, userGW.userID, userGW.usage)
+	if b.str.tg.APIKey != "frozen-user-key" || userGW.userID != rc.UserID || userGW.resolvedName != rc.UserSecretName {
+		t.Fatalf("用户模型调用应使用运行冻结的华龙凭据：target=%+v resolvedUser=%d name=%q", b.str.tg, userGW.userID, userGW.resolvedName)
 	}
 	if len(b.bill.settled) != 1 || b.bill.settled[0].Credits != 0 || b.bill.settled[0].InputTokens == 0 {
 		t.Fatalf("应记录用量但应收为零：%+v", b.bill.settled)
@@ -180,6 +181,22 @@ func TestProxyModelPlatform_ExternalBillingUsesUserKeyAndChargesZero(t *testing.
 	if usage.SpentCredits != 0 || usage.ContextTokens == 0 || usage.Call == nil ||
 		usage.Call.Credits != 0 || usage.Call.Charged != 0 || usage.Call.InputTokens == 0 {
 		t.Fatalf("外部计费的运行花费应为零，但仍保留上下文用量：%+v", usage)
+	}
+}
+
+func TestProxyModelPlatform_ExternalBillingWithoutFrozenSecretUsesTextDefault(t *testing.T) {
+	userGW := &fakeUserKeySource{enabled: true, key: "default-text-key"}
+	b := newBridgeEnvWithBilling(t, nil, &fakeWeb{}, true, userGW)
+	b.bill.available = 0
+	rc := platformCtx(900116, "all")
+	if _, _, err := proxyPlatform(context.Background(), b, rc); err != nil {
+		t.Fatal(err)
+	}
+	if b.str.tg.APIKey != "default-text-key" || userGW.userID != rc.UserID || userGW.usage != model.HualongUsageText {
+		t.Fatalf("没有冻结名称时应使用 text 默认 Key：target=%+v resolvedUser=%d usage=%s", b.str.tg, userGW.userID, userGW.usage)
+	}
+	if userGW.resolvedName != "" {
+		t.Fatalf("没有冻结名称时不得调用 frozen resolver：%q", userGW.resolvedName)
 	}
 }
 

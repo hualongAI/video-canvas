@@ -174,22 +174,31 @@ func renderDramaPrompt(step string, vars map[string]any, setting model.DramaProm
 
 // streamDramaText 经LLM网关向Agent模型的渠道发一次对话请求；请求期间任务被取消会中断上游调用。
 func (s *DramaService) streamDramaText(ctx context.Context, j *model.DramaJob, snap *provider.Snapshot, prompt string) (*llmgateway.Result, error) {
-	return s.streamText(ctx, snap, prompt, func(c context.Context) error { return s.ensureDramaActive(c, j) }, j.UserID)
+	return s.streamText(ctx, snap, prompt, func(c context.Context) error { return s.ensureDramaActive(c, j) }, j.UserID,
+		jobConfig(j).Snapshot.UserSecretName)
 }
 
 // streamText 是 streamDramaText 的核心：active 每秒调用一次，返回错误就中断上游请求并把该错误交给调用方。
 // 预检这类还没有任务的调用传一个只看 ctx 的 active。
-func (s *DramaService) streamText(ctx context.Context, snap *provider.Snapshot, prompt string, active func(context.Context) error, userID uint64) (*llmgateway.Result, error) {
+func (s *DramaService) streamText(ctx context.Context, snap *provider.Snapshot, prompt string, active func(context.Context) error, userID uint64, secretName ...string) (*llmgateway.Result, error) {
 	if s.streamer == nil || s.secrets == nil {
 		return nil, errcode.ErrInternal
 	}
-	resolveKey := s.outboundKey
-	if resolveKey == nil { // 未注入（测试/旧装配）：渠道 Key
-		resolveKey = func(ctx context.Context, snap *provider.Snapshot, _ uint64) (string, error) {
-			return s.secrets.Get(ctx, model.ChannelSecretName(snap.Channel.Key))
+	var (
+		key string
+		e   error
+	)
+	if len(secretName) > 0 && secretName[0] != "" {
+		key, e = resolveFrozenCredential(ctx, s.billing, userID, secretName[0])
+	} else {
+		resolveKey := s.outboundKey
+		if resolveKey == nil { // 未注入（测试/旧装配）：渠道 Key
+			resolveKey = func(ctx context.Context, snap *provider.Snapshot, _ uint64) (string, error) {
+				return s.secrets.Get(ctx, model.ChannelSecretName(snap.Channel.Key))
+			}
 		}
+		key, e = resolveKey(ctx, snap, userID)
 	}
-	key, e := resolveKey(ctx, snap, userID)
 	if e != nil {
 		logger.Warn("短剧出网密钥解析失败", zap.Uint64("user", userID), zap.Error(e))
 	}

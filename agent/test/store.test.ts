@@ -348,6 +348,46 @@ test(
   }),
 );
 
+test("运行：冻结 Key 名称真实落库，关闭重开后仍按原值读取", () => {
+  const dir = tmpDir();
+  const c = clock();
+  const dbPath = join(dir, "agent.sqlite");
+  let s = openStore(dbPath, { workerId: 1, now: c.now });
+  try {
+    const session = newSession(s);
+    const run = newRun(s, session.id, {
+      userSecretName: "user-gwkey:1:text-v1",
+    });
+    assert.equal(run.userSecretName, "user-gwkey:1:text-v1");
+
+    const raw = new DatabaseSync(dbPath);
+    const columns = raw.prepare("PRAGMA table_info(agent_runs)").all() as Array<{ name: string }>;
+    const versions = raw
+      .prepare("SELECT version FROM agent_schema_migrations ORDER BY version")
+      .all() as Array<{ version: number }>;
+    raw.close();
+    assert.ok(columns.some((column) => column.name === "user_secret_name"));
+    assert.deepEqual(
+      versions.map((item) => item.version).slice(-2),
+      [6, 7],
+      "上游交付租约保持 6，凭据冻结新增 7",
+    );
+
+    s.close();
+    s = openStore(dbPath, { workerId: 1, now: c.now });
+    assert.equal(s.getRun("1", run.id).userSecretName, "user-gwkey:1:text-v1");
+    s.updateRunIf(run.id, ["running"], {
+      userSecretName: "user-gwkey:1:text-v2",
+    });
+    s.close();
+    s = openStore(dbPath, { workerId: 1, now: c.now });
+    assert.equal(s.getRun("1", run.id).userSecretName, "user-gwkey:1:text-v2");
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test(
   "运行：同一画布同时只能有一个活跃运行（并发由唯一索引兜底），终态之后可以再开",
   withStore((s) => {

@@ -270,7 +270,7 @@ func NewApp(cfg *config.Config) (*App, error) {
 	taskSvc.SetCanvasNodeBackfill(service.NewCanvasNodeBackfill(canvasProjectRepo, hub))
 	// 分镜表拆分镜：异步任务，提交、worker 执行和推送都在这个服务里；队列晚于它创建，入队器稍后回填到仓储
 	storyboardSvc := service.NewStoryboardService(service.StoryboardDeps{
-		Repo: storyboardRepo, Models: aiCfgSvc, Caller: stepCaller, Credits: settingsSvc, Broadcaster: hub, Billing: userGW,
+		Repo: storyboardRepo, Models: aiCfgSvc, Caller: stepCaller, Credits: settingsSvc, Billing: userGW, Broadcaster: hub,
 	})
 
 	// 配置服务反向依赖插件宿主与任务服务，所以组装完后再注入。

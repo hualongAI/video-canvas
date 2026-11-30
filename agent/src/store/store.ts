@@ -73,6 +73,7 @@ function runOf(r: Row): Run {
     toolsHash: String(r.tools_hash),
     buildSha: String(r.build_sha),
     harnessKey: String(r.harness_key),
+    userSecretName: String(r.user_secret_name),
     leaseUntil: num(r.lease_until),
     createdAt: num(r.created_at),
     updatedAt: num(r.updated_at),
@@ -177,6 +178,7 @@ const RUN_COLUMNS = {
   toolsHash: "tools_hash",
   buildSha: "build_sha",
   harnessKey: "harness_key",
+  userSecretName: "user_secret_name",
 };
 const APPROVAL_COLUMNS = {
   status: "status",
@@ -484,8 +486,8 @@ export class AgentStore {
     try {
       const row = this.#get(
         `INSERT INTO agent_runs (id, session_id, canvas_id, user_id, status, mode, budget_credits, max_steps, prompt_version,
-           tools_hash, build_sha, harness_key, lease_until, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+           tools_hash, build_sha, harness_key, user_secret_name, lease_until, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
         this.#newId(),
         dec(in_.sessionId),
         dec(in_.canvasId),
@@ -498,6 +500,7 @@ export class AgentStore {
         in_.toolsHash ?? "",
         in_.buildSha ?? "",
         in_.harnessKey ?? "",
+        in_.userSecretName ?? "",
         in_.leaseUntil ?? 0,
         t,
         t,

@@ -13,13 +13,14 @@ import (
 
 // roundSpec 是开一轮写脚本需要的全部已校验输入。
 type roundSpec struct {
-	settings    model.MarketingSettings
-	refID       *uint64
-	modelID     *uint64 // 本轮生效的模特图
-	costs       stepCosts
-	createCount int
-	hasFacts    bool              // 项目已有事实卡：facts 环节沿用
-	textModels  map[string]string // 环节 key → 预选的文本模型（运行时按能力再确认）
+	settings       model.MarketingSettings
+	refID          *uint64
+	modelID        *uint64 // 本轮生效的模特图
+	costs          stepCosts
+	createCount    int
+	hasFacts       bool              // 项目已有事实卡：facts 环节沿用
+	textModels     map[string]string // 环节 key → 预选的文本模型（运行时按能力再确认）
+	userSecretName string            // 外部计费时提交本轮运行所冻结的 text 凭据
 }
 
 // CreateProject 建营销项目并开第一轮：校验素材、视频模型和文本模型 → 同事务建项目、轮次、环节运行并入队；
@@ -48,7 +49,7 @@ func (s *MarketingService) CreateProject(ctx context.Context, userID uint64, req
 	if _, err := s.checkAssets(ctx, userID, req.ProductAssetIDs, modelID, refID, snap.Model.Capabilities); err != nil {
 		return nil, err
 	}
-	spec, err := s.prepareRound(ctx, st, refID, modelID, false, createCount)
+	spec, err := s.prepareRound(ctx, userID, st, refID, modelID, false, createCount)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +74,7 @@ func (s *MarketingService) CreateProject(ctx context.Context, userID uint64, req
 }
 
 // prepareRound 在事务外算好一轮的预估积分和预选文本模型。
-func (s *MarketingService) prepareRound(ctx context.Context, st model.MarketingSettings, refID, modelID *uint64, hasFacts bool, createCount int) (roundSpec, error) {
+func (s *MarketingService) prepareRound(ctx context.Context, userID uint64, st model.MarketingSettings, refID, modelID *uint64, hasFacts bool, createCount int) (roundSpec, error) {
 	hasRef := refID != nil
 	costs, err := s.quoteSteps(ctx, st, hasRef, hasFacts, createCount)
 	if err != nil {
@@ -90,6 +91,11 @@ func (s *MarketingService) prepareRound(ctx context.Context, st model.MarketingS
 		}
 		spec.textModels[key] = snap.Model.Key
 	}
+	secretName, err := snapshotTextCredential(ctx, s.billing, userID)
+	if err != nil {
+		return roundSpec{}, err
+	}
+	spec.userSecretName = secretName
 	return spec, nil
 }
 
@@ -125,7 +131,7 @@ func (s *MarketingService) insertRound(ctx context.Context, tx repository.Market
 			frozen = 0
 		}
 		runs = append(runs, &model.MarketingStepRun{UserID: p.UserID, RoundID: round.ID, StepKey: key, Method: []byte("{}"),
-			TextModelID: sp.textModels[key], Status: status, Frozen: frozen})
+			TextModelID: sp.textModels[key], UserSecretName: sp.userSecretName, Status: status, Frozen: frozen})
 	}
 	if sp.hasFacts {
 		add(marketing.StepFacts, 0, model.MarketingRunReused)
@@ -242,7 +248,7 @@ func (s *MarketingService) NewRound(ctx context.Context, userID, projectID uint6
 	if _, err := s.checkAssets(ctx, userID, productIDs, req.ModelAssetID, refID, snap.Model.Capabilities); err != nil {
 		return nil, err
 	}
-	spec, err := s.prepareRound(ctx, st, refID, modelID, len(p.Product) > 0, createCount)
+	spec, err := s.prepareRound(ctx, userID, st, refID, modelID, len(p.Product) > 0, createCount)
 	if err != nil {
 		return nil, err
 	}

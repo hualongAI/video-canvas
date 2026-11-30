@@ -61,7 +61,11 @@ func TestMarketing_CreateProject_FreezesPerStepAndEnqueues(t *testing.T) {
 func TestMarketing_ExternalBillingSkipsCanvasCredits(t *testing.T) {
 	env := newMktEnv(t, 100)
 	streamer := &mktGatewayStreamer{caller: env.caller}
-	billing := &testBillingMode{external: true, key: "sk-user"}
+	billing := &frozenCredentialBilling{
+		testBillingMode: &testBillingMode{external: true, key: "changed-current-key"},
+		snapshot:        "user-gwkey:7:text-v1",
+		frozenKey:       "frozen-text-key",
+	}
 	env.billing = billing
 	env.svcCaller = &stepkit.GatewayCaller{Streamer: streamer}
 	env.rebuild(nil)
@@ -77,6 +81,15 @@ func TestMarketing_ExternalBillingSkipsCanvasCredits(t *testing.T) {
 	}
 	if stepFrozen != 0 {
 		t.Fatalf("外部计费环节冻结额应为 0：%d", stepFrozen)
+	}
+	var runs []model.MarketingStepRun
+	if err := env.db.Where("round_id = ?", uint64(v.Rounds[0].ID)).Find(&runs).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range runs {
+		if run.UserSecretName != billing.snapshot {
+			t.Fatalf("环节提交时必须冻结 text 凭据：%+v", run)
+		}
 	}
 	env.runRound(&v.Rounds[0])
 	r := env.round(v.ID, v.Rounds[0].ID)
@@ -102,17 +115,22 @@ func TestMarketing_ExternalBillingSkipsCanvasCredits(t *testing.T) {
 		t.Fatalf("外部计费不应创建账户或流水：credits=%d ledgers=%d", credits, ledgers)
 	}
 	for _, key := range streamer.usedKeys() {
-		if key != "sk-user" {
+		if key != billing.frozenKey {
 			t.Fatalf("营销文本调用应使用用户华龙 Key：%v", streamer.usedKeys())
 		}
 	}
-	if users := billing.resolvedUsers(); len(users) == 0 {
-		t.Fatal("营销文本调用应解析请求用户的华龙 Key")
-	} else {
-		for _, userID := range users {
-			if userID != env.user {
-				t.Fatalf("营销文本调用使用了错误用户：got=%d want=%d", userID, env.user)
-			}
+	usages, resolved := billing.frozenState()
+	if len(usages) == 0 || len(resolved) == 0 {
+		t.Fatal("营销提交/worker 应记录冻结凭据轨迹")
+	}
+	for _, usage := range usages {
+		if usage != "text" {
+			t.Fatalf("营销凭据用途错误：%v", usages)
+		}
+	}
+	for _, name := range resolved {
+		if name != billing.snapshot {
+			t.Fatalf("worker 没有读取提交时冻结的凭据：%v", resolved)
 		}
 	}
 }

@@ -22,14 +22,35 @@ func (s fixedSecretResolver) Get(context.Context, string) (string, error) { retu
 
 // billableTextCaller 把请求用户带到每一次文本调用；非外部计费时行为与传入 Caller 完全一致。
 type billableTextCaller struct {
-	caller  stepkit.Caller
-	billing BillingMode
-	userID  uint64
+	caller     stepkit.Caller
+	billing    BillingMode
+	userID     uint64
+	secretName string // 任务或请求开始时冻结的名称；旧任务为空时兼容当前 Key
 }
 
 // Complete 在用户密钥模式下用请求用户的华龙 Key 调用模型，否则沿用原 Caller。
 func (c billableTextCaller) Complete(ctx context.Context, snap *provider.Snapshot, msgs []llmgateway.Message) (*llmgateway.Result, error) {
+	if c.secretName != "" {
+		return completeBillableTextWithFrozenCredential(ctx, c.caller, c.billing, c.userID, c.secretName, snap, msgs)
+	}
 	return completeBillableText(ctx, c.caller, c.billing, c.userID, snap, msgs)
+}
+
+func completeBillableTextWithFrozenCredential(ctx context.Context, caller stepkit.Caller, billing BillingMode,
+	userID uint64, secretName string, snap *provider.Snapshot, msgs []llmgateway.Message) (*llmgateway.Result, error) {
+	if !externalBilling(billing) {
+		return caller.Complete(ctx, snap, msgs)
+	}
+	gateway, ok := caller.(*stepkit.GatewayCaller)
+	if !ok {
+		return caller.Complete(ctx, snap, msgs)
+	}
+	key, err := resolveFrozenCredential(ctx, billing, userID, secretName)
+	if err != nil {
+		return nil, err
+	}
+	userGateway := &stepkit.GatewayCaller{Streamer: gateway.Streamer, Secrets: fixedSecretResolver(key)}
+	return userGateway.Complete(ctx, snap, msgs)
 }
 
 // completeBillableText 让外部计费的文本调用改用请求用户 Key。

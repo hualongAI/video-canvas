@@ -36,7 +36,7 @@ type StoryboardDeps struct {
 	Caller      stepkit.Caller   // 文本模型调用（和营销环节共用一个）
 	Credits     StepCreditPolicy // 新账户初始积分
 	Broadcaster ws.Broadcaster   // 为 nil 时不推送
-	Billing     BillingMode      // 外部计费时文本请求走该用户的 text 默认 Key
+	Billing     BillingMode      // 外部计费时提交冻结 text 凭据，worker 只读冻结名称
 }
 
 // StoryboardService 是画布分镜表的「从剧本拆分镜」：异步任务，worker 调 Agent 模型，按实际用量扣费，失败不扣。
@@ -88,8 +88,14 @@ func (s *StoryboardService) Split(ctx context.Context, userID, canvasID uint64, 
 	if err := s.checkBalance(ctx, userID, snap, step, method, in); err != nil {
 		return nil, err
 	}
-	// 4. 建任务行，同一事务里入队。同画布同节点已有非终态任务时唯一索引会拦住（返回正在拆分镜）
-	job := &model.StoryboardSplitJob{UserID: userID, CanvasID: canvasID, NodeID: req.NodeID, ModelKey: snap.Model.Key, Script: script, Status: model.SplitJobPending, PromptChars: utf8.RuneCountInString(script)}
+	// 4. 外部计费在提交时冻结 text 凭据；worker 重试只读这个不可变名称。
+	secretName, err := snapshotTextCredential(ctx, s.billing, userID)
+	if err != nil {
+		return nil, err
+	}
+	// 5. 建任务行，同一事务里入队。同画布同节点已有非终态任务时唯一索引会拦住（返回正在拆分镜）
+	job := &model.StoryboardSplitJob{UserID: userID, CanvasID: canvasID, NodeID: req.NodeID, ModelKey: snap.Model.Key,
+		UserSecretName: secretName, Script: script, Status: model.SplitJobPending, PromptChars: utf8.RuneCountInString(script)}
 	if err := s.repo.WithTx(ctx, func(tx repository.StoryboardTx) error { return tx.CreateSplitJob(ctx, job) }); err != nil {
 		if errors.Is(err, repository.ErrSplitJobBusy) {
 			return nil, errcode.ErrStoryboardSplitBusy
@@ -151,7 +157,9 @@ func (s *StoryboardService) HandleStoryboardSplit(ctx context.Context, jobID uin
 	}
 	runner := s.runner
 	if externalBilling(s.billing) {
-		runner = stepkit.NewRunner(billableTextCaller{caller: s.caller, billing: s.billing, userID: start.UserID})
+		runner = stepkit.NewRunner(billableTextCaller{
+			caller: s.caller, billing: s.billing, userID: start.UserID, secretName: start.UserSecretName,
+		})
 	}
 	res, err := runner.Run(callCtx, step, method, snap, in)
 	if err != nil {

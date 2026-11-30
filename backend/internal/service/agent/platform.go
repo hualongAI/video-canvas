@@ -29,8 +29,9 @@ type RunContext struct {
 	ModelKey  string   `json:"model_key"`           // 本次运行的 Agent 模型（模型代理和看图工具要用）
 	Selection []string `json:"selection,omitempty"` // 用户选中的节点，读画布时优先展示
 
-	BudgetCredits int `json:"budget_credits,omitempty"` // 本轮积分预算，0 表示不限制，只看账户可用积分
-	SpentExtra    int `json:"spent_extra,omitempty"`    // 除模型调用外本轮已花的积分（已批准的生成）；模型调用的部分由 Go 按 agent_model_calls 累加
+	BudgetCredits  int    `json:"budget_credits,omitempty"`   // 本轮积分预算，0 表示不限制，只看账户可用积分
+	SpentExtra     int    `json:"spent_extra,omitempty"`      // 除模型调用外本轮已花的积分（已批准的生成）；模型调用的部分由 Go 按 agent_model_calls 累加
+	UserSecretName string `json:"user_secret_name,omitempty"` // PrepareRun 首次冻结的 text 凭据；后续请求原样带回
 }
 
 // validate 检查上下文：身份字段必须齐，任务模式必须认识（空模式按全能创作）。
@@ -79,6 +80,7 @@ func (b *AgentBridge) platformSession(rc RunContext) *bridgeSession {
 	p.lastUsed = now
 	// 模式、模型、选中节点以本次请求为准；计数和技能固定版本留在原来的对象上
 	p.sess.mode, p.sess.modelKey, p.sess.selection = firstNonEmpty(rc.Mode, model.AgentModeAll), rc.ModelKey, rc.Selection
+	p.sess.secretName = rc.UserSecretName
 	return p.sess
 }
 

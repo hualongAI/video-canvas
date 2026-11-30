@@ -246,6 +246,44 @@ func TestStoryboardSplit_Succeeds(t *testing.T) {
 	}
 }
 
+func TestStoryboardSplit_FreezesTextCredentialAtSubmit(t *testing.T) {
+	e := newSBEnv()
+	caller := newMktCaller()
+	caller.on("", func(int) (string, error) { return sbValid, nil })
+	streamer := &mktGatewayStreamer{caller: caller}
+	billing := &frozenCredentialBilling{
+		testBillingMode: &testBillingMode{external: true, key: "changed-current-key"},
+		snapshot:        "user-gwkey:7:text-v1",
+		frozenKey:       "frozen-text-key",
+	}
+	svc := service.NewStoryboardService(service.StoryboardDeps{
+		Repo:        e.repo,
+		Models:      e.models,
+		Caller:      &stepkit.GatewayCaller{Streamer: streamer},
+		Credits:     stepfake.Policy{Initial: 100},
+		Broadcaster: e.bc,
+		Billing:     billing,
+	})
+	e.svc = svc
+
+	id := submit(t, e, "雨夜，林晚推门进便利店。")
+	if got := e.repo.jobs[id].UserSecretName; got != billing.snapshot {
+		t.Fatalf("提交时必须冻结 text 用途 Key：%q", got)
+	}
+	e.repo.Credits[sbUser].Balance = 100
+	if err := run(t, e, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := streamer.usedKeys(); len(got) == 0 || got[0] != billing.frozenKey {
+		t.Fatalf("worker 必须使用提交时冻结的 Key：%v", got)
+	}
+	usages, resolved := billing.frozenState()
+	if len(usages) != 1 || usages[0] != "text" ||
+		len(resolved) != 1 || resolved[0] != billing.snapshot {
+		t.Fatalf("提交/执行凭据轨迹不符：usages=%v resolved=%v", usages, resolved)
+	}
+}
+
 // jobOf 读任务终态快照。
 func jobOf(t *testing.T, e *sbEnv, id uint64) *model.StoryboardSplitResp {
 	t.Helper()

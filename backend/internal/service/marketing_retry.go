@@ -138,6 +138,10 @@ func (s *MarketingService) newRuns(ctx context.Context, userID uint64, round *mo
 	need := map[string]textNeed{marketing.StepFacts: needVision, marketing.StepReverse: needVideo, marketing.StepFollow: needAny, marketing.StepCreate: needAny}
 	var runs []*model.MarketingStepRun
 	total := 0
+	secretName, err := snapshotTextCredential(ctx, s.billing, userID)
+	if err != nil {
+		return nil, 0, err
+	}
 	for _, k := range keys {
 		snap, err := s.pickTextModel(ctx, st.TextModel, need[k])
 		if err != nil {
@@ -148,7 +152,7 @@ func (s *MarketingService) newRuns(ctx context.Context, userID uint64, round *mo
 			frozenCredits = 0
 		}
 		runs = append(runs, &model.MarketingStepRun{UserID: userID, RoundID: round.ID, StepKey: k, Method: []byte("{}"),
-			TextModelID: snap.Model.Key, Status: model.MarketingRunQueued, Frozen: frozenCredits})
+			TextModelID: snap.Model.Key, UserSecretName: secretName, Status: model.MarketingRunQueued, Frozen: frozenCredits})
 		total += frozenCredits
 	}
 	return runs, total, nil

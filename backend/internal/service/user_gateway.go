@@ -160,6 +160,21 @@ func (s *UserGatewayService) ResolveUserKeyForUsage(ctx context.Context, userID 
 	return s.creds.ResolveSecret(ctx, userID, usage, credentialID)
 }
 
+// ResolveCredentialSecret 按任务已冻结的名称读取密文。
+// 这里再次校验用户命名空间，防止历史任务误读其他用户的密钥。
+func (s *UserGatewayService) ResolveCredentialSecret(ctx context.Context, userID uint64, secretName string) (string, error) {
+	prefix := UserGatewaySecretName(userID) + ":"
+	secretName = strings.TrimSpace(secretName)
+	if userID == 0 || !strings.HasPrefix(secretName, prefix) || len(secretName) == len(prefix) {
+		return "", ErrUserGatewayKeyMissing
+	}
+	key, err := s.secrets.Get(ctx, secretName)
+	if err != nil || strings.TrimSpace(key) == "" {
+		return "", ErrUserGatewayKeyMissing
+	}
+	return strings.TrimSpace(key), nil
+}
+
 // HasUserKey 用户是否已绑定密钥（不取明文）。
 func (s *UserGatewayService) HasUserKey(ctx context.Context, userID uint64) bool {
 	// 1. 能用当前用户名称解析出非空值才视为已保存密钥。
