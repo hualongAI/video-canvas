@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>个人中心 · Key 与模型交互预览</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --background: oklch(1 0 0);
+        --foreground: oklch(0.145 0 0);
+        --card: oklch(1 0 0);
+        --primary: oklch(0.205 0 0);
+        --primary-foreground: oklch(0.985 0 0);
+        --muted: oklch(0.97 0 0);
+        --muted-foreground: oklch(0.556 0 0);
+        --border: oklch(0.922 0 0);
+        --ring: oklch(0.708 0 0);
+        --status-success: oklch(0.6 0.15 155);
+        --status-warning: oklch(0.7 0.16 70);
+        --fast: 120ms;
+        --base: 180ms;
+        --ease-out: cubic-bezier(0.2, 0, 0, 1);
+      }
+      .dark {
+        color-scheme: dark;
+        --background: oklch(0.145 0 0);
+        --foreground: oklch(0.985 0 0);
+        --card: oklch(0.205 0 0);
+        --primary: oklch(0.922 0 0);
+        --primary-foreground: oklch(0.205 0 0);
+        --muted: oklch(0.269 0 0);
+        --muted-foreground: oklch(0.708 0 0);
+        --border: oklch(1 0 0 / 10%);
+        --ring: oklch(0.556 0 0);
+        --status-success: oklch(0.75 0.15 155);
+        --status-warning: oklch(0.8 0.15 75);
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--background); color: var(--foreground); font: 14px/1.6 -apple-system, "PingFang SC", sans-serif; }
+      button, select { font: inherit; color: inherit; cursor: pointer; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
+      button { transition: opacity var(--fast) var(--ease-out), transform var(--fast) var(--ease-out); }
+      button:hover { opacity: .75; }
+      button:active { transform: scale(.96); }
+      button:focus-visible, select:focus-visible { outline: 3px solid var(--ring); outline-offset: 3px; }
+      button:disabled { cursor: wait; opacity: .5; }
+      .primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+      .preview-bar { padding: 12px 24px; background: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+      main { width: min(960px, 100%); margin: 32px auto; padding: 0 24px 64px; }
+      .card { border: 1px solid var(--border); background: var(--card); border-radius: 16px; padding: 24px; }
+      .identity, .row { display: flex; align-items: center; gap: 16px; }
+      .grow { flex: 1; min-width: 0; }
+      .avatar { width: 64px; height: 64px; display: grid; place-items: center; border-radius: 50%; background: var(--muted); font-size: 24px; }
+      h1, h2, h3, p { margin: 0; }
+      h1 { font-size: 22px; } h2 { font-size: 18px; } h3 { font-size: 15px; }
+      .muted { color: var(--muted-foreground); } .small { font-size: 12px; }
+      .tabs { display: flex; gap: 8px; overflow-x: auto; margin: 24px 0; border-bottom: 1px solid var(--border); }
+      .tabs button { border: 0; border-radius: 0; white-space: nowrap; background: transparent; padding: 12px 16px; color: var(--muted-foreground); }
+      .tabs button[aria-selected="true"] { color: var(--foreground); box-shadow: inset 0 -2px var(--primary); }
+      .panel { animation: enter var(--base) var(--ease-out); }
+      .stack { display: grid; gap: 16px; margin-top: 20px; }
+      .usage { background: var(--muted); border-radius: 16px; padding: 20px; }
+      .usage select { width: 100%; margin: 16px 0 8px; }
+      .status { font-size: 12px; color: var(--status-success); }
+      .missing { color: var(--status-warning); }
+      .number { font-variant-numeric: tabular-nums; font-family: ui-monospace, monospace; }
+      .saved { margin-top: 20px; } .saved p { margin-top: 12px; }
+      [hidden] { display: none !important; }
+      dialog { width: min(480px, calc(100vw - 32px)); background: var(--card); color: var(--foreground); border: 1px solid var(--border); border-radius: 16px; padding: 24px; }
+      dialog::backdrop { background: color-mix(in oklch, var(--foreground) 35%, transparent); }
+      dialog select { width: 100%; margin: 20px 0; }
+      dialog .row { justify-content: end; }
+      #message { min-height: 24px; margin-top: 12px; }
+      @keyframes enter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+      @media (max-width: 600px) { main { padding: 0 16px 40px; margin-top: 20px; } .card { padding: 16px; } .identity { flex-wrap: wrap; } .preview-bar { align-items: start; padding: 12px 16px; } }
+      @media (prefers-reduced-motion: reduce) { .panel { animation: none; } button { transition: none; } button:active { transform: none; } }
+    </style>
+  </head>
+  <body>
+    <div class="preview-bar">
+      <p class="muted small">交互预览 · 全部为演示数据，不连接账号、不产生费用</p>
+      <button id="theme">切换明暗</button>
+    </div>
+    <main>
+      <section class="card identity">
+        <div class="avatar" aria-hidden="true">华</div>
+        <div class="grow"><h1>我的个人中心</h1><p class="muted">管理创作账号、Key 与模型</p></div>
+        <button data-open-tab="profile">编辑资料</button>
+      </section>
+      <nav class="tabs" role="tablist" aria-label="个人中心">
+        <button id="tab-overview" role="tab" aria-controls="overview" aria-selected="false" data-tab="overview">概览</button>
+        <button id="tab-keys" role="tab" aria-controls="keys" aria-selected="true" data-tab="keys">Key 与模型</button>
+        <button id="tab-credits" role="tab" aria-controls="credits" aria-selected="false" data-tab="credits">计费</button>
+        <button id="tab-profile" role="tab" aria-controls="profile" aria-selected="false" data-tab="profile">资料</button>
+      </nav>
+      <section id="overview" class="panel card" role="tabpanel" aria-labelledby="tab-overview" hidden>
+        <h2>开始创作前，先选择要使用的 Key</h2>
+        <p class="muted">图片、视频和文字各自保存默认值，在各个工作台共用。</p>
+        <button data-open-tab="keys" style="margin-top:16px">配置 Key 与模型</button>
+      </section>
+      <section id="keys" class="panel" role="tabpanel" aria-labelledby="tab-keys">
+        <h2>Key 与模型</h2>
+        <p class="muted">图片、视频和文字分别选择默认 Key。模型列表随所选 Key 更新，费用由华龙账户结算。</p>
+        <div id="cards" class="stack"></div>
+        <section class="card saved"><h3>已保存的 Key</h3><div id="saved"></div></section>
+        <p id="message" class="status" role="status" aria-live="polite"></p>
+      </section>
+      <section id="credits" class="panel card" role="tabpanel" aria-labelledby="tab-credits" hidden>
+        <h2>由华龙账户计费</h2><p class="muted">生成费用直接从华龙余额划扣</p>
+        <p class="number" style="font-size:32px;margin:16px 0">$12.50</p><button data-open-tab="keys">管理 Key</button>
+      </section>
+      <section id="profile" class="panel card" role="tabpanel" aria-labelledby="tab-profile" hidden><h2>个人资料</h2><p class="muted">这里沿用现有的昵称和头像设置。</p></section>
+    </main>
+    <dialog id="authorize" aria-labelledby="authorize-title">
+      <h2 id="authorize-title">选择 Key</h2>
+      <p class="muted" id="authorize-description"></p>
+      <label for="key-choice">选择已有 Key 或自动创建</label>
+      <select id="key-choice"></select>
+      <div class="row"><button id="cancel">取消</button><button id="confirm" class="primary">确认使用</button></div>
+      <p class="muted small" style="margin-top:16px">预览在此模拟授权完成；正式界面将通过华龙授权页选择，并返回此页。</p>
+    </dialog>
+    <script>
+      const usages = [
+        { id: "image", name: "图片", description: "生成、编辑与参考图任务" },
+        { id: "video", name: "视频", description: "文生视频与图生视频" },
+        { id: "text", name: "文字", description: "对话、提示词、剧本与 Agent" },
+      ];
+      const choices = {
+        image: [{ id: "image-demo", name: "我的生图 Key", tail: "••••1234", group: "生图分组" }],
+        video: [{ id: "video-demo", name: "我的视频 Key", tail: "••••5678", group: "视频分组（演示）" }],
+        text: [{ id: "text-demo", name: "我的文字 Key", tail: "••••9012", group: "文字分组（演示）" }],
+      };
+      const defaults = { image: "image-demo", video: "", text: "" };
+      let activeUsage = "image";
+      const modal = document.getElementById("authorize");
+      function showTab(tab) {
+        document.querySelectorAll("[data-tab]").forEach(button => {
+          const active = button.dataset.tab === tab;
+          button.setAttribute("aria-selected", String(active));
+          document.getElementById(button.dataset.tab).hidden = !active;
+        });
+      }
+      function choose(usage, id) {
+        defaults[usage] = id;
+        render();
+        document.getElementById("message").textContent = `${usages.find(item => item.id === usage).name} Key 已保存，对应模型列表已刷新（演示）。`;
+      }
+      function render() {
+        const cards = document.getElementById("cards");
+        cards.replaceChildren();
+        const saved = document.getElementById("saved");
+        saved.replaceChildren();
+        usages.forEach(usage => {
+          const current = choices[usage.id].find(item => item.id === defaults[usage.id]);
+          const section = document.createElement("section");
+          section.className = "usage";
+          section.innerHTML = `<div class="row"><div class="grow"><h3>${usage.name}</h3><p class="muted small">${usage.description}</p></div><span class="status ${current ? "" : "missing"}">${current ? "已配置" : "尚未配置"}</span><button>${current ? "更换" : `添加${usage.name} Key`}</button></div><select aria-label="选择${usage.name}默认 Key"><option value="">选择默认 Key</option></select><p class="muted small"></p>`;
+          const select = section.querySelector("select");
+          if (!current) { select.hidden = true; }
+          choices[usage.id].forEach(item => select.add(new Option(`${item.name} · ${item.tail}`, item.id)));
+          select.value = defaults[usage.id];
+          select.onchange = () => { if (select.value) choose(usage.id, select.value); };
+          section.querySelector("p:last-child").textContent = current ? `所属分组：${current.group}` : "可以先设置图片 Key，其余用途稍后配置。";
+          section.querySelector("button").onclick = () => {
+            activeUsage = usage.id;
+            document.getElementById("authorize-title").textContent = `配置${usage.name} Key`;
+            document.getElementById("authorize-description").textContent = usage.id === "image" ? "选择华龙已有 Key，或选择生图分组自动创建。" : "选择你在华龙已经建好的 Key。";
+            const picker = document.getElementById("key-choice");
+            picker.replaceChildren(...choices[usage.id].map(item => new Option(`${item.name} · ${item.tail}`, item.id)));
+            if (usage.id === "image") {
+              picker.add(new Option("自动创建 · 生图分组", "auto-25"));
+              picker.add(new Option("自动创建 · 专业生图分组", "auto-120"));
+            }
+            modal.showModal();
+          };
+          cards.append(section);
+          if (current) { const p = document.createElement("p"); p.textContent = `${current.name} · ${current.tail} · 默认用于${usage.name}`; saved.append(p); }
+        });
+      }
+      document.querySelectorAll("[data-tab]").forEach(button => button.onclick = () => showTab(button.dataset.tab));
+      document.querySelectorAll("[data-open-tab]").forEach(button => button.onclick = () => showTab(button.dataset.openTab));
+      document.getElementById("theme").onclick = () => document.documentElement.classList.toggle("dark");
+      document.getElementById("cancel").onclick = () => modal.close();
+      document.getElementById("confirm").onclick = () => {
+        let id = document.getElementById("key-choice").value;
+        if (id.startsWith("auto-")) {
+          const group = id === "auto-25" ? "生图分组" : "专业生图分组";
+          if (!choices.image.some(item => item.id === id)) choices.image.push({ id, name: `画布专用 · ${group}`, tail: "••••2026", group });
+        }
+        choose(activeUsage, id); modal.close(); showTab("keys");
+      };
+      render();
+    </script>
+  </body>
+</html>

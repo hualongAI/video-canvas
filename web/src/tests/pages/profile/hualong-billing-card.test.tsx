@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
 
 import { HualongBillingCard } from "@/pages/profile/hualong-billing-card";
 import service from "@/utils/requests/service";
@@ -31,20 +32,24 @@ describe("个人中心华龙计费卡", () => {
     post.mockRestore();
   });
 
-  test("已绑定的华龙计费卡提供更换 Key，仍走登录态重新授权", () => {
+  test("已绑定的计费卡进入统一 Key 配置页，避免默认更换视频用途", () => {
     const html = renderToStaticMarkup(
-      <HualongBillingCard
-        state={{
-          enabled: true,
-          bound: true,
-          siteUrl: "https://hualong.example",
-          balance: 12.5,
-          balanceStatus: "ready",
-          error: null,
-        }}
-      />,
+      <MemoryRouter>
+        <HualongBillingCard
+          state={{
+            enabled: true,
+            bound: true,
+            siteUrl: "https://hualong.example",
+            balance: 12.5,
+            balanceStatus: "ready",
+            error: null,
+          }}
+        />
+      </MemoryRouter>,
     );
 
-    expect(html).toContain("更换 Key");
+    expect(html).toContain("管理 Key");
+    expect(html).toContain('href="/profile?tab=keys"');
+    expect(html).not.toContain("更换 Key");
   });
 });

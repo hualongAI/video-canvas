@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router";
 import { CalendarDays, PenLine, RotateCcw } from "lucide-react";
 
 import { UserAvatar } from "@/components/user-avatar";
+import { HualongCredentialsPanel } from "@/components/setting/hualong-credentials-panel";
 import {
   LocalStorageManager,
   createLocalStorageManagerOperations,
@@ -33,6 +34,7 @@ import { SecurityTab } from "./security-tab";
 /** tab 的显示名，顺序即界面顺序 */
 const TABS: { value: ProfileTab; label: string }[] = [
   { value: "overview", label: "概览" },
+  { value: "keys", label: "Key 与模型" },
   { value: "credits", label: "积分" },
   { value: "profile", label: "资料" },
   { value: "security", label: "安全" },
@@ -115,10 +117,7 @@ function IdentityCard({ onEdit }: { onEdit: () => void }) {
   );
 }
 
-/**
- * 个人中心（设计 docs/design/个人中心）：顶部身份卡 + 概览 / 积分 / 资料 / 安全四个 tab。
- * 当前 tab 同步到 ?tab=，积分页的页码同步到 ?page=，刷新后停在原处，也能直达 /profile?tab=security。
- */
+/** 当前账号的本机作品管理，包含备份、导入与旧云端作品迁移。 */
 function LocalStoragePanel() {
   const state = useMemo(() => {
     try {
@@ -142,6 +141,10 @@ function LocalStoragePanel() {
   );
 }
 
+/**
+ * 个人中心统一管理账号资料、三类创作 Key 与计费；页签同步到 ?tab=，支持直达和刷新。
+ * Key 配置复用画布设置的面板，避免两个入口产生不同的默认值和模型清单。
+ */
 export default function ProfilePage() {
   const [params, setParams] = useSearchParams();
   const tab = parseProfileTab(params.get("tab"));
@@ -170,17 +173,32 @@ export default function ProfilePage() {
   return (
     <div className="mx-auto grid w-full max-w-260 gap-5 px-4 pt-1 pb-24 md:px-6">
       <IdentityCard onEdit={() => goTab("profile")} />
-      <Tabs value={visibleTab} onValueChange={(value) => goTab(parseProfileTab(String(value)))}>
-        <TabsList variant="line" aria-label="个人中心">
-          {visibleTabs.map((item) => (
-            <TabsTrigger key={item.value} value={item.value} className="px-3">
-              {item.value === "credits" && hualongBillingEnabled ? "计费" : item.label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
+      <Tabs
+        value={visibleTab}
+        onValueChange={(value) => goTab(parseProfileTab(String(value)))}
+        className="min-w-0"
+      >
+        <div className="min-w-0 overflow-x-auto pb-1">
+          <TabsList variant="line" aria-label="个人中心">
+            {visibleTabs.map((item) => (
+              <TabsTrigger key={item.value} value={item.value} className="px-3">
+                {item.value === "credits" && hualongBillingEnabled ? "计费" : item.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
         <TabsContent value="overview" className="pt-3">
           <OverviewTab />
           <LocalStoragePanel />
+        </TabsContent>
+        <TabsContent value="keys" className="grid gap-5 pt-3">
+          <div className="grid gap-1">
+            <h2 className="text-base font-semibold">Key 与模型</h2>
+            <p className="text-muted-foreground text-sm">
+              图片、视频和文字分别选择默认 Key。模型列表随所选 Key 更新，费用由华龙账户结算。
+            </p>
+          </div>
+          <HualongCredentialsPanel />
         </TabsContent>
         <TabsContent value="credits" className="pt-3">
           <CreditsTab />

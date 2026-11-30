@@ -617,10 +617,12 @@ export function HualongCallback() {
   const [error, setError] = useState("");
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  /** 由完成响应决定去向，刷新重试也复用，不能把普通登录误送到 Key 设置。 */
+  const [completionTarget, setCompletionTarget] = useState("/");
   const [hadSession] = useState(() => !!getToken());
 
   const restart = useCallback(() => {
-    navigate(hadSession ? "/profile" : "/login", { replace: true });
+    navigate(hadSession ? "/profile?tab=keys" : "/login", { replace: true });
   }, [hadSession, navigate]);
 
   const load = useCallback(async () => {
@@ -649,18 +651,20 @@ export function HualongCallback() {
   const confirm = async (choice: HualongKeyChoice | null, skip: boolean) => {
     if (!selection) return;
     const result = await finishHualongSelection(choice, selection.usage, skip);
+    const next = result.response.linkMode ? "/profile?tab=keys" : "/";
+    setCompletionTarget(next);
     if (result.refreshFailed) {
       setRefreshFailed(true);
       return;
     }
-    navigate("/", { replace: true });
+    navigate(next, { replace: true });
   };
 
   const retryRefresh = async () => {
     setRefreshing(true);
     try {
       if (await refreshCompletedHualongSelection(selection?.usage ?? "video")) {
-        navigate("/", { replace: true });
+        navigate(completionTarget, { replace: true });
       }
     } finally {
       setRefreshing(false);

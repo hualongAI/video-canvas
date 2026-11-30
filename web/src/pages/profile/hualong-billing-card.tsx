@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router";
 import NumberFlow from "@number-flow/react";
 import { ExternalLink, KeyRound, RefreshCw, Wallet } from "lucide-react";
 
@@ -131,9 +132,9 @@ function HualongBillingCardView({
             <p className="text-destructive text-sm">{state.error}</p>
           )}
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" disabled={binding} onClick={() => void bind()}>
+            <Button variant="outline" nativeButton={false} render={<Link to="/profile?tab=keys" />}>
               <KeyRound />
-              {binding ? "正在前往华龙…" : "更换 Key"}
+              管理 Key
             </Button>
             {state.siteUrl && (
               <Button

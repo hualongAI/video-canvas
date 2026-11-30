@@ -107,6 +107,7 @@ describe("身份卡与统计", () => {
   test("tab 参数非法时回到概览", () => {
     expect(parseProfileTab("security")).toBe("security");
     expect(parseProfileTab("credits")).toBe("credits");
+    expect(parseProfileTab("keys")).toBe("keys");
     expect(parseProfileTab("xxx")).toBe("overview");
     expect(parseProfileTab(null)).toBe("overview");
   });
@@ -114,6 +115,7 @@ describe("身份卡与统计", () => {
   test("本地登录关闭时隐藏「安全」tab，直达旧的 ?tab=security 回到概览；本地登录可用时照常", () => {
     expect(PROFILE_TABS.filter((tab) => isProfileTabVisible(tab, false))).toEqual([
       "overview",
+      "keys",
       "credits",
       "profile",
     ]);
