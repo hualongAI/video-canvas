@@ -25,12 +25,13 @@
  *
  * 用户输入（宿主按模型能力 capabilities 校验后传入）：
  *   prompt（必填）、op（t2i / i2i）、images（参考图，有则走编辑）、n 或 count、size、quality、style、aspect_ratio、resolution
- *   size 优先用用户给的；没给时有 aspect_ratio 就换算成该系列允许的最接近的 size；都没有就不发，让上游用默认。
- *   resolution 本接口没有对应概念，忽略（尺寸请用 size 或 aspect_ratio）。
+ *   size 优先用用户给的；size=custom 时用 width x height；没给时有 aspect_ratio 就换算成该系列允许的最接近的 size；
+ *   都没有就不发，让上游用默认。resolution 本接口没有对应概念，忽略。
+ *   output_format / background / output_compression / complexity / input_fidelity 仅在模型能力显式开放后才出现，按原字段转发。
+ *   mask 是模型能力显式开放的单个图片参数，只在编辑请求里作为独立 multipart 文件 mask 发送。
  * 产物：URL 或宿主保存的图片素材，URL 的 MIME 按扩展名猜。
  *
  * 刻意没做：
- *   - 遮罩图 mask、input_fidelity、background、output_format 等型号特有字段的输入；
  *   - 流式出图（stream / partial_images）。
  *
  * 未验证：
@@ -45,7 +46,7 @@ module.exports = {
     apiVersion: 1,
     key: "openai-image",
     name: "OpenAI · 图片",
-    version: "1.3.0",
+    version: "1.4.0",
     vendor: "openai",
     description: "对接 OpenAI Images API：文生图与图片编辑（同步，支持 URL 与 base64 图片）",
     auth: { type: "bearer" },
@@ -94,13 +95,13 @@ module.exports = {
     return { method: "GET", path: apiPath(ctx, "/models"), timeout: 30 };
   },
 
-  // 只导入图片类模型（dall-e- / gpt-image- / chatgpt-image-）。
+  // 模型发现不是能力发现：全部非空 ID 原样导入，是否可作为图片模型由运营能力和权限交集决定。
   parseImportResponse: function (ctx, resp, args) {
     var list = resp.body && isArray(resp.body.data) ? resp.body.data : [];
     var drafts = [];
     for (var i = 0; i < list.length; i++) {
       var id = list[i] && list[i].id;
-      if (typeof id !== "string" || id === "" || seriesOf(id) === "other") {
+      if (typeof id !== "string" || id === "") {
         continue;
       }
       drafts.push({ upstreamModel: id, kind: "image", label: id });
@@ -177,6 +178,7 @@ function buildGenerateRequest(ctx) {
   if (series === "dalle2" || series === "dalle3") {
     body.response_format = "url"; // gpt-image 系发这个字段官方会 400，所以只对 dall-e 发
   }
+  addAdvancedFields(body, input, series, false);
   return { method: "POST", path: apiPath(ctx, "/images/generations"), json: body, responseType: "image_json", timeout: 120 };
 }
 
@@ -186,12 +188,16 @@ function buildEditRequest(ctx) {
   var series = seriesOf(model);
   var prompt = requirePrompt(input, model);
   var images = refList(input.images);
+  var mask = firstString(input.mask);
 
   if (series === "dalle3") {
     throw new Error(model + " 不支持图片编辑，不能带参考图");
   }
   if (series === "dalle2" && images.length > 1) {
     throw new Error(model + " 编辑只支持 1 张参考图");
+  }
+  if (mask && (series === "dalle2" || series === "dalle3")) {
+    throw new Error(model + " 不支持遮罩编辑");
   }
 
   var fields = { model: model, prompt: prompt };
@@ -210,6 +216,7 @@ function buildEditRequest(ctx) {
   if (series === "dalle2") {
     fields.response_format = "url";
   }
+  addAdvancedFields(fields, input, series, true);
 
   // gpt-image 系固定用 image[]（可多张）；其它系列一张用 image，多张用 image[]
   var partName = series === "gpt" || images.length > 1 ? "image[]" : "image";
@@ -217,7 +224,43 @@ function buildEditRequest(ctx) {
   for (var i = 0; i < images.length; i++) {
     parts.push({ name: partName, fileRef: images[i] });
   }
+  if (mask) {
+    parts.push({ name: "mask", fileRef: mask });
+  }
   return { method: "POST", path: apiPath(ctx, "/images/edits"), multipart: { fields: fields, parts: parts }, responseType: "image_json", timeout: 120 };
+}
+
+// 型号特有字段只在模型能力显式开放后才会进入 input；这里不按模型名猜测。
+// multipart 的字段统一转字符串，JSON 请求保留 number / boolean。
+function addAdvancedFields(body, input, series, isMultipart) {
+  if (series === "dalle2" || series === "dalle3") {
+    return;
+  }
+  var outputFormat = firstString(input.output_format);
+  if (outputFormat) {
+    body.output_format = multipartValue(isMultipart, outputFormat);
+  }
+  var background = firstString(input.background);
+  if (background) {
+    body.background = multipartValue(isMultipart, background);
+  }
+  var compression = firstNumber(input.output_compression);
+  if (compression !== undefined && (outputFormat === "jpeg" || outputFormat === "webp")) {
+    body.output_compression = multipartValue(isMultipart, compression);
+  }
+  var complexity = firstString(input.complexity);
+  if (complexity) {
+    body.complexity = multipartValue(isMultipart, complexity);
+  }
+  var inputFidelity = firstString(input.input_fidelity);
+  if (inputFidelity) {
+    body.input_fidelity = multipartValue(isMultipart, inputFidelity);
+  }
+}
+
+// multipart 的 fields 统一转字符串，JSON 请求保留 number / boolean。
+function multipartValue(isMultipart, value) {
+  return isMultipart ? String(value) : value;
 }
 
 function requirePrompt(input, model) {
@@ -230,7 +273,12 @@ function requirePrompt(input, model) {
 
 // 出图张数：用户没给就不发（上游默认 1）；给了必须是 1-10 的整数，dall-e-3 只能 1。
 function imageCount(input, series, model) {
-  var n = typeof input.count === "number" ? input.count : typeof input.n === "number" ? input.n : undefined;
+  var hasCount = typeof input.count === "number";
+  var hasN = typeof input.n === "number";
+  if (hasCount && hasN) {
+    throw new Error(model + " 的 count（画布拆任务）与 n（上游张数）不能同时提交");
+  }
+  var n = hasCount ? input.count : hasN ? input.n : undefined;
   if (n === undefined) {
     return undefined;
   }
@@ -244,8 +292,12 @@ function imageCount(input, series, model) {
 // size 优先用用户给的；否则按 aspect_ratio 选该系列最接近的合法 size；都没有返回空串（不发）。
 function imageSize(series, input) {
   var size = firstString(input.size);
-  if (size) {
+  if (size && size !== "custom") {
     return size;
+  }
+  var custom = customSize(input);
+  if (custom) {
+    return custom;
   }
   var ratio = parseRatio(input.aspect_ratio);
   if (!ratio) {
@@ -263,6 +315,17 @@ function imageSize(series, input) {
     }
   }
   return best;
+}
+
+// 自定义宽高由能力校验保证为正整数；插件仍防御性检查，避免拼出 "NaNxNaN"。
+function customSize(input) {
+  var width = firstNumber(input.width);
+  var height = firstNumber(input.height);
+  if (width === undefined || height === undefined || width <= 0 || height <= 0 ||
+      width !== Math.floor(width) || height !== Math.floor(height)) {
+    return "";
+  }
+  return width + "x" + height;
 }
 
 // "16:9" -> 1.777…；不是 W:H 形式（如 adaptive）返回 0。
@@ -386,6 +449,15 @@ function firstString() {
     }
   }
   return "";
+}
+
+function firstNumber() {
+  for (var i = 0; i < arguments.length; i++) {
+    if (typeof arguments[i] === "number" && isFinite(arguments[i])) {
+      return arguments[i];
+    }
+  }
+  return undefined;
 }
 
 function isArray(v) {

@@ -160,6 +160,9 @@ describe("默认价格读写", () => {
 
   test("describeDefaultPrice", () => {
     expect(describeDefaultPrice({ billing: "per_call", unit: 4 })).toBe("4 积分 / 次");
+    expect(describeDefaultPrice({ billing: "per_call", unit: 0, external_billing: true })).toBe(
+      "外部计费（内部 0 积分）",
+    );
     expect(describeDefaultPrice({ billing: "per_second", per_second: 2 })).toBe("2 积分 / 秒");
     expect(describeDefaultPrice({ billing: "token", token: { in: 2, out: 8 } })).toContain(
       "输入 2",

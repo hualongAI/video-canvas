@@ -157,6 +157,7 @@ export const defaultPriceField = (pricing: Pricing | null) =>
 export function describeDefaultPrice(pricing: Pricing | null) {
   if (!pricing) return "-";
   if (pricing.pending) return "待定价";
+  if (pricing.external_billing) return "外部计费（内部 0 积分）";
   if (pricing.billing === "token")
     return `输入 ${pricing.token?.in ?? 0} / 输出 ${pricing.token?.out ?? 0}（积分 / 百万 Token）`;
   return pricing.billing === "per_second"

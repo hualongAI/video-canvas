@@ -15,10 +15,22 @@ export interface RefSpec {
 }
 
 /** 生成参数的取值类型 */
-export type ParamType = "enum" | "number" | "boolean";
+export type ParamType = "enum" | "number" | "boolean" | "image";
 
 /** enum 的可选值：字符串或数字 */
 export type ParamOption = string | number;
+
+/** 条件值是标量表示相等，是数组表示 one-of */
+export type ParamConditionValue = ParamOption | boolean | Array<ParamOption | boolean>;
+
+/** 当前参数只能取 allowed 中的一个值 */
+export interface ParamAllowedWhen {
+  /** 全部命中时生效；op 可引用当前生成方式 */
+  when: Record<string, ParamConditionValue>;
+  allowed: Array<ParamOption | boolean>;
+  /** 不满足时展示的明确原因 */
+  message: string;
+}
 
 /** capabilities.params 里的一个生成参数 */
 export interface ParamField {
@@ -27,6 +39,10 @@ export interface ParamField {
   label: string;
   /** true 出现在画布参数面板；false 不出现，按 default 发送 */
   open: boolean;
+  /** 控件下方的能力说明 */
+  hint?: string;
+  /** 收进高级参数区域 */
+  advanced?: boolean;
   /** enum 的可选值 */
   options?: ParamOption[];
   default?: ParamOption | boolean;
@@ -40,6 +56,17 @@ export interface ParamField {
   spec?: boolean;
   /** 生成数量：一次提交拆成 N 个任务（第三期使用） */
   fanout?: boolean;
+  /** 参数可见条件：参数名 -> 标量或 one-of 数组；op 是当前生成方式 */
+  visible_when?: Record<string, ParamConditionValue>;
+  /** number 必须是该值的整数倍 */
+  multiple_of?: number;
+  /** 与该 number 参数做像素总量、长短边比例校验 */
+  pair_with?: string;
+  min_product?: number;
+  max_product?: number;
+  max_aspect_ratio?: number;
+  /** 条件组合约束 */
+  allowed_when?: ParamAllowedWhen[];
 }
 
 /** 有序对象：键顺序就是画布参数面板的显示顺序（参数名假定为非整数） */
@@ -101,6 +128,8 @@ export interface PriceCost {
 export interface Pricing {
   /** 售价待确认，仅管理端未启用草稿使用 */
   pending?: boolean;
+  /** 实际费用由华龙等外部平台结算；只允许 per_call，内部价格必须为 0 */
+  external_billing?: boolean;
   billing: Billing;
   /** 按次：积分 / 次 */
   unit?: number;

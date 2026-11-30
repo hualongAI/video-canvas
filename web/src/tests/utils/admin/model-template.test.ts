@@ -41,9 +41,15 @@ describe("按种类预填的能力与定价", () => {
     expect(defaultCapabilities("text").vision).toBeUndefined();
   });
 
-  test("视频、图片带生成数量（fanout）参数", () => {
+  test("视频使用画布 fanout；图片使用上游 n，避免拆任务后重复计数", () => {
     expect(defaultCapabilities("video").params?.count?.fanout).toBe(true);
-    expect(defaultCapabilities("image").params?.count?.options).toEqual([1, 2, 4]);
+    expect(defaultCapabilities("image").params?.n).toMatchObject({
+      type: "number",
+      min: 1,
+      max: 10,
+      default: 1,
+    });
+    expect(defaultCapabilities("image").params?.n?.fanout).toBeUndefined();
   });
 });
 

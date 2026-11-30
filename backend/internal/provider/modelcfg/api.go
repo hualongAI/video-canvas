@@ -12,6 +12,11 @@ func ValidateInput(kind string, caps Capabilities, input map[string]any) (map[st
 // MediaRefs 按 images / videos / audios 的顺序提取任务输入里的参考素材（兼容落库后 JSON 解码出的数组形态）。
 func MediaRefs(input map[string]any) []MediaRef { return mediaRefs(input) }
 
+// MediaRefsFor 在数组参考素材之外，再提取 capabilities 中声明的 image 参数（例如编辑遮罩）。
+func MediaRefsFor(caps Capabilities, input map[string]any) []MediaRef {
+	return mediaRefsFor(caps, input)
+}
+
 // AsAssetID 把 JSON 数字、float64、json.Number、数字字符串规范成 uint64 素材 id；0、负数与非整数无效。
 // 落库的任务输入经 JSON 解码后素材 id 是 float64，使用方要先规范化再当 asset id 用。
 func AsAssetID(raw any) (uint64, bool) { return asAssetID(raw) }

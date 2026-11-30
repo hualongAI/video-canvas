@@ -75,7 +75,7 @@ meta: {
     "op": "i2v",
     "images": ["input:images.0", "input:images.1"],
     "duration": 5,
-  }, // 已按模型 capabilities 校验规范化；键是 prompt、op、运营起的生成参数名，以及参考素材数组 images / videos / audios，数组每项是文件引用字符串 "input:<数组名>.<下标>"。文本模型另有 system（固定系统提示）与 max_tokens（最大输出）
+  }, // 已按模型 capabilities 校验规范化；键是 prompt、op、运营起的生成参数名，以及参考素材数组 images / videos / audios。数组每项是 "input:<数组名>.<下标>"；capabilities 中 type=image 的单值参数（如 mask）是 "input:<参数名>"。文本模型另有 system（固定系统提示）与 max_tokens（最大输出）
   "channel": { "baseUrl": "https://...", "settings": { "region": "cn" } },
   "prepared": null, // 仅 buildSubmitRequest：准备阶段的结果
   "credentials": { "apiKey": "...", "secretKey": "..." }, // 仅当 meta.auth.type == "custom"（宿主直接提供，不再有渠道级开关）；其余情况没有这个字段。secretKey 只在渠道设置了 Secret Key 时才有
@@ -114,7 +114,7 @@ meta: {
 
 可选的 `"filed": true` 声明这个位置接受上游素材引用：素材在用户的真人库里、在任务所走的渠道下备案可用时，宿主直接替换成 `asset://<方舟素材 ID>`（不读文件），否则照常按 `as` 替换。只对 `url` / `dataUrl` 生效；目前只有方舟（豆包视频）的参考图使用，其他插件不要写。
 
-`multipart.parts[].fileRef` 是文件引用（字符串 `"input:<数组名>.<下标>"`，如 `input:images.0`），宿主流式上传文件内容；`filename` 可选。`base64` / `dataUrl` 会把文件读进内存，受 `media_inline_max_bytes`（默认 10MB）限制。引用必须指向 `ctx.input` 里已填写的参考素材；宿主校验素材归属当前任务用户。
+`multipart.parts[].fileRef` 是文件引用。数组参考素材写作 `"input:images.0"`；单值图片参数写作 `"input:mask"`。宿主流式上传文件内容；`filename` 可选。`base64` / `dataUrl` 会把文件读进内存，受 `media_inline_max_bytes`（默认 10MB）限制。引用必须指向 `ctx.input` 里已填写的参考素材；宿主校验素材归属当前任务用户。单值图片参数是否出现由模型 capability 显式声明，未上传时插件收不到该键。
 
 **宿主对请求描述的校验**（任一不通过就是 `terminal` + 插件级失败，不发请求）：
 
@@ -258,6 +258,6 @@ meta: {
 
 ## 10. 后台助手离线样例检查
 
-`admin_plugin_check` 不读取真实凭证、不下载媒体、不调用上游。`ctx_sample.input.images / audios / videos` 的非空占位值、URL 或素材 ID 会按槽位规范为 `input:images.0` 等生产钩子引用，插件在请求 JSON 中仍使用 `{__fileRef:"input:images.0",as:"url"}`。越界引用、空占位值与错误类型会被拒绝。
+`admin_plugin_check` 不读取真实凭证、不下载媒体、不调用上游。`ctx_sample.input.images / audios / videos` 的非空占位值、URL 或素材 ID 会按槽位规范为 `input:images.0` 等生产钩子引用；能力里声明的单值图片参数规范为 `input:mask`。插件在请求 JSON 中仍使用 `{__fileRef:"input:images.0",as:"url"}` 或 `{__fileRef:"input:mask",as:"url"}`。越界引用、空占位值与错误类型会被拒绝。
 
 返回的 `coverage.input_media` 是本次样例各类媒体数量，`coverage.checked_hooks` 是执行成功的钩子。`ok=false` 同时标记工具失败并保留结构化问题。`ok=true` 只证明本次代表性样例，不代表真实生成已成功；不得删除用户样例中的图片来规避失败后宣称完整通过。

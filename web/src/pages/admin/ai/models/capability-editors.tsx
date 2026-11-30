@@ -23,8 +23,8 @@ export const LIMITS = {
   refMax: [1, 50],
   refMb: [1, 500],
   promptLength: [1, 1_000_000],
-  numberValue: [1, 3600],
-  enumOptions: 20,
+  numberValue: [0, 100_000],
+  enumOptions: 64,
   fanout: [1, 8],
   contextWindow: [1, 10_000_000],
   contextOutput: [256, 1_000_000],
@@ -439,7 +439,7 @@ export function ParamRowEditor({
           onChange={(event) => onChange({ ...field, label: event.target.value })}
         />
         <code className="text-muted-foreground bg-muted rounded px-1.5 py-0.5 text-xs">{name}</code>
-        <Tag>{{ enum: "枚举", number: "数字", boolean: "开关" }[field.type]}</Tag>
+        <Tag>{{ enum: "枚举", number: "数字", boolean: "开关", image: "图片" }[field.type]}</Tag>
         {field.fanout && <Tag tone="violet">拆成 N 个任务</Tag>}
         {field.spec && <Tag tone="info">规格价格维度</Tag>}
         <label className="ml-auto flex items-center gap-1.5 text-xs">
@@ -476,6 +476,11 @@ export function ParamRowEditor({
       <div className="mt-3">
         {field.type === "enum" && <OptionsEditor name={name} field={field} onChange={onChange} />}
         {field.type === "number" && <NumberEditor field={field} onChange={onChange} />}
+        {field.type === "image" && (
+          <p className="text-muted-foreground text-xs">
+            用户上传单个图片素材；未上传时不发送。适合只在真实支持的编辑模型上开放遮罩等输入。
+          </p>
+        )}
         {field.type === "boolean" && (
           <label className="flex items-center gap-2 text-xs">
             默认开启
@@ -484,6 +489,38 @@ export function ParamRowEditor({
               checked={field.default === true}
               aria-label={`${field.label || name} 默认开启`}
               onCheckedChange={(on) => onChange({ ...field, default: on })}
+            />
+          </label>
+        )}
+      </div>
+      <div className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+        <label className="text-muted-foreground flex min-w-0 items-center gap-2 text-xs">
+          说明
+          <Input
+            aria-label={`${field.label || name}说明`}
+            className="h-8 min-w-0 text-xs"
+            value={field.hint ?? ""}
+            onChange={(event) => onChange({ ...field, hint: event.target.value || undefined })}
+          />
+        </label>
+        <label className="flex items-center gap-1.5 text-xs">
+          高级参数
+          <Switch
+            size="sm"
+            checked={!!field.advanced}
+            aria-label={`${field.label || name}收进高级参数`}
+            onCheckedChange={(advanced) => onChange({ ...field, advanced: advanced || undefined })}
+          />
+        </label>
+        {field.type === "number" && (
+          <label className="flex items-center gap-1.5 text-xs">
+            整数倍
+            <IntInput
+              label={`${field.label || name}整数倍`}
+              value={field.multiple_of}
+              range={[0, LIMITS.numberValue[1]]}
+              className="w-20"
+              onChange={(multiple_of) => onChange({ ...field, multiple_of })}
             />
           </label>
         )}

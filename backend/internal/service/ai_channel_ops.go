@@ -160,12 +160,11 @@ func (s *AIChannelService) UpstreamLimits(ctx context.Context, key, modelID stri
 // ImportModels 把所选的上游模型导入成“待配置”模型：未启用、没有选协议，能力和协议由运营之后在模型里选。
 // 渠道下已有的同名上游模型跳过（不重复导入）。ids 为空或超过上限返回 ErrInvalidParams；渠道不存在返回 ErrChannelNotFound。
 func (s *AIChannelService) ImportModels(ctx context.Context, actorID uint64, key string, ids []string) (*ImportModelsResult, error) {
-	// 1. 参数：去空白与重复，数量限制
+	// 1. 参数：精确去重并保留大小写与空格；纯空白不算模型 ID
 	clean := make([]string, 0, len(ids))
 	seen := map[string]bool{}
 	for _, id := range ids {
-		id = strings.TrimSpace(id)
-		if id != "" && !seen[id] {
+		if strings.TrimSpace(id) != "" && !seen[id] {
 			seen[id] = true
 			clean = append(clean, id)
 		}

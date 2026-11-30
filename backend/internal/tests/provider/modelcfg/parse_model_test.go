@@ -299,7 +299,7 @@ func TestParseModel_能力规则(t *testing.T) {
 		{"enum 默认值不在可选值内", func(m map[string]any) { mcParam(m, "resolution")["default"] = "4K" }, "capabilities.params.resolution.default", "可选值之一"},
 		{"enum 没有默认值", func(m map[string]any) { delete(mcParam(m, "resolution"), "default") }, "capabilities.params.resolution.default", "默认值"},
 		{"number 缺 min / max", func(m map[string]any) { delete(mcParam(m, "duration"), "max") }, "capabilities.params.duration", "min"},
-		{"number 最大值超过 3600", func(m map[string]any) { mcParam(m, "duration")["max"] = 3601 }, "capabilities.params.duration.min", "3600"},
+		{"number 最大值超过固定上限", func(m map[string]any) { mcParam(m, "duration")["max"] = 100001 }, "capabilities.params.duration.min", "100000"},
 		{"number 最小值大于最大值", func(m map[string]any) { mcParam(m, "duration")["min"] = 20 }, "capabilities.params.duration.min", ""},
 		{"number 默认值超出范围", func(m map[string]any) { mcParam(m, "duration")["default"] = 13 }, "capabilities.params.duration.default", "4 – 12"},
 		{"number 默认值不是步长整数倍", func(m map[string]any) {
@@ -325,6 +325,33 @@ func TestParseModel_能力规则(t *testing.T) {
 				mcParams(m)[n] = map[string]any{"type": "enum", "label": "数量", "open": true, "options": []any{1, 2}, "default": 1, "fanout": true}
 			}
 		}, "capabilities.params", "至多一个"},
+		{"图片模型 n 与 fanout 不能叠加", func(m map[string]any) {
+			m["kind"] = "image"
+			mcCaps(m)["ops"] = []any{"t2i"}
+			mcParams(m)["n"] = map[string]any{"type": "number", "label": "数量", "open": true, "min": 1, "max": 10, "default": 1}
+			mcParams(m)["count"] = map[string]any{"type": "enum", "label": "拆分", "open": true, "options": []any{1, 2}, "default": 1, "fanout": true}
+		}, "capabilities.params", "n 与画布 fanout"},
+		{"图片跨字段约束的配对参数必须存在", func(m map[string]any) {
+			mcParams(m)["width"] = map[string]any{
+				"type": "number", "label": "宽度", "open": true,
+				"min": 1, "max": 3840, "default": 1024,
+				"pair_with": "height", "min_product": 655360,
+			}
+		}, "capabilities.params.width.pair_with", "不存在"},
+		{"参数可见条件引用的参数必须存在", func(m map[string]any) {
+			mcParam(m, "duration")["visible_when"] = map[string]any{"size": "custom"}
+		}, "capabilities.params.duration.visible_when.size", "不存在"},
+		{"像素总量上下限不能颠倒", func(m map[string]any) {
+			mcParams(m)["height"] = map[string]any{
+				"type": "number", "label": "高度", "open": true,
+				"min": 1, "max": 3840, "default": 1024,
+			}
+			mcParams(m)["width"] = map[string]any{
+				"type": "number", "label": "宽度", "open": true,
+				"min": 1, "max": 3840, "default": 1024,
+				"pair_with": "height", "min_product": 8000000, "max_product": 600000,
+			}
+		}, "capabilities.params.width", "min_product"},
 		// —— 文本上下文 ——
 		{"文本模型缺 context", func(m map[string]any) { mcAsText(m); delete(mcCaps(m), "context") }, "capabilities.context", "必须设置"},
 		{"最大输出不小于窗口", func(m map[string]any) {

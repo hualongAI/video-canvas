@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -119,7 +120,106 @@ func inputParams(c Capabilities, in, out map[string]any) []FieldError {
 		}
 		out[e.Name] = v
 	}
+	errs = append(errs, inputParamConstraints(c.Params, out)...)
 	return errs
+}
+
+func inputParamConstraints(params ParamSet, out map[string]any) []FieldError {
+	var errs []FieldError
+	for _, e := range params {
+		f := e.ParamField
+		value, exists := out[e.Name]
+		if !exists {
+			continue
+		}
+		if f.MultipleOf != nil {
+			if n, ok := asNumber(value); ok && int(n)%*f.MultipleOf != 0 {
+				errs = append(errs, FieldError{Field: e.Name, Message: fmt.Sprintf("%s 必须是 %d 的倍数", e.label(e.Name), *f.MultipleOf)})
+			}
+		}
+		if f.PairWith != "" {
+			other, ok := out[f.PairWith]
+			if ok {
+				errs = append(errs, validatePairedParam(e.Name, f, value, other)...)
+			}
+		}
+		for _, rule := range f.AllowedWhen {
+			if conditionMatches(out, rule.When) && !valueIn(rule.Allowed, value) {
+				errs = append(errs, FieldError{Field: e.Name, Message: e.label(e.Name) + " " + rule.Message})
+			}
+		}
+	}
+	return errs
+}
+
+func validatePairedParam(name string, f ParamField, raw, rawOther any) []FieldError {
+	a, okA := asNumber(raw)
+	b, okB := asNumber(rawOther)
+	if !okA || !okB || a <= 0 || b <= 0 {
+		return nil
+	}
+	product := a * b
+	var errs []FieldError
+	if f.MinProduct != nil && product < float64(*f.MinProduct) {
+		errs = append(errs, FieldError{Field: name, Message: fmt.Sprintf("%s 与配对参数的像素总量不能少于 %d", paramFieldLabel(f, name), *f.MinProduct)})
+	}
+	if f.MaxProduct != nil && product > float64(*f.MaxProduct) {
+		errs = append(errs, FieldError{Field: name, Message: fmt.Sprintf("%s 与配对参数的像素总量不能超过 %d", paramFieldLabel(f, name), *f.MaxProduct)})
+	}
+	if f.MaxAspectRatio != nil {
+		long, short := math.Max(a, b), math.Min(a, b)
+		if long/short > *f.MaxAspectRatio+1e-9 {
+			errs = append(errs, FieldError{Field: name, Message: fmt.Sprintf("%s 与配对参数的长短边比例不能超过 %g", paramFieldLabel(f, name), *f.MaxAspectRatio)})
+		}
+	}
+	return errs
+}
+
+func paramFieldLabel(f ParamField, fallback string) string {
+	if f.Label != "" {
+		return f.Label
+	}
+	return fallback
+}
+
+func conditionMatches(values, cond map[string]any) bool {
+	for key, want := range cond {
+		got, ok := values[key]
+		if !ok || !conditionValueMatches(want, got) {
+			return false
+		}
+	}
+	return true
+}
+
+func conditionValueMatches(want, got any) bool {
+	if list, ok := want.([]any); ok {
+		for _, item := range list {
+			if valuesEqual(item, got) {
+				return true
+			}
+		}
+		return false
+	}
+	return valuesEqual(want, got)
+}
+
+func valueIn(list []any, got any) bool {
+	for _, item := range list {
+		if valuesEqual(item, got) {
+			return true
+		}
+	}
+	return false
+}
+
+func valuesEqual(a, b any) bool {
+	if an, ok := asNumber(a); ok {
+		if bn, ok := asNumber(b); ok {
+			return an == bn
+		}
+	}
+	return reflect.DeepEqual(a, b)
 }
 
 // inputRefs 校验参考素材：按生成方式与 refs 开关过滤，检查数量；不要求一定有素材（上游节点可能还没出图）。
@@ -207,6 +307,11 @@ func normalizeParam(f ParamField, raw any) (any, string) {
 		return normalizeNumberParam(f, raw)
 	case ParamBoolean:
 		return normalizeBoolParam(raw)
+	case ParamImage:
+		if id, ok := asAssetID(raw); ok {
+			return id, ""
+		}
+		return nil, "必须是有效的图片素材 ID"
 	}
 	return nil, "的类型不受支持"
 }
@@ -267,14 +372,20 @@ func asNumber(raw any) (float64, bool) {
 
 // MediaRef 是任务输入里的一个参考素材：Key 是 images / videos / audios，Index 是它在数组里的下标。
 type MediaRef struct {
-	Key   string
-	Kind  string // image / video / audio
-	Index int
-	ID    uint64
+	Key    string
+	Kind   string // image / video / audio
+	Index  int
+	ID     uint64
+	Single bool
 }
 
 // Ref 返回插件里使用的文件引用名，如 "images.0"（完整引用写作 input:images.0）。
-func (r MediaRef) Ref() string { return r.Key + "." + strconv.Itoa(r.Index) }
+func (r MediaRef) Ref() string {
+	if r.Single {
+		return r.Key
+	}
+	return r.Key + "." + strconv.Itoa(r.Index)
+}
 
 // mediaRefs 按 images / videos / audios 的顺序提取任务输入里的参考素材。
 // 数组元素可以是 uint64、数字、json.Number 或数字字符串（落库后的任务输入经 JSON 解码，素材 id 是字符串或 float64）；
@@ -302,6 +413,20 @@ func mediaRefs(in map[string]any) []MediaRef {
 		}
 	}
 	return out
+}
+
+// mediaRefsFor 在参考素材数组之外，再加入 capabilities 显式声明的 image 参数（如 mask）。
+func mediaRefsFor(c Capabilities, in map[string]any) []MediaRef {
+	refs := mediaRefs(in)
+	for _, e := range c.Params {
+		if e.Type != ParamImage {
+			continue
+		}
+		if id, ok := asAssetID(in[e.Name]); ok {
+			refs = append(refs, MediaRef{Key: e.Name, Kind: "image", ID: id, Single: true})
+		}
+	}
+	return refs
 }
 
 // asAssetID 把 JSON 数字、float64、json.Number、数字字符串规范成 uint64 素材 id；0 与负数无效。

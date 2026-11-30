@@ -1,6 +1,7 @@
 import type {
   Capabilities,
   GenerationOp,
+  ParamConditionValue,
   ParamField,
   ParamOption,
   PromptFormat,
@@ -463,6 +464,35 @@ export function effectiveValue(field: ParamField, params: Record<string, unknown
   return value === undefined ? field.default : value;
 }
 
+/** 条件参数取当前值；没有显式值时用能力里的默认值。 */
+export function paramConditionValue(
+  caps: Capabilities,
+  params: Record<string, unknown>,
+  name: string,
+  op?: GenerationOp,
+) {
+  if (name === "op") return op ?? params.op;
+  return params[name] ?? caps.params?.[name]?.default;
+}
+
+/** 条件值是标量表示相等，是数组表示 one-of。 */
+export function paramConditionMatches(expected: ParamConditionValue, actual: unknown): boolean {
+  const values = Array.isArray(expected) ? expected : [expected];
+  return values.some((value) => String(value) === String(actual));
+}
+
+/** 参数只在全部声明条件命中时显示和提交；未声明时始终有效。 */
+export function paramVisible(
+  caps: Capabilities,
+  field: ParamEntry,
+  params: Record<string, unknown>,
+  op?: GenerationOp,
+): boolean {
+  return Object.entries(field.visible_when ?? {}).every(([name, expected]) =>
+    paramConditionMatches(expected, paramConditionValue(caps, params, name, op)),
+  );
+}
+
 /** 在 enum 的可选值里找 value（数字与字符串写法互认），找不到返回 undefined */
 export const matchOption = (field: ParamField, value: unknown): ParamOption | undefined =>
   field.options?.find((option) => String(option) === String(value));
@@ -518,6 +548,10 @@ function checkParam(field: ParamField, value: unknown): { value: unknown } | { e
       if (field.max !== undefined && n > field.max)
         return { error: `${field.label}不能大于 ${field.max}` };
       return { value: n };
+    }
+    case "image": {
+      const assetID = toAssetNumber(value);
+      return assetID === null ? { error: `请选择有效的${field.label}` } : { value: assetID };
     }
     default:
       return { value: value === true || value === "true" };
@@ -738,10 +772,11 @@ export function buildTaskInput(
 
   // 生成参数：只提交开放给用户的
   for (const field of openParams(caps)) {
+    if (!paramVisible(caps, field, params, op)) continue;
     const value = effectiveValue(field, params, field.name);
     if (isEmptyValue(value)) {
-      if (field.type !== "boolean") errors[field.name] = `请填写${field.label}`;
-      else input[field.name] = false;
+      if (field.type === "boolean") input[field.name] = false;
+      else if (field.type !== "image") errors[field.name] = `请填写${field.label}`;
       continue;
     }
     const checked = checkParam(field, value);

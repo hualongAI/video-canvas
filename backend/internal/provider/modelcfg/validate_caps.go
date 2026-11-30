@@ -5,6 +5,7 @@
 package modelcfg
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -18,8 +19,9 @@ const (
 	maxRefMB        = 500
 	maxPromptLength = 1_000_000
 	maxParams       = 20
-	maxEnumOptions  = 20
-	maxNumberValue  = 3600
+	maxEnumOptions  = 64
+	maxNumberValue  = 100_000
+	maxProductValue = 100_000_000
 	maxFanout       = 8
 	maxContextWin   = 10_000_000
 	minContextOut   = 256
@@ -49,7 +51,7 @@ func validateCapabilities(kind string, c *Capabilities, issues *[]Issue) {
 		add("video", "只有 Agent 模型可以声明 video（能看视频）")
 	}
 	validatePromptFormat(kind, c.PromptFormat, add)
-	validateParams(c.Params, add)
+	validateParams(kind, c.Params, add)
 	validateContext(kind, c, add)
 }
 
@@ -131,21 +133,29 @@ func validateRefSpec(kind, refKind string, spec RefSpec, add func(path, msg stri
 	}
 }
 
-func validateParams(params ParamSet, add func(path, msg string)) {
+func validateParams(kind string, params ParamSet, add func(path, msg string)) {
 	if len(params) > maxParams {
 		add("params", fmt.Sprintf("最多 %d 个生成参数", maxParams))
 	}
 	seen := map[string]bool{}
+	byName := map[string]ParamField{}
 	fanouts := 0
+	upstreamN := false
 	for _, e := range params {
 		validateParamName(e.Name, seen, add)
 		seen[e.Name] = true
+		byName[e.Name] = e.ParamField
+		upstreamN = upstreamN || e.Name == "n"
 		if validateParam("params."+e.Name, e.ParamField, add) && e.Fanout {
 			fanouts++
 		}
 	}
+	validateParamDependencies(params, byName, add)
 	if fanouts > 1 {
 		add("params", "生成数量（fanout）参数至多一个")
+	}
+	if kind == KindImage && upstreamN && fanouts > 0 {
+		add("params", "图片模型的 n 与画布 fanout 不能同时存在，否则会一层拆任务、一层再乘上游 n")
 	}
 }
 
@@ -173,8 +183,10 @@ func validateParam(base string, f ParamField, add func(path, msg string)) bool {
 		validateNumberParam(base, f, add)
 	case ParamBoolean:
 		validateBoolParam(base, f, add)
+	case ParamImage:
+		validateImageParam(base, f, add)
 	default:
-		add(base+".type", oneOfMsg([]string{ParamEnum, ParamNumber, ParamBoolean}))
+		add(base+".type", oneOfMsg([]string{ParamEnum, ParamNumber, ParamBoolean, ParamImage}))
 		return false
 	}
 	if f.Type != ParamEnum && len(f.Options) > 0 {
@@ -183,16 +195,159 @@ func validateParam(base string, f ParamField, add func(path, msg string)) bool {
 	if f.Type != ParamNumber && (f.Min != nil || f.Max != nil || f.Step != nil) {
 		add(base, "min / max / step 只属于 number 参数")
 	}
+	if f.Type != ParamNumber && (f.MultipleOf != nil || f.PairWith != "" || f.MinProduct != nil || f.MaxProduct != nil || f.MaxAspectRatio != nil) {
+		add(base, "multiple_of / pair_with / 像素与比例约束只属于 number 参数")
+	}
 	if f.Spec && f.Type == ParamNumber {
 		add(base+".spec", "number 参数不能作为规格价格维度（时长对价格的影响用按秒计费表达）")
+	}
+	if f.Spec && f.Type == ParamImage {
+		add(base+".spec", "image 参数不能作为规格价格维度")
 	}
 	if f.Fanout {
 		validateFanout(base, f, add)
 	}
-	if !f.Open && f.Default == nil {
+	if f.Type == ParamImage && f.Fanout {
+		add(base+".fanout", "image 参数不能作为生成数量")
+	}
+	if !f.Open && f.Default == nil && f.Type != ParamImage {
 		add(base+".default", "不开放给用户的参数必须有默认值")
 	}
+	validateParamConstraints(base, f, add)
 	return true
+}
+
+func validateImageParam(base string, f ParamField, add func(path, msg string)) {
+	if f.Default != nil {
+		add(base+".default", "image 参数没有默认值，未上传时不发送")
+	}
+	if len(f.Options) > 0 {
+		add(base+".options", "image 参数没有可选值")
+	}
+}
+
+func validateParamConstraints(base string, f ParamField, add func(path, msg string)) {
+	validateParamNumberConstraints(base, f, add)
+	validateParamConditionConstraints(base, f, add)
+}
+
+func validateParamNumberConstraints(base string, f ParamField, add func(path, msg string)) {
+	if f.MultipleOf != nil && (*f.MultipleOf < 1 || *f.MultipleOf > maxNumberValue) {
+		add(base+".multiple_of", fmt.Sprintf("必须在 1 – %d 之间", maxNumberValue))
+	}
+	if f.PairWith != "" && f.PairWith == strings.TrimPrefix(base, "params.") {
+		add(base+".pair_with", "不能指向自身")
+	}
+	if f.MinProduct != nil && (*f.MinProduct < 1 || *f.MinProduct > maxProductValue) {
+		add(base+".min_product", fmt.Sprintf("必须在 1 – %d 之间", maxProductValue))
+	}
+	if f.MaxProduct != nil && (*f.MaxProduct < 1 || *f.MaxProduct > maxProductValue) {
+		add(base+".max_product", fmt.Sprintf("必须在 1 – %d 之间", maxProductValue))
+	}
+	if f.MinProduct != nil && f.MaxProduct != nil && *f.MinProduct > *f.MaxProduct {
+		add(base, "min_product 不能大于 max_product")
+	}
+	if f.MaxAspectRatio != nil && (*f.MaxAspectRatio <= 1 || *f.MaxAspectRatio > 100) {
+		add(base+".max_aspect_ratio", "必须大于 1 且不超过 100")
+	}
+	if (f.MinProduct != nil || f.MaxProduct != nil || f.MaxAspectRatio != nil) && f.PairWith == "" {
+		add(base+".pair_with", "配置像素总量或比例约束时必须指定配对参数")
+	}
+}
+
+func validateParamConditionConstraints(base string, f ParamField, add func(path, msg string)) {
+	validateConditionMap(base+".visible_when", f.VisibleWhen, add, false)
+	for i, rule := range f.AllowedWhen {
+		path := fmt.Sprintf("%s.allowed_when[%d]", base, i)
+		validateConditionMap(path+".when", rule.When, add, true)
+		validateAllowedValues(path+".allowed", rule.Allowed, add)
+		if strings.TrimSpace(rule.Message) == "" {
+			add(path+".message", "不能为空，用户需要知道组合约束")
+		}
+	}
+}
+
+func validateAllowedValues(path string, values []any, add func(path, msg string)) {
+	if len(values) == 0 {
+		add(path, "至少一个允许值")
+		return
+	}
+	for i, value := range values {
+		if !validConditionScalar(value) {
+			add(fmt.Sprintf("%s[%d]", path, i), "必须是字符串、数字或布尔")
+		}
+	}
+}
+
+func validateConditionMap(path string, cond map[string]any, add func(path, msg string), required bool) {
+	if len(cond) == 0 {
+		if required {
+			add(path, "不能为空")
+		}
+		return
+	}
+	for key, raw := range cond {
+		if strings.TrimSpace(key) == "" {
+			add(path, "条件参数名不能为空")
+			continue
+		}
+		if !validConditionValue(raw) {
+			add(path+"."+key, "必须是字符串、数字、布尔，或它们的非空数组")
+		}
+	}
+}
+
+func validConditionValue(raw any) bool {
+	if arr, ok := raw.([]any); ok {
+		if len(arr) == 0 {
+			return false
+		}
+		for _, value := range arr {
+			if !validConditionScalar(value) {
+				return false
+			}
+		}
+		return true
+	}
+	return validConditionScalar(raw)
+}
+
+func validConditionScalar(raw any) bool {
+	switch raw.(type) {
+	case string, bool, json.Number, float64:
+		return true
+	default:
+		return false
+	}
+}
+
+func validateParamDependencies(params ParamSet, byName map[string]ParamField, add func(path, msg string)) {
+	for _, e := range params {
+		if e.PairWith != "" {
+			other, ok := byName[e.PairWith]
+			switch {
+			case !ok:
+				add("params."+e.Name+".pair_with", "配对参数不存在")
+			case e.Type != ParamNumber || other.Type != ParamNumber:
+				add("params."+e.Name+".pair_with", "配对参数必须也是 number")
+			}
+		}
+		validateConditionReferences("params."+e.Name+".visible_when", e.VisibleWhen, byName, add)
+		for i, rule := range e.AllowedWhen {
+			validateConditionReferences(fmt.Sprintf("params.%s.allowed_when[%d].when", e.Name, i), rule.When, byName, add)
+		}
+	}
+}
+
+func validateConditionReferences(path string, cond map[string]any, byName map[string]ParamField, add func(path, msg string)) {
+	for key := range cond {
+		if key == "op" {
+			continue
+		}
+		if _, ok := byName[key]; !ok {
+			add(path+"."+key, "引用的参数不存在")
+		}
+	}
 }
 
 func validateEnumParam(base string, f ParamField, add func(path, msg string)) {
@@ -230,8 +385,8 @@ func validateNumberParam(base string, f ParamField, add func(path, msg string)) 
 	if f.Step != nil {
 		step = *f.Step
 	}
-	rangeMsg := fmt.Sprintf("允许范围 1 ≤ 最小 ≤ 默认 ≤ 最大 ≤ %d", maxNumberValue)
-	if lo < 1 || hi > maxNumberValue || lo > hi {
+	rangeMsg := fmt.Sprintf("允许范围 0 ≤ 最小 ≤ 默认 ≤ 最大 ≤ %d", maxNumberValue)
+	if lo < 0 || hi > maxNumberValue || lo > hi {
 		add(base+".min", rangeMsg)
 	}
 	if step < 1 {

@@ -58,7 +58,7 @@ func (o *operation) setInput(input map[string]any) {
 		return
 	}
 	// 任务输入是落库 JSON 解码来的，素材 id 是字符串或 float64，MediaRefs 已兼容
-	for _, r := range modelcfg.MediaRefs(input) {
+	for _, r := range modelcfg.MediaRefsFor(o.model.Capabilities, input) {
 		o.media[r.Ref()] = r.ID
 	}
 }
@@ -213,7 +213,12 @@ func (o *operation) buildCtx(ctx context.Context) (*hookCtx, error) {
 		in[k] = v
 	}
 	refs := map[string][]string{}
-	for _, r := range modelcfg.MediaRefs(o.input) {
+	singles := map[string]string{}
+	for _, r := range modelcfg.MediaRefsFor(o.model.Capabilities, o.input) {
+		if r.Single {
+			singles[r.Key] = fileRefPrefix + r.Ref()
+			continue
+		}
 		refs[r.Key] = append(refs[r.Key], fileRefPrefix+r.Ref())
 	}
 	for _, m := range modelcfg.MediaKinds {
@@ -222,6 +227,9 @@ func (o *operation) buildCtx(ctx context.Context) (*hookCtx, error) {
 		} else {
 			delete(in, m.Key)
 		}
+	}
+	for key, ref := range singles {
+		in[key] = ref
 	}
 	raw, err := json.Marshal(in)
 	if err != nil {

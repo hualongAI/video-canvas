@@ -352,7 +352,7 @@ func (s *GenerationTaskService) snapshotFor(ctx context.Context, req *model.Crea
 // next_poll_at = 现在；pending 阶段的 deadline 就是排队的上限（queueWait，系统设置里的排队超时），
 // 任务拿到名额之后会按模型配置的超时（缺省 30 分钟）从那一刻重新计算（见 AcquireSlot）。
 func (s *GenerationTaskService) fillTask(task *model.GenerationTask, snap *provider.Snapshot, input map[string]any, queueWait time.Duration) error {
-	inputJSON, err := json.Marshal(s.storedInput(input))
+	inputJSON, err := json.Marshal(s.storedInput(snap.Model.Capabilities, input))
 	if err != nil {
 		return err
 	}
@@ -536,7 +536,7 @@ func (s *GenerationTaskService) prepareInput(ctx context.Context, userID uint64,
 	// 3. 逐个校验参考素材：不存在 / 不属于自己统一按“素材不存在”处理，避免暴露别人的素材；
 	//    素材种类必须与数组一致（images 里不能放视频），单个大小不能超过 refs.<种类>.max_mb
 	var assetErrs []modelcfg.FieldError
-	for _, ref := range modelcfg.MediaRefs(input) {
+	for _, ref := range modelcfg.MediaRefsFor(caps, input) {
 		fe, err := s.checkAsset(ctx, userID, caps, ref)
 		if err != nil {
 			return nil, err
@@ -553,17 +553,22 @@ func (s *GenerationTaskService) prepareInput(ctx context.Context, userID uint64,
 
 // storedInput 返回落库用的输入：参考素材数组里的素材 id 存成十进制字符串。
 // 素材 id 存成 JSON 数字，worker 读出来会变成 float64，超过 2^53 就会丢精度；字符串没有这个问题。
-func (s *GenerationTaskService) storedInput(input map[string]any) map[string]any {
+func (s *GenerationTaskService) storedInput(caps modelcfg.Capabilities, input map[string]any) map[string]any {
 	out := make(map[string]any, len(input))
 	for k, v := range input {
 		out[k] = v
+	}
+	for _, r := range modelcfg.MediaRefsFor(caps, input) {
+		if r.Single {
+			out[r.Key] = strconv.FormatUint(r.ID, 10)
+		}
 	}
 	for _, m := range modelcfg.MediaKinds {
 		if _, ok := input[m.Key]; !ok {
 			continue
 		}
 		var ids []string
-		for _, r := range modelcfg.MediaRefs(input) {
+		for _, r := range modelcfg.MediaRefsFor(caps, input) {
 			if r.Key == m.Key {
 				ids = append(ids, strconv.FormatUint(r.ID, 10))
 			}

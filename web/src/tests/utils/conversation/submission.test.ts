@@ -38,14 +38,14 @@ describe("evaluateSend：能不能发、为什么、花多少积分", () => {
     expect(state.creditsEach).toBe(3);
     expect(state.creditsTotal).toBe(3);
     expect(state.input.prompt).toBe("雨夜的城市");
-    expect(state.input.aspect_ratio).toBe("1:1");
+    expect(state.input.size).toBe("1024x1024");
   });
 
-  test("生成数量是模型参数：数量 × 单价，count 与 input 里的数量一致", () => {
-    const state = evaluateSend({ ...base, params: { count: 4 } });
-    expect(state.count).toBe(4);
-    expect(state.creditsTotal).toBe(12);
-    expect(state.input.count).toBe(4);
+  test("图片上游 n 不拆任务：n 原样进 input，一次请求只计 1 个任务的价格", () => {
+    const state = evaluateSend({ ...base, params: { n: 4 } });
+    expect(state.count).toBe(1);
+    expect(state.creditsTotal).toBe(3);
+    expect(state.input.n).toBe(4);
   });
 
   test("按秒计费的视频：单价随时长变化", () => {
@@ -77,7 +77,13 @@ describe("evaluateSend：能不能发、为什么、花多少积分", () => {
   });
 
   test("余额不足：禁止发送并写明需要和可用", () => {
-    const state = evaluateSend({ ...base, params: { count: 4 }, available: 5 });
+    const fanoutModel = { ...model("video"), pricing: { billing: "per_call", unit: 3 } as Pricing };
+    const state = evaluateSend({
+      ...base,
+      model: fanoutModel,
+      params: { count: 4 },
+      available: 5,
+    });
     expect(state.canSend).toBe(false);
     expect(state.hint).toBe("余额不足（需 12，可用 5）");
     expect(state.tone).toBe("bad");

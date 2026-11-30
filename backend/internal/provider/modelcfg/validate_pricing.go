@@ -18,19 +18,34 @@ func validatePricing(kind string, c *Capabilities, p *Pricing, enabled bool, iss
 	if p.Pending {
 		validatePendingPricing(p, enabled, add)
 	}
+	if p.ExternalBilling && p.Pending {
+		add("external_billing", "外部计费模型不能同时标记售价待确认")
+	}
 	if kind == KindAgent && p.Billing != BillingToken {
 		add("billing", "Agent 模型只能按 Token 计费")
 		return
 	}
 	switch p.Billing {
 	case BillingPerCall:
-		checkPrice("unit", p.Unit, !p.Pending, add)
+		if p.ExternalBilling {
+			validateExternalPricing(p, add)
+		} else {
+			checkPrice("unit", p.Unit, !p.Pending, add)
+		}
 	case BillingPerSecond:
+		if p.ExternalBilling {
+			add("external_billing", "外部计费只支持 per_call")
+			return
+		}
 		if f, ok := c.Params.Get(DurationParam); !ok || f.Type != ParamNumber {
 			add("billing", "按秒计费需要一个名为 duration 的数字参数（视频时长）")
 		}
 		checkPrice("per_second", p.PerSecond, !p.Pending, add)
 	case BillingToken:
+		if p.ExternalBilling {
+			add("external_billing", "外部计费只支持 per_call")
+			return
+		}
 		validateTokenPricing(kind, p, add)
 	default:
 		add("billing", oneOfMsg(Billings))
@@ -43,6 +58,19 @@ func validatePricing(kind string, c *Capabilities, p *Pricing, enabled bool, iss
 		}
 	}
 	validateCost(p.Billing, p.Cost, "cost", add)
+}
+
+// validateExternalPricing 校验外部平台结算的零内部报价：不能夹带内部售价、规格价或成本。
+func validateExternalPricing(p *Pricing, add func(string, string)) {
+	if p.Unit != 0 {
+		add("unit", "外部计费的内部报价必须为 0")
+	}
+	if len(p.Tiers) > 0 {
+		add("tiers", "外部计费不支持内部规格价格")
+	}
+	if p.Cost != nil && p.Cost.On {
+		add("cost", "外部计费不能填写内部成本")
+	}
 }
 
 // validatePendingPricing 未知售价使用明确状态，不能同时夹带占位售价或被启用。

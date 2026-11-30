@@ -47,18 +47,50 @@ func object(desc string, props obj, required ...string) obj {
 // paramFieldSchema 是 capabilities.params 里单个生成参数的 Schema。
 func paramFieldSchema() obj {
 	return object("生成参数", obj{
-		"type":    enum("参数类型", ParamEnum, ParamNumber, ParamBoolean),
-		"label":   str("画布参数面板里的控件标题"),
-		"open":    boolean("是否开放给用户：true 出现在画布参数面板，false 不出现、按 default 发送"),
-		"options": obj{"type": "array", "maxItems": maxEnumOptions, "description": "enum 的可选值（字符串或数字）", "items": obj{"type": []string{"string", "number"}}},
-		"default": obj{"description": "默认值，类型需与参数类型一致；enum 的默认值必须在 options 里"},
-		"min":     obj{"type": "integer", "minimum": 1, "maximum": maxNumberValue, "description": "number 的最小值（画布滑块范围）"},
-		"max":     obj{"type": "integer", "minimum": 1, "maximum": maxNumberValue, "description": "number 的最大值"},
-		"step":    obj{"type": "integer", "minimum": 1, "description": "number 的步长，省略按 1"},
-		"unit":    str("展示用的单位，如 秒"),
-		"spec":    boolean("可作为规格价格的条件维度（enum / boolean）"),
-		"fanout":  boolean("生成数量：一次提交拆成 N 个任务（enum，取值为 1 – 8 的整数，至多一个）"),
+		"type":             enum("参数类型；image 表示单个图片素材，未上传时不发送", ParamEnum, ParamNumber, ParamBoolean, ParamImage),
+		"label":            str("画布参数面板里的控件标题"),
+		"open":             boolean("是否开放给用户：true 出现在画布参数面板，false 不出现、按 default 发送"),
+		"hint":             str("控件下方的能力说明，可省略"),
+		"advanced":         boolean("true 时收进高级参数区域"),
+		"options":          obj{"type": "array", "maxItems": maxEnumOptions, "description": "enum 的可选值（字符串或数字）", "items": obj{"type": []string{"string", "number"}}},
+		"default":          obj{"description": "默认值，类型需与参数类型一致；enum 的默认值必须在 options 里"},
+		"min":              obj{"type": "integer", "minimum": 0, "maximum": maxNumberValue, "description": "number 的最小值（画布滑块范围）"},
+		"max":              obj{"type": "integer", "minimum": 1, "maximum": maxNumberValue, "description": "number 的最大值"},
+		"step":             obj{"type": "integer", "minimum": 1, "description": "number 的步长，省略按 1"},
+		"unit":             str("展示用的单位，如 秒"),
+		"spec":             boolean("可作为规格价格的条件维度（enum / boolean）"),
+		"fanout":           boolean("生成数量：一次提交拆成 N 个任务（enum，取值为 1 – 8 的整数，至多一个）"),
+		"visible_when":     conditionSchema("参数可见条件：参数名 -> 标量或 one-of 数组。op 可引用当前生成方式"),
+		"multiple_of":      obj{"type": "integer", "minimum": 1, "maximum": maxNumberValue, "description": "number 必须是该值的整数倍"},
+		"pair_with":        str("跨字段校验的配对 number 参数名"),
+		"min_product":      obj{"type": "integer", "minimum": 1, "maximum": maxProductValue, "description": "与配对参数的乘积下限（如图片总像素）"},
+		"max_product":      obj{"type": "integer", "minimum": 1, "maximum": maxProductValue, "description": "与配对参数的乘积上限（如图片总像素）"},
+		"max_aspect_ratio": obj{"type": "number", "exclusiveMinimum": 1, "maximum": 100, "description": "与配对参数长边 / 短边的最大比例"},
+		"allowed_when": obj{
+			"type": "array", "description": "条件命中时当前参数只能取 allowed 中的值",
+			"items": object("一条组合约束", obj{
+				"when":    conditionSchema("条件参数名 -> 标量或 one-of 数组"),
+				"allowed": obj{"type": "array", "minItems": 1, "description": "允许的当前参数值", "items": scalarSchema()},
+				"message": str("约束不满足时展示的明确原因"),
+			}, "when", "allowed", "message"),
+		},
 	}, "type", "label")
+}
+
+func conditionSchema(desc string) obj {
+	return obj{
+		"type": "object", "minProperties": 1, "description": desc,
+		"additionalProperties": obj{
+			"oneOf": []any{
+				scalarSchema(),
+				obj{"type": "array", "minItems": 1, "items": scalarSchema()},
+			},
+		},
+	}
+}
+
+func scalarSchema() obj {
+	return obj{"type": []string{"string", "number", "boolean"}}
 }
 
 func refSpecSchema(desc string) obj {
@@ -111,11 +143,12 @@ func priceInt(desc string) obj {
 // pricingSchema 是 pricing 的 Schema。
 func pricingSchema() obj {
 	return object("定价：价格一律是整数积分", obj{
-		"pending":    boolean("售价待确认，仅未启用的测试草稿可用；不要填写占位售价，发布前必须完成定价并移除此标识"),
-		"billing":    enum("计费方式：per_call 按次 / per_second 按秒（乘以时长参数 duration）/ token 按 Token（仅文本）", Billings...),
-		"unit":       priceInt("按次：积分 / 次"),
-		"per_second": priceInt("按秒：积分 / 秒"),
-		"token":      tokenPriceSchema("按 Token：输入价与输出价"),
+		"pending":          boolean("售价待确认，仅未启用的测试草稿可用；不要填写占位售价，发布前必须完成定价并移除此标识"),
+		"external_billing": boolean("实际费用由外部平台结算；只允许 per_call，内部 unit/tiers/cost 必须为 0 或不填"),
+		"billing":          enum("计费方式：per_call 按次 / per_second 按秒（乘以时长参数 duration）/ token 按 Token（仅文本）", Billings...),
+		"unit":             priceInt("按次：积分 / 次"),
+		"per_second":       priceInt("按秒：积分 / 秒"),
+		"token":            tokenPriceSchema("按 Token：输入价与输出价"),
 		"tiers": obj{
 			"type": "array", "description": "规格价格：满足全部条件时覆盖默认价；条件最多的一条胜出，条件数相同取靠前的",
 			"items": object("一条规格价格", obj{

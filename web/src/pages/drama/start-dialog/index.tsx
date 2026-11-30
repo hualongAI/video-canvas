@@ -140,6 +140,7 @@ function AssetParamChip({
             field && (
               <ParamRow
                 key={field.name}
+                caps={model?.capabilities}
                 field={field}
                 params={settled}
                 onChange={(name, value) =>

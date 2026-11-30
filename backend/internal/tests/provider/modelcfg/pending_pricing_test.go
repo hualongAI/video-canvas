@@ -18,6 +18,10 @@ func TestParseModel_PendingPricing(t *testing.T) {
 		{"未定价不能启用", true, map[string]any{"billing": "per_call", "pending": true}, false},
 		{"未知售价不能同时写占位价格", false, map[string]any{"billing": "per_call", "pending": true, "unit": 1}, false},
 		{"没有草稿标识仍须正常定价", false, map[string]any{"billing": "per_call"}, false},
+		{"外部计费可启用并使用零内部报价", true, map[string]any{"billing": "per_call", "unit": 0, "external_billing": true}, true},
+		{"外部计费不能同时待确认", false, map[string]any{"billing": "per_call", "pending": true, "external_billing": true}, false},
+		{"外部计费不能夹带内部价格", true, map[string]any{"billing": "per_call", "unit": 1, "external_billing": true}, false},
+		{"外部计费只支持按次", true, map[string]any{"billing": "per_second", "per_second": 1, "external_billing": true}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := mcLoadFixture(t, "model_video.json")

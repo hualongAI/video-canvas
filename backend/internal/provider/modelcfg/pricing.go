@@ -24,13 +24,14 @@ const DurationParam = "duration"
 
 // Pricing 是模型定价。
 type Pricing struct {
-	Pending   bool        `json:"pending,omitempty"`    // 售价待确认，只允许未启用的测试草稿
-	Billing   string      `json:"billing"`              // per_call / per_second / token
-	Unit      int         `json:"unit,omitempty"`       // per_call：积分 / 次
-	PerSecond int         `json:"per_second,omitempty"` // per_second：积分 / 秒
-	Token     *TokenPrice `json:"token,omitempty"`      // token：积分 / 百万 Token
-	Tiers     []Tier      `json:"tiers,omitempty"`      // 规格价格：满足全部条件时覆盖默认价；条件最多的一条胜出
-	Cost      *Cost       `json:"cost,omitempty"`       // 积分成本，仅管理端展示，不参与扣费，也不下发画布
+	Pending         bool        `json:"pending,omitempty"`          // 售价待确认，只允许未启用的测试草稿
+	ExternalBilling bool        `json:"external_billing,omitempty"` // 实际费用由外部平台结算；内部按次价必须为 0
+	Billing         string      `json:"billing"`                    // per_call / per_second / token
+	Unit            int         `json:"unit,omitempty"`             // per_call：积分 / 次
+	PerSecond       int         `json:"per_second,omitempty"`       // per_second：积分 / 秒
+	Token           *TokenPrice `json:"token,omitempty"`            // token：积分 / 百万 Token
+	Tiers           []Tier      `json:"tiers,omitempty"`            // 规格价格：满足全部条件时覆盖默认价；条件最多的一条胜出
+	Cost            *Cost       `json:"cost,omitempty"`             // 积分成本，仅管理端展示，不参与扣费，也不下发画布
 }
 
 // TokenPrice 是 Token 计费的输入价与输出价（积分 / 百万 Token）。

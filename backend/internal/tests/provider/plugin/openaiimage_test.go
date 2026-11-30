@@ -73,8 +73,12 @@ func newOpenAIImageEnvWithRunner(t *testing.T, failParse bool) *openaiimageEnv {
 }
 
 func (e *openaiimageEnv) snapshot(baseURL, upstream string) *provider.Snapshot {
+	return e.snapshotWithCaps(baseURL, upstream, openaiimageCaps())
+}
+
+func (e *openaiimageEnv) snapshotWithCaps(baseURL, upstream string, caps modelcfg.Capabilities) *provider.Snapshot {
 	return &provider.Snapshot{
-		Model: provider.ModelSnapshot{Key: "m", Kind: "image", UpstreamModel: upstream, Capabilities: openaiimageCaps()},
+		Model: provider.ModelSnapshot{Key: "m", Kind: "image", UpstreamModel: upstream, Capabilities: caps},
 		Channel: provider.ChannelSnapshot{
 			Key: "openai-image-main", PluginKey: "openai-image", PluginVersionID: 1, BaseURL: baseURL,
 		},
@@ -180,7 +184,7 @@ func (e *openaiimageEnv) submit(t *testing.T, baseURL, model string, input map[s
 
 func TestOpenAIImagePrecheckAndMeta(t *testing.T) {
 	env := newOpenAIImageEnv(t)
-	if env.meta.Key != "openai-image" || env.meta.Name != "OpenAI · 图片" || env.meta.Version != "1.3.0" || env.meta.Auth.Type != pluginmeta.AuthBearer {
+	if env.meta.Key != "openai-image" || env.meta.Name != "OpenAI · 图片" || env.meta.Version != "1.4.0" || env.meta.Auth.Type != pluginmeta.AuthBearer {
 		t.Fatalf("meta 不符合预期：%+v", env.meta)
 	}
 	if len(env.meta.Endpoints) != 1 {
@@ -188,6 +192,106 @@ func TestOpenAIImagePrecheckAndMeta(t *testing.T) {
 	}
 	if ep, ok := env.meta.Endpoint("image"); !ok || ep.Mode != pluginmeta.ModeSync {
 		t.Fatalf("image 应是 sync：%+v", ep)
+	}
+}
+
+func openaiimageAdvancedCaps() modelcfg.Capabilities {
+	caps := openaiimageCaps()
+	caps.Params[0].Options = []any{"auto", "1024x1024", "1536x1024", "custom"}
+	caps.Params[0].Default = "1024x1024"
+	caps.Params[1].Options = []any{"auto", "low", "medium", "high", "xhigh", "max"}
+	caps.Params[1].Default = "auto"
+	step, multiple, minProduct, maxProduct := 16, 16, 655360, 8294400
+	maxRatio := 3.0
+	caps.Params = append(caps.Params,
+		modelcfg.ParamEntry{Name: "width", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamNumber, Label: "宽度", Open: true,
+			Min: &step, Max: func() *int { n := 3840; return &n }(), Step: &step, Default: 1024.0,
+			MultipleOf: &multiple, PairWith: "height",
+			MinProduct: &minProduct, MaxProduct: &maxProduct, MaxAspectRatio: &maxRatio,
+		}},
+		modelcfg.ParamEntry{Name: "height", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamNumber, Label: "高度", Open: true,
+			Min: &step, Max: func() *int { n := 3840; return &n }(), Step: &step, Default: 1024.0,
+		}},
+		modelcfg.ParamEntry{Name: "output_format", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamEnum, Label: "格式", Open: true,
+			Options: []any{"png", "jpeg", "webp"}, Default: "png",
+		}},
+		modelcfg.ParamEntry{Name: "background", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamEnum, Label: "背景", Open: true,
+			Options: []any{"auto", "transparent", "opaque"}, Default: "auto",
+		}},
+		modelcfg.ParamEntry{Name: "output_compression", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamNumber, Label: "压缩", Open: true,
+			Min: func() *int { n := 0; return &n }(), Max: func() *int { n := 100; return &n }(), Default: 90.0,
+		}},
+		modelcfg.ParamEntry{Name: "complexity", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamEnum, Label: "复杂度", Open: true,
+			Options: []any{"low", "medium", "high"}, Default: "medium",
+		}},
+		modelcfg.ParamEntry{Name: "input_fidelity", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamEnum, Label: "输入保真度", Open: true,
+			Options: []any{"low", "high"}, Default: "high",
+		}},
+		modelcfg.ParamEntry{Name: "mask", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamImage, Label: "遮罩", Open: true,
+		}},
+	)
+	return caps
+}
+
+func TestOpenAIImageAdvancedGenerateFields(t *testing.T) {
+	srv, up := openaiimageServer(t, 0, openaiimageOK)
+	env := newOpenAIImageEnv(t)
+	caps := openaiimageAdvancedCaps()
+	_, err := env.exec.Submit(context.Background(), env.snapshotWithCaps(srv.URL, "gpt-image-2.6-flare-official", caps), provider.SubmitInput{
+		Task: provider.TaskRef{ID: 2, UserID: 9},
+		Input: map[string]any{
+			"prompt": "p", "size": "custom", "width": 1536.0, "height": 1024.0,
+			"quality": "xhigh", "n": float64(2), "output_format": "webp",
+			"background": "transparent", "output_compression": float64(80),
+			"complexity": "high", "input_fidelity": "high",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := up.last().JSON
+	for key, want := range map[string]any{
+		"model": "gpt-image-2.6-flare-official", "size": "1536x1024",
+		"quality": "xhigh", "n": float64(2), "output_format": "webp",
+		"background": "transparent", "output_compression": float64(80),
+		"complexity": "high", "input_fidelity": "high",
+	} {
+		if body[key] != want {
+			t.Fatalf("%s = %#v，期望 %#v；body=%v", key, body[key], want, body)
+		}
+	}
+}
+
+func TestOpenAIImageEditMaskAndFields(t *testing.T) {
+	srv, up := openaiimageServer(t, 0, openaiimageOK)
+	env := newOpenAIImageEnv(t)
+	_, err := env.exec.Submit(context.Background(), env.snapshotWithCaps(srv.URL, "gpt-image-2.5-sunburst-official", openaiimageAdvancedCaps()), provider.SubmitInput{
+		Task: provider.TaskRef{ID: 2, UserID: 9},
+		Input: map[string]any{
+			"prompt": "p", "op": "i2i", "images": []uint64{1}, "mask": uint64(2),
+			"output_format": "png", "background": "transparent",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := up.last()
+	if got.Path != "/v1/images/edits" || got.Fields["output_format"] != "png" || got.Fields["background"] != "transparent" {
+		t.Fatalf("编辑字段不符：%+v", got)
+	}
+	if len(got.Files["image[]"]) != 1 || got.Files["image[]"][0] != "PNG1" {
+		t.Fatalf("参考图不符：%v", got.Files)
+	}
+	if len(got.Files["mask"]) != 1 || got.Files["mask"][0] != "PNG2" {
+		t.Fatalf("mask 应走独立文件字段：%v", got.Files)
 	}
 }
 
@@ -237,6 +341,25 @@ func TestOpenAIImageDalle3OnlyOne(t *testing.T) {
 	}
 	if n := up.last().JSON["n"]; n != float64(1) {
 		t.Fatalf("n=1 应透传：%v", up.last().JSON)
+	}
+}
+
+func TestOpenAIImageRejectsCountAndN(t *testing.T) {
+	srv, up := openaiimageServer(t, 0, openaiimageOK)
+	env := newOpenAIImageEnv(t)
+	caps := openaiimageCaps()
+	caps.Params = append(caps.Params, modelcfg.ParamEntry{Name: "count", ParamField: modelcfg.ParamField{
+		Type: modelcfg.ParamEnum, Label: "拆分", Open: true, Options: []any{1, 2}, Default: 1,
+	}})
+	if _, err := env.exec.Submit(context.Background(), env.snapshotWithCaps(srv.URL, "gpt-image-2", caps), provider.SubmitInput{
+		Task: provider.TaskRef{ID: 2, UserID: 9}, Input: map[string]any{
+			"prompt": "p", "count": float64(2), "n": float64(2),
+		},
+	}); err == nil {
+		t.Fatal("count 与 n 同时提交应拒绝，避免拆任务后再次乘 n")
+	}
+	if up.count() != 0 {
+		t.Fatalf("拒绝时不能发上游请求：%d", up.count())
 	}
 }
 
@@ -489,11 +612,11 @@ func TestOpenAIImageCheck(t *testing.T) {
 	}
 }
 
-// 导入：只导图片类（dall-e- / gpt-image- / chatgpt-image-），kind 为 image，label 取 id。
+// 导入：不按模型名前缀猜测能力，全部精确保留 id；kind 暂由通用导入流程/运营配置。
 func TestOpenAIImageImport(t *testing.T) {
 	srv, up := openaiimageServer(t, 0, `{"object":"list","data":[
 		{"id":"dall-e-2"},{"id":"dall-e-3"},{"id":"gpt-image-1"},{"id":"gpt-image-1-mini"},{"id":"chatgpt-image-latest"},
-		{"id":"gpt-4o"},{"id":"o3"},{"id":"text-embedding-3-small"},{"id":"whisper-1"},{"id":"tts-1"},{"id":"sora-2"},{"id":""},{"object":"model"}
+		{"id":"Seedream 5.0"},{"id":"Gemini 2.5 Flash Image"},{"id":"gpt-image-2-az"},{"id":""},{"object":"model"}
 	]}`)
 	env := newOpenAIImageEnv(t)
 	drafts, err := env.exec.Import(context.Background(), env.snapshot(srv.URL, "dall-e-3").Runtime(), map[string]any{})
@@ -503,9 +626,9 @@ func TestOpenAIImageImport(t *testing.T) {
 	if got := up.last(); got.Method != "GET" || got.Path != "/v1/models" {
 		t.Fatalf("导入请求不符：%+v", got)
 	}
-	want := []string{"dall-e-2", "dall-e-3", "gpt-image-1", "gpt-image-1-mini", "chatgpt-image-latest"}
+	want := []string{"dall-e-2", "dall-e-3", "gpt-image-1", "gpt-image-1-mini", "chatgpt-image-latest", "Seedream 5.0", "Gemini 2.5 Flash Image", "gpt-image-2-az"}
 	if len(drafts) != len(want) {
-		t.Fatalf("应只导入 %d 个图片模型：%+v", len(want), drafts)
+		t.Fatalf("应导入 %d 个模型：%+v", len(want), drafts)
 	}
 	got := map[string]provider.ModelDraft{}
 	for _, d := range drafts {

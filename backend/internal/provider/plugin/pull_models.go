@@ -144,8 +144,8 @@ func parsePulledModels(body []byte) ([]pulledModel, error) {
 	seen := make(map[string]bool, len(doc.Data))
 	out := make([]pulledModel, 0, len(doc.Data))
 	for _, m := range doc.Data {
-		id := strings.TrimSpace(m.ID)
-		if id == "" || seen[id] {
+		id := m.ID
+		if strings.TrimSpace(id) == "" || seen[id] {
 			continue
 		}
 		seen[id] = true

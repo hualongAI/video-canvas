@@ -31,7 +31,7 @@ func TestListUpstreamModels_成功(t *testing.T) {
 		mu.Lock()
 		gotPath, gotAuth, gotBiz, gotUA = r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("X-Biz"), r.Header.Get("User-Agent")
 		mu.Unlock()
-		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"gpt-image-2"},{"id":"sd2.0-c1"},{"id":"gpt-image-2"},{"id":""},{"object":"x"}]}`))
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"gpt-image-2"},{"id":"Seedream 5.0"},{"id":"Gemini 2.5 Flash Image"},{"id":"gpt-image-2"},{"id":""},{"object":"x"}]}`))
 	}))
 	defer srv.Close()
 
@@ -40,8 +40,8 @@ func TestListUpstreamModels_成功(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"gpt-image-2", "sd2.0-c1"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("模型 = %v，期望 %v（去重、去掉空 id 与没有 id 的项）", got, want)
+	if want := []string{"gpt-image-2", "Seedream 5.0", "Gemini 2.5 Flash Image"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("模型 = %v，期望 %v（去重、去掉空 id，大小写与内部空格原样保留）", got, want)
 	}
 	mu.Lock()
 	defer mu.Unlock()

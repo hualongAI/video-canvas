@@ -718,6 +718,31 @@ func TestGenerationTaskService_Create(t *testing.T) {
 			},
 		},
 		{
+			name: "image 参数作为单值素材校验归属并保存字符串 ID",
+			setup: func(env *taskSvcEnv) {
+				env.registry.snap.Model.Kind = model.KindImage
+				env.registry.snap.Model.Capabilities.Ops = []string{modelcfg.OpT2I, modelcfg.OpI2I}
+				env.registry.snap.Model.Capabilities.Params = modelcfg.ParamSet{{
+					Name: "mask", ParamField: modelcfg.ParamField{Type: modelcfg.ParamImage, Label: "遮罩", Open: true},
+				}}
+				env.assets.items[9] = &model.Asset{ID: 9, UserID: user, Kind: model.KindImage}
+				env.assets.items[10] = &model.Asset{ID: 10, UserID: user, Kind: model.KindImage}
+			},
+			req: func() *model.CreateGenerationTaskReq {
+				r := validCreateReq()
+				r.Kind = model.KindImage
+				r.Input = map[string]any{"prompt": "编辑", "op": "i2i", "images": []any{float64(9)}, "mask": float64(10)}
+				return r
+			},
+			check: func(t *testing.T, env *taskSvcEnv, v *model.GenerationTaskView) {
+				var in map[string]any
+				_ = json.Unmarshal(env.repo.tasks[v.ID].InputJSON, &in)
+				if in["mask"] != "10" {
+					t.Fatalf("mask 应作为单值素材保存为字符串 ID：%v", in)
+				}
+			},
+		},
+		{
 			name: "模型积分配置为负数按 0 处理，不倒贴积分",
 			setup: func(env *taskSvcEnv) {
 				env.repo.addCredit(user, 50, 0)

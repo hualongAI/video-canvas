@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { Link2, Loader2, Upload, X } from "lucide-react";
 
 import { uploadAsset } from "@/api/asset";
@@ -22,6 +22,9 @@ import {
   effectiveValue,
   manualRefs,
   openParams,
+  paramConditionMatches,
+  paramConditionValue,
+  paramVisible,
   refKindsOf,
   refUploadError,
   REF_KEYS,
@@ -245,14 +248,200 @@ function NumberControl({
   );
 }
 
+function allowedValues(
+  caps: Capabilities | undefined,
+  field: ParamEntry,
+  params: Record<string, unknown>,
+  op?: GenerationOp,
+): Set<string> | null {
+  let allowed: Set<string> | null = null;
+  for (const rule of field.allowed_when ?? []) {
+    const active = Object.entries(rule.when).every(([name, expected]) =>
+      paramConditionMatches(
+        expected,
+        caps ? paramConditionValue(caps, params, name, op) : params[name],
+      ),
+    );
+    if (!active) continue;
+    const values = new Set<string>(rule.allowed.map(String));
+    if (allowed === null) {
+      allowed = values;
+    } else {
+      const current: Set<string> = allowed;
+      allowed = new Set<string>([...current].filter((value: string) => values.has(value)));
+    }
+  }
+  return allowed;
+}
+
+function imageParamValue(params: Record<string, unknown>, name: string): string | null {
+  const value = params[name];
+  return typeof value === "number" || typeof value === "string" ? String(value) : null;
+}
+
+/** 单个图片素材参数（如编辑遮罩）：上传后只把素材 ID 写入 params。 */
+function ImageParamControl({
+  field,
+  value,
+  disabled,
+  invalid,
+  onChange,
+}: {
+  field: ParamEntry;
+  value: unknown;
+  disabled?: boolean;
+  invalid?: boolean;
+  onChange: (value: unknown) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [fileName, setFileName] = useState("");
+  const [uploadError, setUploadError] = useState("");
+  const selected = imageParamValue({ [field.name]: value }, field.name);
+
+  const upload = async (file: File) => {
+    setUploading(true);
+    setUploadError("");
+    try {
+      const uploaded = await uploadAsset(file);
+      setFileName(uploaded.fileName ?? file.name);
+      onChange(uploaded.id);
+    } catch {
+      setUploadError("上传失败，请重试");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-1.5">
+        <Button
+          variant="outline"
+          size="xs"
+          disabled={disabled || uploading}
+          onClick={() => inputRef.current?.click()}
+        >
+          {uploading ? <Loader2 className="animate-spin" /> : <Upload />}
+          {selected ? "更换" : "上传"}
+        </Button>
+        {selected && (
+          <>
+            <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
+              {fileName || `图片素材 #${selected}`}
+            </span>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={`移除${field.label}`}
+              disabled={disabled || uploading}
+              onClick={() => {
+                setFileName("");
+                onChange(undefined);
+              }}
+            >
+              <X />
+            </Button>
+          </>
+        )}
+      </div>
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/*"
+        className="sr-only"
+        aria-hidden
+        tabIndex={-1}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) void upload(file);
+        }}
+      />
+      {(uploadError || invalid) && (
+        <p className="text-destructive text-xs">{uploadError || "请选择有效的图片"}</p>
+      )}
+    </div>
+  );
+}
+
+function PixelSummary({
+  caps,
+  params,
+  op,
+}: {
+  caps: Capabilities;
+  params: Record<string, unknown>;
+  op?: GenerationOp;
+}) {
+  const sizeField = caps.params?.size;
+  const size = String(params.size ?? sizeField?.default ?? "");
+  const preset = /^(\d+)x(\d+)$/i.exec(size);
+  const widthField = caps.params?.width;
+  const heightField = caps.params?.height;
+  let width: number;
+  let height: number;
+  if (preset) {
+    width = Number(preset[1]);
+    height = Number(preset[2]);
+  } else if (
+    size === "custom" &&
+    widthField?.type === "number" &&
+    heightField?.type === "number" &&
+    widthField.pair_with === "height" &&
+    paramVisible(caps, { ...widthField, name: "width" }, params, op)
+  ) {
+    width = Number(params.width ?? widthField.default);
+    height = Number(params.height ?? heightField.default);
+  } else {
+    if (/^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/.test(size)) {
+      return (
+        <div className="bg-muted/50 rounded-lg border px-2.5 py-2 text-[11px] leading-4 tabular-nums">
+          <span className="text-muted-foreground">输出比例 </span>
+          <strong className="font-medium">{size}</strong>
+          <span className="text-muted-foreground"> · 最终像素由模型按该比例选择</span>
+        </div>
+      );
+    }
+    if (size === "auto") {
+      return (
+        <div className="bg-muted/50 rounded-lg border px-2.5 py-2 text-[11px] leading-4">
+          <span className="text-muted-foreground">输出像素由模型自动选择</span>
+        </div>
+      );
+    }
+    return null;
+  }
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0)
+    return null;
+  const pixels = width * height;
+  const divisor = (a: number, b: number): number => (b === 0 ? a : divisor(b, a % b));
+  const gcd = divisor(width, height);
+  const ratio = `${width / gcd}:${height / gcd}`;
+  return (
+    <div className="bg-muted/50 rounded-lg border px-2.5 py-2 text-[11px] leading-4 tabular-nums">
+      <span className="text-muted-foreground">输出像素 </span>
+      <strong className="font-medium">
+        {width.toLocaleString()} × {height.toLocaleString()}
+      </strong>
+      <span className="text-muted-foreground">
+        {" "}
+        · {pixels.toLocaleString()} 像素 · {ratio}
+      </span>
+    </div>
+  );
+}
+
 /** 一个生成参数的标题和控件；开拍设置的资产图片参数也用它，和画布节点的参数面板长得一样 */
 export function ParamRow({
+  caps,
   field,
   params,
   error,
   disabled,
   onChange,
 }: {
+  caps?: Capabilities;
   field: ParamEntry;
   params: Record<string, unknown>;
   error?: string;
@@ -266,6 +455,16 @@ export function ParamRow({
   if (field.type === "number") {
     control = (
       <NumberControl
+        field={field}
+        value={value}
+        disabled={disabled}
+        invalid={invalid}
+        onChange={set}
+      />
+    );
+  } else if (field.type === "image") {
+    control = (
+      <ImageParamControl
         field={field}
         value={value}
         disabled={disabled}
@@ -289,10 +488,14 @@ export function ParamRow({
   } else if (isRatioParam(field)) {
     control = <RatioGrid field={field} value={value} disabled={disabled} onChange={set} />;
   } else {
+    const allowed = allowedValues(caps, field, params);
+    const options = (field.options ?? []).filter(
+      (option) => allowed === null || allowed.has(String(option)),
+    );
     control = (
       <SegmentedControl
         label={field.label}
-        options={(field.options ?? []).map((option) => ({
+        options={options.map((option) => ({
           value: option,
           text: `${option}${field.unit ?? ""}`,
         }))}
@@ -307,6 +510,7 @@ export function ParamRow({
     <div className="flex flex-col gap-1">
       <span className="text-muted-foreground text-xs">{field.label}</span>
       {control}
+      {field.hint && <p className="text-muted-foreground text-[10.5px] leading-4">{field.hint}</p>}
       {error && <p className="text-destructive text-xs">{error}</p>}
     </div>
   );
@@ -524,7 +728,12 @@ export function VideoParamPanel({
   section = "all",
 }: VideoParamPanelProps) {
   const kinds = section === "params" ? [] : refKindsOf(caps, op);
-  const fields = section === "refs" ? [] : openParams(caps);
+  const fields =
+    section === "refs"
+      ? []
+      : openParams(caps).filter((field) => paramVisible(caps, field, params, op));
+  const commonFields = fields.filter((field) => !field.advanced);
+  const advancedFields = fields.filter((field) => field.advanced);
   const textOnly = section !== "params" && !!op && kinds.length === 0;
   if (kinds.length === 0 && fields.length === 0 && !textOnly) return null;
 
@@ -556,16 +765,39 @@ export function VideoParamPanel({
           listAssets={listAssets}
         />
       ))}
-      {fields.map((field) => (
-        <ParamRow
-          key={field.name}
-          field={field}
-          params={params}
-          error={showErrors ? errors[field.name] : undefined}
-          disabled={disabled}
-          onChange={onChange}
-        />
+      <PixelSummary caps={caps} params={params} op={op} />
+      {commonFields.map((field) => (
+        <Fragment key={field.name}>
+          <ParamRow
+            caps={caps}
+            field={field}
+            params={params}
+            error={showErrors ? errors[field.name] : undefined}
+            disabled={disabled}
+            onChange={onChange}
+          />
+        </Fragment>
       ))}
+      {advancedFields.length > 0 && (
+        <details className="rounded-lg border px-2.5 py-2">
+          <summary className="text-muted-foreground cursor-pointer text-xs font-medium">
+            高级参数
+          </summary>
+          <div className="mt-2.5 flex flex-col gap-2.5">
+            {advancedFields.map((field) => (
+              <ParamRow
+                key={field.name}
+                caps={caps}
+                field={field}
+                params={params}
+                error={showErrors ? errors[field.name] : undefined}
+                disabled={disabled}
+                onChange={onChange}
+              />
+            ))}
+          </div>
+        </details>
+      )}
     </div>
   );
 }

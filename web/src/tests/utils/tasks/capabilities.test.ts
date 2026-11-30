@@ -437,6 +437,30 @@ describe("图片：生成方式自动切换", () => {
     expect(input.images).toEqual([7]);
   });
 
+  test("buildTaskInput：单值 image 参数只在可见方式提交，asset ID 规范成数字且不会误当布尔", () => {
+    const caps = image();
+    caps.params = {
+      ...caps.params,
+      mask: {
+        type: "image",
+        label: "遮罩",
+        open: true,
+        visible_when: { op: "i2i" },
+      },
+    };
+    const textOnly = buildTaskInput(caps, { prompt: "x", op: "t2i", mask: "42" });
+    expect(textOnly.errors).toEqual({});
+    expect(textOnly.input.mask).toBeUndefined();
+
+    const edit = buildTaskInput(caps, { prompt: "x", op: "i2i", images: ["7"], mask: "42" });
+    expect(edit.errors).toEqual({});
+    expect(edit.input.mask).toBe(42);
+
+    const missing = buildTaskInput(caps, { prompt: "x", op: "i2i", images: ["7"] });
+    expect(missing.errors.mask).toBeUndefined();
+    expect(missing.input.mask).toBeUndefined();
+  });
+
   test("buildTaskInput：连着的图片都还没出图时按文生图提交，不报错", () => {
     const pending = link({ edgeId: "a", assetId: undefined, sourceLabel: "图片 A" });
     const { input, errors } = buildTaskInput(

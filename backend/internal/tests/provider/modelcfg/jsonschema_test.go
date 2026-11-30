@@ -62,7 +62,7 @@ func TestJSONSchema_channels与枚举(t *testing.T) {
 		t.Fatalf("kind 枚举 = %v", kinds)
 	}
 	text := string(modelcfg.JSONSchema())
-	for _, want := range []string{`"text"`, `"boolean"`, `"audio"`} {
+	for _, want := range []string{`"text"`, `"boolean"`, `"audio"`, `"image"`, `"visible_when"`, `"multiple_of"`, `"min_product"`, `"allowed_when"`, `"external_billing"`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("schema 缺少 %s", want)
 		}

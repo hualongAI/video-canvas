@@ -753,11 +753,20 @@ func TestAIChannelService_ImportModels(t *testing.T) {
 		}
 	})
 
-	t.Run("ids 里的重复与首尾空白被规整", func(t *testing.T) {
+	t.Run("ids 精确去重，首尾空白也属于模型标识", func(t *testing.T) {
 		e := seed(t)
 		res, err := e.svc.ImportModels(ctx, 1, "main", []string{" a ", "a", "b"})
-		if err != nil || len(res.Created) != 2 {
-			t.Fatalf("应只创建 a、b 两个：%+v %v", res, err)
+		if err != nil || len(res.Created) != 3 {
+			t.Fatalf("应创建三个精确标识：%+v %v", res, err)
+		}
+		got := map[string]bool{}
+		for _, item := range res.Created {
+			got[item.UpstreamModel] = true
+		}
+		for _, id := range []string{" a ", "a", "b"} {
+			if !got[id] {
+				t.Fatalf("上游标识 %q 未保真：%+v", id, res.Created)
+			}
 		}
 	})
 

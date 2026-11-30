@@ -1,0 +1,11 @@
+{
+  "catalog_version": "2026-11-30.1",
+  "catalog_sha256": "1980d29d759174312062a596faddc9bec35da5f2cf67037fd616f432b9cc7626",
+  "channel": "replace-with-existing-channel-key",
+  "approve_enable": false,
+  "hualong_external_billing_verified": false,
+  "pricing_mode": "zero_internal_credits",
+  "reviewed_by": "",
+  "reviewed_at": "",
+  "notes": "复制本文件并在本地审核后填写。25 组 21 个、120 组 20 个，共 41 次出现、21 个唯一 ID；只有 approve_enable=true、外部计费已确认、reviewer/time 非空且 21-ID hash/channel 完全匹配时才允许 --enable。"
+}

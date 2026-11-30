@@ -134,7 +134,8 @@ type TaskRef struct {
 	Prepared       json.RawMessage // 准备阶段已经完成的结果（ProviderState.Prepared），没有为空
 }
 
-// SubmitInput 提交请求。Input 是已按模型能力（capabilities）校验过的规范化输入：prompt、op、各生成参数，以及 images / videos / audios 素材 id（uint64）数组。
+// SubmitInput 提交请求。Input 是已按模型能力（capabilities）校验过的规范化输入：prompt、op、各生成参数，
+// images / videos / audios 素材 id（uint64）数组，以及显式声明的单值 image 参数（如 mask）。
 type SubmitInput struct {
 	Task  TaskRef
 	Input map[string]any

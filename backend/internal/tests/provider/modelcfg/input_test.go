@@ -13,6 +13,49 @@ import (
 
 func mcInt(v int) *int { return &v }
 
+func mcFloat(v float64) *float64 { return &v }
+
+func mcImageCaps() modelcfg.Capabilities {
+	return modelcfg.Capabilities{
+		Ops:    []string{modelcfg.OpT2I, modelcfg.OpI2I},
+		Refs:   modelcfg.Refs{Image: modelcfg.RefSpec{On: true, Max: 16, MaxMB: 50}},
+		Prompt: modelcfg.PromptSpec{MaxLength: 500},
+		Params: modelcfg.ParamSet{
+			{Name: "size", ParamField: modelcfg.ParamField{
+				Type: modelcfg.ParamEnum, Label: "尺寸", Open: true,
+				Options: []any{"auto", "1024x1024", "custom"}, Default: "1024x1024",
+			}},
+			{Name: "width", ParamField: modelcfg.ParamField{
+				Type: modelcfg.ParamNumber, Label: "宽度", Open: true,
+				Min: mcInt(16), Max: mcInt(3840), Step: mcInt(16), Default: 1024.0,
+				MultipleOf: mcInt(16), PairWith: "height",
+				MinProduct: mcInt(655360), MaxProduct: mcInt(8294400),
+				MaxAspectRatio: mcFloat(3),
+			}},
+			{Name: "height", ParamField: modelcfg.ParamField{
+				Type: modelcfg.ParamNumber, Label: "高度", Open: true,
+				Min: mcInt(16), Max: mcInt(3840), Step: mcInt(16), Default: 1024.0,
+			}},
+			{Name: "output_format", ParamField: modelcfg.ParamField{
+				Type: modelcfg.ParamEnum, Label: "格式", Open: true,
+				Options: []any{"png", "jpeg", "webp"}, Default: "png",
+			}},
+			{Name: "background", ParamField: modelcfg.ParamField{
+				Type: modelcfg.ParamEnum, Label: "背景", Open: true,
+				Options: []any{"auto", "transparent", "opaque"}, Default: "auto",
+				AllowedWhen: []modelcfg.ParamAllowedWhen{{
+					When:    map[string]any{"output_format": "jpeg"},
+					Allowed: []any{"auto", "opaque"},
+					Message: "JPEG 不支持透明背景",
+				}},
+			}},
+			{Name: "mask", ParamField: modelcfg.ParamField{
+				Type: modelcfg.ParamImage, Label: "遮罩", Open: true,
+			}},
+		},
+	}
+}
+
 // mcVideoCaps 是视频模型的测试能力：三种生成方式，图片最多 2 张、音频最多 1 个，视频素材关闭。
 func mcVideoCaps() modelcfg.Capabilities {
 	return modelcfg.Capabilities{
@@ -119,6 +162,54 @@ func TestValidateInput_多个错误一次返回(t *testing.T) {
 		if !fields[f] {
 			t.Errorf("缺少字段 %s 的错误：%v", f, errs)
 		}
+	}
+}
+
+func TestValidateInput_图片像素格式和遮罩(t *testing.T) {
+	got, errs := modelcfg.ValidateInput(modelcfg.KindImage, mcImageCaps(), map[string]any{
+		"prompt": "一只猫", "op": "i2i", "size": "custom",
+		"width": 1536.0, "height": 1024.0,
+		"output_format": "jpeg", "background": "opaque", "mask": 42.0,
+	})
+	if len(errs) > 0 {
+		t.Fatalf("合法像素与编辑参数不应失败：%v", errs)
+	}
+	if got["width"] != 1536.0 || got["height"] != 1024.0 || got["mask"] != uint64(42) {
+		t.Fatalf("像素或遮罩没有规范化：%#v", got)
+	}
+	refs := modelcfg.MediaRefsFor(mcImageCaps(), got)
+	if len(refs) != 1 || refs[0].Key != "mask" || refs[0].Ref() != "mask" || refs[0].ID != 42 {
+		t.Fatalf("遮罩应成为单文件引用：%+v", refs)
+	}
+
+	cases := []struct {
+		name   string
+		patch  map[string]any
+		fields []string
+		text   string
+	}{
+		{"宽高必须为 16 的倍数", map[string]any{"width": 1534.0}, []string{"width"}, "16"},
+		{"总像素不能低于能力下限", map[string]any{"width": 512.0, "height": 1024.0}, []string{"width"}, "655360"},
+		{"总像素不能高于能力上限", map[string]any{"width": 3840.0, "height": 3840.0}, []string{"width"}, "8294400"},
+		{"长边短边比例不能超过 3", map[string]any{"width": 3840.0, "height": 1024.0}, []string{"width"}, "3"},
+		{"JPEG 不能透明背景", map[string]any{"background": "transparent"}, []string{"background"}, "JPEG"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			in := map[string]any{"prompt": "一只猫", "op": "i2i", "size": "custom", "width": 1536.0, "height": 1024.0, "output_format": "jpeg", "background": "opaque"}
+			for k, v := range tt.patch {
+				in[k] = v
+			}
+			_, errs := modelcfg.ValidateInput(modelcfg.KindImage, mcImageCaps(), in)
+			for _, e := range errs {
+				for _, field := range tt.fields {
+					if e.Field == field && strings.Contains(e.Message, tt.text) {
+						return
+					}
+				}
+			}
+			t.Fatalf("期望字段 %v 的错误含 %q，实际 %v", tt.fields, tt.text, errs)
+		})
 	}
 }
 

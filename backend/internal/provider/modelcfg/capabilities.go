@@ -43,6 +43,7 @@ const (
 	ParamEnum    = "enum"
 	ParamNumber  = "number"
 	ParamBoolean = "boolean"
+	ParamImage   = "image"
 )
 
 // reservedInputKeys 是任务输入里宿主占用的键，生成参数不能重名。
@@ -108,17 +109,36 @@ type ContextSpec struct {
 
 // ParamField 是一个生成参数。
 type ParamField struct {
-	Type    string `json:"type"` // enum / number / boolean
-	Label   string `json:"label"`
-	Open    bool   `json:"open"`              // true：出现在画布参数面板；false：不出现，按 default 发送
-	Options []any  `json:"options,omitempty"` // enum：可选值（字符串或数字）
-	Default any    `json:"default,omitempty"`
-	Min     *int   `json:"min,omitempty"`    // number：画布上拖动滑块的范围
-	Max     *int   `json:"max,omitempty"`    // number
-	Step    *int   `json:"step,omitempty"`   // number：步长，省略按 1
-	Unit    string `json:"unit,omitempty"`   // 展示用的单位
-	Spec    bool   `json:"spec,omitempty"`   // 可作为规格价格的条件维度（enum / boolean）
-	Fanout  bool   `json:"fanout,omitempty"` // 生成数量：一次提交拆成 N 个任务（enum，取值为正整数）
+	Type     string `json:"type"` // enum / number / boolean / image
+	Label    string `json:"label"`
+	Open     bool   `json:"open"`               // true：出现在画布参数面板；false：不出现，按 default 发送
+	Hint     string `json:"hint,omitempty"`     // 控件下方的能力说明
+	Advanced bool   `json:"advanced,omitempty"` // true：收进“高级参数”，常用项保持简短
+	Options  []any  `json:"options,omitempty"`  // enum：可选值（字符串或数字）
+	Default  any    `json:"default,omitempty"`
+	Min      *int   `json:"min,omitempty"`    // number：画布上拖动滑块的范围
+	Max      *int   `json:"max,omitempty"`    // number
+	Step     *int   `json:"step,omitempty"`   // number：步长，省略按 1
+	Unit     string `json:"unit,omitempty"`   // 展示用的单位
+	Spec     bool   `json:"spec,omitempty"`   // 可作为规格价格的条件维度（enum / boolean）
+	Fanout   bool   `json:"fanout,omitempty"` // 生成数量：一次提交拆成 N 个任务（enum，取值为正整数）
+
+	// 通用条件与跨字段约束。后端校验和前端展示都只读这些声明，不按模型名猜测能力。
+	VisibleWhen    map[string]any     `json:"visible_when,omitempty"`
+	MultipleOf     *int               `json:"multiple_of,omitempty"`
+	PairWith       string             `json:"pair_with,omitempty"`
+	MinProduct     *int               `json:"min_product,omitempty"`
+	MaxProduct     *int               `json:"max_product,omitempty"`
+	MaxAspectRatio *float64           `json:"max_aspect_ratio,omitempty"`
+	AllowedWhen    []ParamAllowedWhen `json:"allowed_when,omitempty"`
+}
+
+// ParamAllowedWhen 在 When 全部命中时，把当前参数限制为 Allowed 中的值。
+// 条件值是标量表示相等，是数组表示 one-of；用于背景/格式这类真实组合约束。
+type ParamAllowedWhen struct {
+	When    map[string]any `json:"when"`
+	Allowed []any          `json:"allowed"`
+	Message string         `json:"message,omitempty"`
 }
 
 // ParamEntry 是带名字的参数，用来保留书写顺序。

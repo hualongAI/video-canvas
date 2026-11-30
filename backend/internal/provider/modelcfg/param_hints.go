@@ -23,6 +23,12 @@ type ParamHint struct {
 // maxParamHints 是一份草稿里最多的预填建议数，防止插件返回过大的结构。
 const maxParamHints = maxParams
 
+// 导入建议沿用接口插件历史限制；模型能力本身允许更大的像素边长和更多尺寸档位。
+const (
+	maxParamHintNumber  = 3600
+	maxParamHintOptions = 20
+)
+
 // ValidateParamHints 校验预填建议的格式（不对照模板：模板在前端，参数名对不上时由前端忽略并提示）。
 // 返回中文问题列表，没有问题返回 nil。
 func ValidateParamHints(hints map[string]ParamHint) []string {
@@ -52,8 +58,8 @@ func paramHintIssues(name string, h ParamHint) []string {
 		return []string{"参数名只能包含小写字母、数字和下划线，且以字母开头"}
 	}
 	var out []string
-	if len(h.Options) > maxEnumOptions {
-		out = append(out, fmt.Sprintf("可选值最多 %d 个", maxEnumOptions))
+	if len(h.Options) > maxParamHintOptions {
+		out = append(out, fmt.Sprintf("可选值最多 %d 个", maxParamHintOptions))
 	}
 	for _, o := range h.Options {
 		if !isHintOption(o) {
@@ -70,8 +76,8 @@ func paramHintIssues(name string, h ParamHint) []string {
 		label string
 		v     *int
 	}{{"min", h.Min}, {"max", h.Max}, {"step", h.Step}} {
-		if f.v != nil && (*f.v < 0 || *f.v > maxNumberValue) {
-			out = append(out, fmt.Sprintf("%s 必须在 0 – %d 之间", f.label, maxNumberValue))
+		if f.v != nil && (*f.v < 0 || *f.v > maxParamHintNumber) {
+			out = append(out, fmt.Sprintf("%s 必须在 0 – %d 之间", f.label, maxParamHintNumber))
 		}
 	}
 	return out
