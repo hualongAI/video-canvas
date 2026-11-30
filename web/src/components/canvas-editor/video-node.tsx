@@ -1,6 +1,6 @@
 import { useCallback, useEffect } from "react";
 import { ChevronDown } from "lucide-react";
-import { useReactFlow } from "@xyflow/react";
+import { Position, useReactFlow } from "@xyflow/react";
 import { toast } from "sonner";
 
 import {
@@ -9,6 +9,7 @@ import {
   NodeVideoBody,
   VideoParamPanel,
   type IncomingConnection,
+  type NodeCardHandle,
 } from "@/components/canvas";
 import { useHandleRemeasure } from "@/components/canvas/hooks/use-handle-remeasure";
 import { PANEL_CHIP_CLASS, type SecondarySubmit } from "@/components/canvas/node-prompt-input";
@@ -18,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { RefStrip } from "@/components/canvas/ref-strip";
 import { FrameStage } from "@/components/canvas/frame-stage";
 import { TrimStage } from "@/components/canvas/trim-stage";
+import type { AssetDto } from "@/api/asset/type";
 import type { GenerationOp } from "@/api/model/type";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,10 +42,12 @@ import { useTrimStore } from "@/store/trim";
 import { useTaskGeneration } from "@/hooks/use-task-generation";
 import { useMediaAspect } from "@/hooks/use-media-aspect";
 import { useTaskNode } from "@/hooks/use-task-node";
+import { useFillUploadActions } from "@/hooks/use-fill-upload";
 import type { CanvasNode, CanvasNodeData, NodeKind } from "@/types";
+import { canFillNode } from "@/utils/canvas/fill-upload";
 import { canLinkFrom } from "@/utils/canvas/link-rule";
 import { shouldRecordAspect } from "@/utils/canvas/media-aspect";
-import { nodeFrameSize, paramAspect, resolveNodeAspect } from "@/utils/canvas/node-frame";
+import { nodeFrameSize, resolveNodeAspect, sharedParamAspect } from "@/utils/canvas/node-frame";
 import { outpaintRunner } from "@/utils/canvas/outpaint-run";
 import { isUploadFailed, isUploading } from "@/utils/canvas/upload-state";
 import { uploadRunner } from "@/utils/canvas/upload-runner";
@@ -51,21 +55,28 @@ import {
   OP_LABEL,
   PORTS_OF_KIND,
   REF_KEYS,
+  acceptableRefKinds,
   manualRefs,
   opDisabledHint,
+  opToAcceptSource,
   openParams,
   paramSummary,
+  refKindsOf,
 } from "@/utils/tasks/capabilities";
 import type { VideoNodeView } from "@/utils/tasks/node-view";
 
 import { VersionBadge } from "@/components/canvas/version-badge";
 import { showVersionBadge } from "@/utils/canvas/versions";
+import { useSharedCanvas } from "@/utils/canvas/read-only";
+import { deriveVideoNodeView } from "@/utils/tasks/node-view";
 
 import { useRegisterNodeActions } from "./node-actions";
+import { NodeFillActions } from "./node-fill-actions";
 import { PROMPT_DIALOG_PANEL_CLASS, PromptEditDialog } from "./prompt-edit-dialog";
 import { NodeOverlays, NodeOverlaysPresence } from "./node-overlays";
 import { useDragSelected } from "./overlay-gate";
 import { useMultiSelected } from "./selection-toolbar";
+import { SharedDetailsButton } from "./shared-node-details";
 
 /** 走「提交任务 -> 轮询 / 推送 -> 回填」流程的媒体节点种类 */
 export type MediaTaskKind = "image" | "video" | "audio";
@@ -195,6 +206,27 @@ export function TaskPromptPanel({
   const locked = vm.running || vm.submitting;
   const ops = vm.caps?.ops ?? [];
   const params = openParams(vm.caps);
+
+  // 音色库放在引用条的「+」里：模型只要支持参考音频就能选；当前方式不收音频时自动切到全能参考。
+  const supportsVoice = !!vm.caps && acceptableRefKinds(vm.caps).includes("audio");
+  const voiceOp =
+    supportsVoice && !refKindsOf(vm.caps, vm.op).includes("audio")
+      ? opToAcceptSource(vm.caps, vm.op, "audio")
+      : vm.op;
+  const officialVoice = supportsVoice
+    ? {
+        disabled: locked,
+        onPick: (asset: AssetDto) => {
+          if (voiceOp && voiceOp !== vm.op) vm.setOp(voiceOp);
+          vm.addRef("audios", asset.id, {
+            url: asset.url,
+            fileName: asset.fileName ?? "音色",
+            mediaType: asset.kind,
+          });
+        },
+      }
+    : undefined;
+
   const panelProps = vm.caps && {
     caps: vm.caps,
     op: vm.refOp,
@@ -289,6 +321,7 @@ export function TaskPromptPanel({
           onUnlink={vm.unlink}
           uploadKinds={vm.uploadKinds}
           onUpload={vm.addRef}
+          officialVoice={officialVoice}
           onRemoveManual={vm.removeRef}
           errors={REF_KEYS.flatMap((ref) => (vm.errors[ref.key] ? [vm.errors[ref.key]] : []))}
           notices={vm.bindings.notices}
@@ -326,6 +359,7 @@ function MediaTaskNode({
   useRegisterNodeActions(id, {
     blockedReason: () => vm.blockedReason,
     submit: () => vm.submit(),
+    setModel: vm.applyModel,
   });
 
   // 输入口随所选模型的 schema 增减；xyflow 只在节点挂载时量一次连接点，
@@ -359,7 +393,7 @@ function MediaTaskNode({
   const aspect = resolveNodeAspect({
     measured: measuredAspect,
     declared: data.mediaAspect,
-    selected: paramAspect(vm.caps, vm.params),
+    selected: vm.paramFrameAspect,
     mediaType,
   });
   const uploadFailed = interrupted || isUploadFailed(data);
@@ -413,6 +447,9 @@ function MediaTaskNode({
   }, [id, leaveFramePick, multiSelected, selected]);
 
   const badge = showVersionBadge(data);
+  // 空节点占位里给「上传」「素材库」，放进去后变成上传素材
+  const fillActions = useFillUploadActions();
+  const fillable = !!fillActions && canFillNode(data);
 
   return (
     <>
@@ -445,6 +482,9 @@ function MediaTaskNode({
             placeholder={`选中后输入提示词生成${meta?.label ?? ""}`}
             mediaType={mediaType}
             placeholderIcon={PlaceholderIcon ? <PlaceholderIcon className="size-10" /> : undefined}
+            placeholderActions={
+              fillable ? <NodeFillActions id={id} actions={fillActions} /> : undefined
+            }
             // 扩图在合成 / 上传的阶段还没有任务，没有可取消的东西（设计稿 6.17：本期不做）
             onCancel={!outpaintRunner.isActive(id) ? vm.cancel : undefined}
             cancelling={vm.cancelling}
@@ -485,8 +525,55 @@ function MediaTaskNode({
 type MediaNodeProps = { id: string; data: CanvasNodeData; selected?: boolean };
 
 /** 图片节点 */
-export const ImageCanvasNode = (props: MediaNodeProps) => <MediaTaskNode {...props} kind="image" />;
+const MEDIA_HANDLES: NodeCardHandle[] = [
+  { type: "target", position: Position.Left },
+  { type: "source", position: Position.Right },
+];
+
+function SharedMediaTaskNode({ data, kind }: MediaNodeProps & { kind: MediaTaskKind }) {
+  const meta = NODE_META.get(kind);
+  const Icon = meta?.icon;
+  const Placeholder = meta?.placeholderIcon;
+  const mediaType = data.mediaType ?? kind;
+  const view = deriveVideoNodeView(data, undefined, 0);
+  const measured = useMediaAspect(view.phase === "done" ? view.src : null, mediaType);
+  const aspect = resolveNodeAspect({
+    mediaType,
+    measured,
+    declared: data.mediaAspect,
+    selected: sharedParamAspect(data),
+  });
+  const hasDetails =
+    data.prompt ||
+    data.params?.prompt ||
+    data.outputs?.length ||
+    Object.keys(data.paramAssets ?? {}).length;
+  return (
+    <NodeCard
+      title={data.label}
+      icon={Icon ? <Icon /> : undefined}
+      status={hasDetails ? <SharedDetailsButton data={data} /> : <NodeStatusLabel view={view} />}
+      handles={MEDIA_HANDLES}
+      width={nodeFrameSize(aspect).width}
+    >
+      <NodeVideoBody
+        view={view}
+        aspect={aspect}
+        mediaType={mediaType}
+        placeholder={`暂无${meta?.label ?? "素材"}`}
+        placeholderIcon={Placeholder ? <Placeholder className="size-10" /> : undefined}
+      />
+    </NodeCard>
+  );
+}
+
+function MediaNode(props: MediaNodeProps & { kind: MediaTaskKind }) {
+  const shared = useSharedCanvas();
+  return shared ? <SharedMediaTaskNode {...props} /> : <MediaTaskNode {...props} />;
+}
+
+export const ImageCanvasNode = (props: MediaNodeProps) => <MediaNode {...props} kind="image" />;
 /** 视频节点 */
-export const VideoCanvasNode = (props: MediaNodeProps) => <MediaTaskNode {...props} kind="video" />;
+export const VideoCanvasNode = (props: MediaNodeProps) => <MediaNode {...props} kind="video" />;
 /** 音频节点 */
-export const AudioCanvasNode = (props: MediaNodeProps) => <MediaTaskNode {...props} kind="audio" />;
+export const AudioCanvasNode = (props: MediaNodeProps) => <MediaNode {...props} kind="audio" />;

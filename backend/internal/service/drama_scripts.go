@@ -18,8 +18,14 @@ import (
 func (s *DramaService) runScripts(ctx context.Context, p *model.DramaProject, j *model.DramaJob, snap *provider.Snapshot, all, selected []model.DramaEpisode) (any, int, error) {
 	cost := 0
 	outputs := []map[string]any{}
+	// 人物设定以人物表为准：写之前确保研读传记已导入，再由人物表拼出 characters_md。
+	characters, _, err := s.scriptSettings(ctx, p.UserID, p.ID)
+	if err != nil {
+		return nil, 0, err
+	}
 	for i, ep := range selected {
 		vars := s.dramaVariables(p)
+		vars["characters_md"] = characters
 		vars["episode"] = episodeView(ep).DramaEpisodeSummary
 		previous := ""
 		for _, candidate := range all {
@@ -42,25 +48,26 @@ func (s *DramaService) runScripts(ctx context.Context, p *model.DramaProject, j 
 				return nil, 0, errcode.ErrDramaEpisodeSourceTooLong
 			}
 		}
-		v, c, e := s.callDrama(ctx, j, snap, "scripts", fmt.Sprintf("episode=%d", ep.No), vars, nil)
+		// 只有一次调用：写法和格式都由提示词正文决定（内置是标准短剧剧本），输出原样就是本集剧本，代码不再改写
+		v, callCost, e := s.callDrama(ctx, j, snap, "scripts", fmt.Sprintf("episode=%d", ep.No), vars, nil)
 		if e != nil {
 			if markErr := s.markScriptFailed(ctx, j, ep.No); markErr != nil {
 				return nil, 0, markErr
 			}
 			return nil, 0, e
 		}
-		script := v.(drama.ScriptOutput)
-		if e = s.saveDramaScript(ctx, j, ep.No, script.ScriptMD, "ready"); e != nil {
+		script := v.(string)
+		if e = s.saveDramaScript(ctx, j, ep.No, script, "ready"); e != nil {
 			return nil, 0, e
 		}
-		cost += c
+		cost += callCost
 		for k := range all {
 			if all[k].No == ep.No {
-				all[k].ScriptMD = script.ScriptMD
+				all[k].ScriptMD = script
 				all[k].ScriptStatus = "ready"
 			}
 		}
-		outputs = append(outputs, map[string]any{"no": ep.No, "script_md": script.ScriptMD})
+		outputs = append(outputs, map[string]any{"no": ep.No, "script_md": script})
 		if e = s.dramaProgress(ctx, j, (i+1)*90/len(selected)); e != nil {
 			return nil, 0, e
 		}
@@ -72,7 +79,8 @@ func (s *DramaService) runScripts(ctx context.Context, p *model.DramaProject, j 
 func (s *DramaService) saveDramaScript(ctx context.Context, j *model.DramaJob, no int, text, status string) error {
 	// 1. 状态与正文原子保存，失败时不通知前端。
 	err := s.repo.WithTx(ctx, func(tx repository.DramaTx) error {
-		if _, e := tx.Project(ctx, j.UserID, j.DramaID, true); e != nil {
+		p, e := tx.Project(ctx, j.UserID, j.DramaID, true)
+		if e != nil {
 			return e
 		}
 		active, e := tx.Job(ctx, j.UserID, j.DramaID, j.ID, true)
@@ -81,6 +89,10 @@ func (s *DramaService) saveDramaScript(ctx context.Context, j *model.DramaJob, n
 		}
 		if !dramaActive(active.Status) {
 			return errcode.ErrTaskNotCancelable
+		}
+		// 先把整部剧转成结构再读集（转换会归一未锁定集的 script_md）。
+		if e = s.ensureScriptStructured(ctx, tx, p); e != nil {
+			return e
 		}
 		eps, e := tx.Episodes(ctx, j.UserID, j.DramaID)
 		if e != nil {
@@ -96,7 +108,10 @@ func (s *DramaService) saveDramaScript(ctx context.Context, j *model.DramaJob, n
 			revision := ep.Revision
 			ep.ScriptStatus = status
 			if status == "ready" {
-				ep.ScriptMD = text
+				// 模型输出解析后与旧结构合并，渲染结果才是这一集的 script_md
+				if _, _, e = s.applyScriptText(ctx, tx, p, &ep, text); e != nil {
+					return e
+				}
 			}
 			return tx.SaveEpisode(ctx, &ep, revision)
 		}

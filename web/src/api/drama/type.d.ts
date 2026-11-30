@@ -1,5 +1,6 @@
 import type { AssetDto, BackendAssetDto } from "@/api/asset/type";
 import type { TaskStatus, TaskView } from "@/api/generation-task/type";
+import type { EditorTrack } from "@/components/timeline-editor/types";
 
 /**
  * 短剧工作室接口类型（契约 docs/design/短剧工作室/接口契约.md）。
@@ -34,8 +35,8 @@ export type PauseCode = "user" | "credits" | "failed" | "context" | "custom_prom
 /** 原文切出来的单元种类：集 / 场次 / 章 / 段 */
 export type UnitKind = "episode" | "scene" | "chapter" | "chunk";
 
-/** 提示词的四个环节：剧本改编 / 资产拆解 / 资产图提示词 / 视频提示词 */
-export type PromptStep = "adapt" | "assets" | "asset_prompts" | "video";
+/** 提示词的五个环节：分集规划 / 分集剧本 / 资产拆解 / 资产图提示词 / 视频提示词 */
+export type PromptStep = "plan" | "scripts" | "assets" | "asset_prompts" | "video" | "board";
 
 /** 任务状态 */
 export type DramaJobStatus = "queued" | "running" | "succeeded" | "failed" | "canceled";
@@ -56,7 +57,7 @@ export type DramaSourceKind = "script" | "novel" | "";
 export type StartRatio = "9:16" | "16:9" | "4:3";
 
 /** 提示词来源：内置 / 我的提示词 / 后台技能 */
-export type PromptSource = "builtin" | "mine" | "skill";
+export type PromptSource = "builtin" | "mine" | "skill" | "preset";
 
 /** 一个环节的提示词选择（提交给后端的结构）：mine 带 id，skill 带技能 name */
 export interface PromptChoice {
@@ -66,20 +67,38 @@ export interface PromptChoice {
   id?: string;
   /** source = skill 时的技能 name */
   skill?: string;
+  revision?: number;
 }
 
-/** 四个环节的提示词选择；省略的环节等于内置 */
+export interface PromptPreset {
+  id: string;
+  name: string;
+  description: string;
+  revision: number;
+}
+
+export interface PromptPresetGroup {
+  step: PromptStep;
+  default_id: string;
+  items: PromptPreset[];
+}
+
+/** 各环节的提示词选择；省略的环节等于内置 */
 export type PromptChoices = Partial<Record<PromptStep, PromptChoice>>;
 
 /** 已建剧的一个环节提示词设置（快照来源与展示名） */
 export interface PromptSetting extends PromptChoice {
+  version?: number;
+  update_available?: boolean;
   /** 展示名，如「内置」「我的 · 古风资产」「技能 · 跨集连续性」 */
   label: string;
   /** true 表示快照来源（我的提示词 / 技能）已被删或停用：快照照常可用，界面标红提示 */
   missing?: boolean;
+  /** 只有故事板环节带正文（{ board: 模板 }）：前端按它拼宫格图提示词；其他环节不返回 */
+  bodies?: Record<string, string>;
 }
 
-/** 已建剧的四个环节提示词设置 */
+/** 已建剧的各环节提示词设置 */
 export type PromptSettings = Record<PromptStep, PromptSetting>;
 
 export interface BackendDramaSummary {
@@ -107,9 +126,13 @@ export interface BackendEpisodeSummary {
   segment_count?: number;
   segment_seconds?: number;
   done_segment_count?: number;
+  /** 有采用且未过期故事板的片段数；老后端没有按 0 */
+  done_board_count?: number;
   /** 三期字段（契约 §14）：成片与是否过期；后端还没带时按「没有成片」处理 */
   final?: BackendAssetDto | null;
   final_stale?: boolean;
+  /** 成片导出时用的规格；旧成片没记录时为 null */
+  final_spec?: BackendExportSpec | null;
   /** 开场钩子；规划前建的老集为空 */
   hook?: string;
   /** 结尾悬念；规划前建的老集为空 */
@@ -135,6 +158,8 @@ export interface BackendJobView {
   error_code: number;
   error_message: string;
   created_at: string;
+  /** 开始执行的时间；排队中为 null，老后端没有这个字段 */
+  started_at?: string | null;
   finished_at: string | null;
   /** compose 成功时 `{asset, skipped_seqs}`；其他步骤为 null（契约 §14） */
   result?: { asset: BackendAssetDto; skipped_seqs: number[] | null } | null;
@@ -146,11 +171,12 @@ export interface BackendJobView {
   batch_to?: number;
 }
 
-/** 三类资产各自的图片模型 key，空串 = 不指定 */
+/** 三类资产和故事板各自的图片模型 key，空串 = 不指定（故事板跟随场景图片模型） */
 export interface DramaImageModels {
   character: string;
   scene: string;
   prop: string;
+  board: string;
 }
 
 export interface BackendDramaView {
@@ -191,13 +217,23 @@ export interface BackendDramaView {
   pause_reason?: string;
   /** 暂停原因分类 */
   pause_code?: PauseCode | "";
-  /** 四个环节当前的提示词设置 */
+  /** 各环节当前的提示词设置 */
   prompt_settings?: PromptSettings;
+  /** 自动规划中的预计耗时原料；不在规划中为 null，老后端没有 */
+  eta?: {
+    analyze_seconds: number;
+    plan_seconds: number;
+    plan_batches_left: number;
+  } | null;
 }
 
 export interface BackendDramaStyles {
   genres: { key: string; name: string }[] | null;
-  styles: { key: string; name: string; prompt: string }[] | null;
+  /**
+   * 画风清单。preview_url 由后台维护：内置画风是前端静态相对路径（/drama-styles/<key>.webp），
+   * 后台上传的是公开预览路由地址（/api/v1/drama-presets/previews/<uuid>.webp）。
+   */
+  styles: { key: string; name: string; prompt: string; preview_url?: string | null }[] | null;
 }
 
 /** 列表项 */
@@ -232,10 +268,14 @@ export interface EpisodeSummary {
   segmentSeconds: number;
   /** 有「采用」视频的片段数 */
   doneSegmentCount: number;
+  /** 有采用且未过期故事板的片段数 */
+  doneBoardCount: number;
   /** 合成好的成片；没有为 null */
   final: AssetDto | null;
   /** 成片之后有片段改了采用 / 顺序 / 增删：提示「成片已过期，可重新合成」 */
   finalStale: boolean;
+  /** 成片导出时用的规格；旧成片没记录时为 null */
+  finalSpec: ExportSpec | null;
   /** 开场钩子，没有为空串 */
   hook: string;
   /** 结尾悬念，没有为空串 */
@@ -263,6 +303,8 @@ export interface DramaJob {
   errorCode: number;
   errorMessage: string;
   createdAt: string;
+  /** 开始执行的时间；排队中为 null */
+  startedAt: string | null;
   finishedAt: string | null;
   /** compose 成功的结果；其他步骤为 null */
   result: DramaJobResult | null;
@@ -323,13 +365,23 @@ export interface Drama {
   pauseReason: string;
   /** 暂停原因分类，没有为空串 */
   pauseCode: PauseCode | "";
-  /** 四个环节当前的提示词设置；老数据全是内置 */
+  /** 各环节当前的提示词设置；老数据全是内置 */
   promptSettings: PromptSettings;
+  /** 自动规划中的预计耗时原料；不在规划中为 null */
+  eta: DramaEta | null;
+}
+
+/** 预计耗时原料：同模型粗读 / 每批规划的历史中位耗时（秒，历史不足为 0）和剩余规划批次数 */
+export interface DramaEta {
+  analyzeSeconds: number;
+  planSeconds: number;
+  planBatchesLeft: number;
 }
 
 export interface DramaStyles {
   genres: { key: string; name: string }[];
-  styles: { key: string; name: string; prompt: string }[];
+  /** previewUrl 为空表示这条画风还没有预览图，选择器用渐变占位 */
+  styles: { key: string; name: string; prompt: string; previewUrl: string }[];
 }
 
 /** 分页列表（沿用 OKPage） */
@@ -366,7 +418,13 @@ export interface CreateDramaInput {
   videoModel?: string;
   /** 人物 / 场景 / 物品资产用的图片模型 key；省略的项 = 不指定 */
   imageModels?: { character?: string; scene?: string; prop?: string };
-  /** 四个环节的提示词选择；省略的环节 = 内置 */
+  /** 人物 / 场景 / 物品资产新建节点默认的生成参数（参数名 → 取值，如 aspect_ratio: 16:9）；省略的项 = 用模型默认 */
+  imageParams?: {
+    character?: Record<string, string>;
+    scene?: Record<string, string>;
+    prop?: Record<string, string>;
+  };
+  /** 各环节的提示词选择；省略的环节 = 内置 */
   prompts?: PromptChoices;
 }
 
@@ -381,6 +439,8 @@ export interface UpdateDramaInput {
   textModel?: string;
   outlineMd?: string;
   charactersMd?: string;
+  /** 人物 / 场景 / 物品资产的图片模型；空串 = 跟随默认 */
+  imageModels?: DramaImageModels;
   /** 重新选择各环节的提示词：保存时重新快照正文，只影响之后提交的任务 */
   prompts?: PromptChoices;
 }
@@ -390,7 +450,6 @@ export interface UpdateEpisodeInput {
   revision: number;
   title?: string;
   synopsis?: string;
-  scriptMd?: string;
   /** 开场钩子 */
   hook?: string;
   /** 结尾悬念 */
@@ -405,6 +464,30 @@ export interface DramaJobInput {
   ratio?: DramaRatio;
   /** storyboard：所选视频模型的单段时长上限（秒），缺省 15，范围 4–60 */
   maxSeconds?: number;
+  /** storyboard：片场当前选的视频模型，后端按它的参考音频上限切段；缺省用项目视频模型 */
+  videoModel?: string;
+  /** compose：导出规格；缺省按后端默认（跟随素材分辨率、30fps、高画质） */
+  spec?: ExportSpec;
+}
+
+/** 导出画质：标准 / 高 / 极高 */
+export type ExportQuality = "standard" | "high" | "best";
+
+/** 成片导出规格 */
+export interface ExportSpec {
+  /** 分辨率：画面短边像素（720 / 1080 / 1440） */
+  shortSide: 720 | 1080 | 1440;
+  /** 帧率（每秒帧数） */
+  fps: 24 | 25 | 30;
+  /** 画质 */
+  quality: ExportQuality;
+}
+
+/** 后端的导出规格（原样 snake_case）；short_side 为 0 表示跟随素材 */
+export interface BackendExportSpec {
+  short_side: number;
+  fps: number;
+  quality: string;
 }
 
 /** WebSocket drama.episode 事件载荷：该集剧本状态已保存，需重新读取短剧详情。 */
@@ -446,6 +529,9 @@ export interface BackendSegmentView {
   /** 按格式存的转写稿；老后端可能没有 */
   adaptations?: Partial<Record<AdaptFormat, BackendSegmentAdaptation>> | null;
 }
+
+/** 故事板宫格布局（列 x 行） */
+export type BoardLayout = "2x2" | "2x3" | "3x2" | "3x3";
 
 /** 需要转写的提示词格式（Seedance 是原稿本身，不存转写稿） */
 export type AdaptFormat = "h3" | "generic";
@@ -526,6 +612,25 @@ export interface SegmentGenerateBody {
 }
 
 export type SegmentGenerateResult = { task: TaskView };
+
+/** POST /drama-segments/:sid/board 请求体：片场生成故事板，后端写画布上的故事板节点并建图片任务 */
+export interface BoardGenerateBody {
+  model_id: string;
+  /** 按图片模型能力组装好的任务输入 */
+  input: Record<string, unknown>;
+  /** 节点上的提示词（@ 引用原样保留） */
+  prompt: string;
+  /** 节点参数（含 prompt、比例） */
+  params: Record<string, unknown>;
+  /** 新建节点的标题 */
+  label: string;
+  /** 出图时原稿的 SHA-256 */
+  source_hash: string;
+  layout: BoardLayout;
+  shot_count: number;
+  /** 要连进故事板节点的资产节点 id */
+  refs: string[];
+}
 
 /** WebSocket drama.segment 事件载荷（原样 snake_case） */
 export interface DramaSegmentEvent {
@@ -616,11 +721,12 @@ export interface SourceEstimateInput {
   episodeSeconds: number;
   /** 文本模型 key，空串 = 默认模型 */
   textModel: string;
+  planPrompt?: PromptChoice;
 }
 
-/** 内置提示词的一页（剧本改编有「分集规划 / 分集剧本」两页，其他环节一页） */
+/** 内置提示词的一页（现在每个环节一页） */
 export interface PromptPage {
-  /** 页 key：plan / scripts / breakdown / asset_prompts / storyboard */
+  /** 页 key：plan / scripts / breakdown / asset_prompts / storyboard / board */
   key: string;
   /** 页签名 */
   label: string;
@@ -664,7 +770,7 @@ export interface MyPromptInput {
   revision?: number;
 }
 
-/** 后台已启用且标了该环节的技能 */
+/** 后台打开了该环节、且有生效版本的技能 */
 export interface DramaSkill {
   /** 技能 name */
   name: string;
@@ -716,4 +822,273 @@ export interface BackendSourcePreflight {
     credits: number;
     minutes: number;
   };
+}
+
+/** 时间线段的来源：分镜片段的某条视频结果、画布素材 / 本地导入的素材，或文字（字幕） */
+export type TimelineClipKind = "segment" | "asset" | "text";
+
+/** 素材段的种类 */
+export type TimelineMedia = "video" | "image" | "audio";
+
+/** 轨道种类 */
+export type TimelineTrackKind = "main" | "overlay" | "audio" | "text";
+
+/** 对账带来的变化种类：片段删除 / 取消采用 / 换了采用 / 占位采用了 / 新增片段 */
+export type TimelineChangeKind = "removed" | "unadopted" | "swapped" | "adopted" | "added";
+
+/** 后端时间线段（原样 snake_case，id 是编码串） */
+export interface BackendTimelineClip {
+  id: string;
+  kind: TimelineClipKind;
+  /** 只用于 kind=segment */
+  segment_id?: string | null;
+  /** 只用于 kind=segment；空 = 主轨上待采用的占位 */
+  task_id?: string | null;
+  /** 只用于 kind=segment；附属轨上的片段后端视为 true */
+  pinned?: boolean;
+  /** 只用于 kind=asset */
+  /** 素材 ID：原始数字（和素材接口、画布节点一致，不是编码串）；不是素材段为 null */
+  asset_id?: number | null;
+  /** 只用于 kind=asset */
+  media?: TimelineMedia | "";
+  /** 只用于 kind=text */
+  text?: string;
+  /** 只用于 kind=text：subtitle / title */
+  style?: "subtitle" | "title";
+  /** 只用于 kind=text：top / middle / bottom */
+  pos?: "top" | "middle" | "bottom";
+  /** 只用于 kind=text：字号百分比 60–180 */
+  size?: number;
+  in_ms: number;
+  out_ms: number;
+  /** 附属轨必填；主轨不存 */
+  start_ms?: number;
+  muted?: boolean;
+  /** 音量百分比 0–200，后端始终序列化 */
+  volume?: number;
+  fade_in_ms?: number;
+  fade_out_ms?: number;
+  /** 以下四项只有叠加轨用：中心点横向 / 纵向百分比、画面宽度百分比、不透明度百分比 */
+  x?: number;
+  y?: number;
+  scale?: number;
+  opacity?: number;
+}
+
+/** 后端时间线轨道 */
+export interface BackendTimelineTrack {
+  id: string;
+  kind: TimelineTrackKind;
+  /** 只有 audio 轨有：voice / music / sfx */
+  role?: "voice" | "music" | "sfx" | null;
+  name: string;
+  muted?: boolean;
+  hidden?: boolean;
+  locked?: boolean;
+  clips: BackendTimelineClip[] | null;
+}
+
+/** GET/PUT /dramas/:id/episodes/:no/timeline 的响应 */
+export interface BackendTimelineView {
+  tracks: BackendTimelineTrack[] | null;
+  removed_segment_ids: string[] | null;
+  /** 「已导入」的素材，原始数字 ID */
+  imports: number[] | null;
+  revision: number;
+  changes:
+    | { kind: TimelineChangeKind; segment_id: string | null; seq: number; clip_id: string }[]
+    | null;
+  invalid_clip_ids: string[] | null;
+  assets: BackendAssetDto[] | null;
+}
+
+/**
+ * 时间线段里宿主私有的部分（放在通用片段的 host 字段里，编辑器原样保留）。
+ * 后端用 0 表示「没有」的 ID，这里统一成空串。
+ */
+export interface DramaClipHost {
+  /** 段的来源种类 */
+  kind: TimelineClipKind;
+  /** 片段 ID；只用于 kind=segment */
+  segmentId: string;
+  /** 用的那条视频结果；空串 = 片段还没有采用（待采用占位，合成时跳过） */
+  taskId: string;
+  /** 用户在时间线里手动选了版本，不跟随片段的采用 */
+  pinned: boolean;
+  /** 素材 ID；只用于 kind=asset */
+  assetId: string;
+  /** 素材种类；只用于 kind=asset */
+  media: TimelineMedia | null;
+}
+
+/** 对账带来的一条变化 */
+export interface TimelineChange {
+  kind: TimelineChangeKind;
+  /** 片段 ID */
+  segmentId: string;
+  /** 片段序号（从 0 起）；被删的片段是它在原时间线里排第几个片段 */
+  seq: number;
+  /** 对应的主轨段；空串 = 段已移除 */
+  clipId: string;
+}
+
+/** 一集的粗剪时间线：轨道和片段就是编辑器的通用结构 */
+export interface Timeline {
+  /** 全部轨道，显示顺序为 字幕 → 叠加 → 主轨 → 音频 */
+  tracks: EditorTrack[];
+  /** 用户主动从主轨上删掉的片段，片场再改也不自动加回 */
+  removedSegmentIds: string[];
+  /** 「已导入」里的素材 ID */
+  imports: string[];
+}
+
+/** 读到的时间线 */
+export interface TimelineView extends Timeline {
+  /** 乐观锁版本；0 = 还没保存过（按片段现算的默认时间线） */
+  revision: number;
+  /** 这次读取时按片场同步的变化（只来自主轨） */
+  changes: TimelineChange[];
+  /** 固定的版本或素材已失效的段（所有轨） */
+  invalidClipIds: string[];
+  /** 所有轨和「已导入」引用的素材 */
+  assets: AssetDto[];
+}
+
+/** 剧本元素类型 */
+export type ScriptElementType =
+  /** 动作与画面 */
+  | "action"
+  /** 说话人（只带人物，不带正文） */
+  | "character"
+  /** 语气或同时发生的动作 */
+  | "parenthetical"
+  /** 台词 */
+  | "dialogue"
+  /** 转场 */
+  | "transition"
+  /** 字幕 */
+  | "subtitle"
+  /** 空镜 */
+  | "shot"
+  /** 闪回开始 */
+  | "flashback_start"
+  /** 闪回结束 */
+  | "flashback_end"
+  /** 作者备注，不进入拍摄，也不渲染进 script_md */
+  | "note";
+
+/** 内外景：空串表示没填 */
+export type ScriptIntExt = "" | "interior" | "exterior" | "interior_exterior";
+
+/** 后端原始的剧本元素 */
+export interface BackendScriptElementDto {
+  /** 元素 ID；新增时为 null */
+  id: string | null;
+  type: ScriptElementType;
+  text: string;
+  /** 仅 character 类型有值 */
+  character_id: string | null;
+  /** 仅 character 类型：空 / OS / VO */
+  extension: string;
+}
+
+/** 后端原始的场次 */
+export interface BackendScriptSceneDto {
+  /** 场次 ID；新增时为 null */
+  id: string | null;
+  int_ext: string;
+  time_label: string;
+  location_id: string | null;
+  title: string;
+  summary: string;
+  emotions: string[] | null;
+  extra_character_ids: string[] | null;
+  props: string[] | null;
+  elements: BackendScriptElementDto[] | null;
+}
+
+/** 后端原始的一集剧本 */
+export interface BackendScriptViewDto {
+  revision: number;
+  locked: boolean;
+  warnings: { line: number; message: string }[] | null;
+  scenes: BackendScriptSceneDto[] | null;
+}
+
+/** 剧本的一行 */
+export interface ScriptElementDto {
+  /** 元素 ID；null 表示还没保存过 */
+  id: string | null;
+  type: ScriptElementType;
+  /** 正文；character 类型恒为空串 */
+  text: string;
+  /** 说话人的人物 ID，仅 character 类型有值 */
+  characterId: string | null;
+  /** 画外音标记：空串 / OS（内心独白）/ VO（画外音、电话） */
+  extension: "" | "OS" | "VO";
+}
+
+/** 一集里的一场；场号由顺序推出 */
+export interface ScriptSceneDto {
+  /** 场次 ID；null 表示还没保存过 */
+  id: string | null;
+  intExt: ScriptIntExt;
+  /** 日 / 夜，或自由文本；空串表示没填 */
+  timeLabel: string;
+  /** 地点 ID，null 表示没选 */
+  locationId: string | null;
+  /** 场次短标题 */
+  title: string;
+  /** 场次梗概 */
+  summary: string;
+  /** 情绪标签 */
+  emotions: string[];
+  /** 出场但不说话的人物 ID */
+  extraCharacterIds: string[];
+  /** 本场道具名 */
+  props: string[];
+  elements: ScriptElementDto[];
+}
+
+/** 一集的结构化剧本 */
+export interface ScriptDto {
+  /** 集级乐观锁版本号，整集保存时带上 */
+  revision: number;
+  /** 已锁定：只读 */
+  locked: boolean;
+  /** 解析时的提示（只有粘贴解析会有） */
+  warnings: { line: number; message: string }[];
+  scenes: ScriptSceneDto[];
+}
+
+/** 人物或地点表里的一项 */
+export interface ScriptEntityDto {
+  id: string;
+  name: string;
+  aliases: string[];
+  /** 备注，只有人物有 */
+  note: string;
+  /** 拆解后关联的画布节点 ID，null 表示还没有 */
+  canvasNodeId: string | null;
+  /** false 表示解析剧本时自动登记、等用户确认 */
+  confirmed: boolean;
+  /** 出现的集号，升序 */
+  episodes: number[];
+  /** 人物的发言次数（角色行条数）；地点恒为 0 */
+  lines: number;
+}
+
+/** 剧本人物表或地点表 */
+export type ScriptEntityKind = "character" | "location";
+
+/** 后端原始的人物或地点 */
+export interface BackendScriptEntityDto {
+  id: string;
+  name: string;
+  aliases: string[] | null;
+  note: string;
+  canvas_node_id: string;
+  confirmed: boolean;
+  episodes: number[] | null;
+  lines: number;
 }

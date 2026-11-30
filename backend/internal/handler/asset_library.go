@@ -55,6 +55,19 @@ func (h *AssetLibraryHandler) ListGenerated(c *gin.Context) {
 	response.OK(c, page)
 }
 
+// HideGenerated 生成历史里删除一条：只从历史隐藏，不删素材（素材 id 是数字）
+func (h *AssetLibraryHandler) HideGenerated(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	if err := h.svc.HideGenerated(c.Request.Context(), currentUserID(c), id); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, nil)
+}
+
 // ListFolders 当前用户的全部文件夹（不分页）
 func (h *AssetLibraryHandler) ListFolders(c *gin.Context) {
 	v, err := h.svc.ListFolders(c.Request.Context(), currentUserID(c))
@@ -133,7 +146,7 @@ func (h *AssetLibraryHandler) AddItem(c *gin.Context) {
 	if !BindJSON(c, &req) {
 		return
 	}
-	v, created, err := h.svc.AddItem(c.Request.Context(), currentUserID(c), req.AssetID, uint64(req.FolderID))
+	v, created, err := h.svc.AddItem(c.Request.Context(), currentUserID(c), req.AssetID, uint64(req.FolderID), req.Name)
 	if err != nil {
 		response.Fail(c, err)
 		return
@@ -143,6 +156,24 @@ func (h *AssetLibraryHandler) AddItem(c *gin.Context) {
 		return
 	}
 	response.OK(c, v)
+}
+
+// RenameItem 修改当前用户个人资产库的素材名称。
+func (h *AssetLibraryHandler) RenameItem(c *gin.Context) {
+	id, ok := CanvasPathID(c)
+	if !ok {
+		return
+	}
+	var req model.RenameAssetLibraryItemReq
+	if !BindJSON(c, &req) {
+		return
+	}
+	name, err := h.svc.RenameItem(c.Request.Context(), currentUserID(c), id, req.Name)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, gin.H{"name": name})
 }
 
 // MoveItem 移动库条目到另一个文件夹（folder_id 为 null 表示根目录）

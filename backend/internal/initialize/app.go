@@ -18,6 +18,7 @@ import (
 	"video-canvas/internal/cache"
 	"video-canvas/internal/canvasdoc"
 	"video-canvas/internal/config"
+	"video-canvas/internal/drama"
 	"video-canvas/internal/handler"
 	agenthandler "video-canvas/internal/handler/agent"
 	"video-canvas/internal/hualong"
@@ -30,6 +31,7 @@ import (
 	"video-canvas/internal/pkg/logger"
 	"video-canvas/internal/pkg/videoframe"
 	"video-canvas/internal/pkg/ws"
+	"video-canvas/internal/provider/arkasset"
 	"video-canvas/internal/provider/fx"
 	"video-canvas/internal/provider/plugin"
 	"video-canvas/internal/provider/pluginrunner"
@@ -52,16 +54,17 @@ type App struct {
 	rdb    *redis.Client
 	server *http.Server
 
-	hub        *ws.Hub                  // WebSocket 连接管理，退出时需要显式关闭（Shutdown 不会等已劫持的连接）
-	taskQueue  *queue.Runtime           // 生成任务队列（River）：本实例是否执行任务由 ai.worker.enabled 决定，但入队和后台操作总是可用
-	queueConn  *pgxpool.Pool            // 队列用来 LISTEN 新任务通知的专用连接池，退出时关闭
-	skills     *agentsvc.SkillService   // Agent 技能库；后台周期清理过期暂存和待删除的版本
-	agent      *agentRuntime            // 画布 Agent 的桥和运行进程；agent.enabled=false 时为 nil
-	runnerStop func()                   // 停止 plugin-runner 子进程的监督并结束进程；非 spawn 模式为 nil
-	assets     *service.AssetService    // 素材服务；后台定期用它清理过期未登记的直传对象
-	loginLogs  *service.LoginLogCleaner // 登录记录清理器；后台每天清理超过保留天数的记录
-	observe    *agentsvc.ObserveService // Agent 运行观测；后台每天清理超过 30 天的工具参数和结果
-	payment    *service.PaymentService  // 积分充值；后台每 30 秒补单、处理超时订单
+	hub        *ws.Hub                   // WebSocket 连接管理，退出时需要显式关闭（Shutdown 不会等已劫持的连接）
+	taskQueue  *queue.Runtime            // 生成任务队列（River）：本实例是否执行任务由 ai.worker.enabled 决定，但入队和后台操作总是可用
+	queueConn  *pgxpool.Pool             // 队列用来 LISTEN 新任务通知的专用连接池，退出时关闭
+	skills     *agentsvc.SkillService    // Agent 技能库；后台周期清理过期暂存和待删除的版本
+	agent      *agentRuntime             // 画布 Agent 的桥和运行进程；agent.enabled=false 时为 nil
+	runnerStop func()                    // 停止 plugin-runner 子进程的监督并结束进程；非 spawn 模式为 nil
+	assets     *service.AssetService     // 素材服务；后台定期用它清理过期未登记的直传对象
+	loginLogs  *service.LoginLogCleaner  // 登录记录清理器；后台每天清理超过保留天数的记录
+	cliDevices *service.CLIDeviceCleaner // 命令行设备授权清理器；后台每天清理过期的设备码
+	observe    *agentsvc.ObserveService  // Agent 运行观测；后台每天清理超过 30 天的工具参数和结果
+	payment    *service.PaymentService   // 积分充值；后台每 30 秒补单、处理超时订单
 }
 
 // NewApp 初始化基础设施并手动组装依赖：repository -> service -> handler -> router。
@@ -99,8 +102,18 @@ func NewApp(cfg *config.Config) (*App, error) {
 	}
 	idcodec.Init(idKey)
 
+	// 实时推送的连接中心：画布节点级编辑等业务写库后经它推给浏览器（ticket 存储在下面按 Redis 是否开启创建）
+	hub := ws.NewHub()
+
 	// 画布
 	canvasProjectRepo := repository.NewCanvasProjectRepository(db)
+
+	// 命令行：设备授权签发的是同一套 JWT（含 token_version，改密码后同样失效）。
+	cliDeviceRepo := repository.NewCLIDeviceRepository(db)
+	cliDeviceSvc := service.NewCLIDeviceService(service.CLIDeviceDeps{
+		Repo: cliDeviceRepo, Users: userRepo, Issuer: userSvc, TokenDays: settingsSvc,
+		Limiter: cache.NewRegisterCodeStore(rdb), // 申请设备码免登录，按 IP 限频；Redis 关闭时降级为进程内存
+	})
 
 	// AI 配置（平台协议 / 模型 / 凭证）：service 同时是 provider.Registry 与 provider.SecretResolver
 	aiConfigRepo := repository.NewAIConfigRepository(db)
@@ -129,7 +142,9 @@ func NewApp(cfg *config.Config) (*App, error) {
 	assetSvc.SetUploadIntents(repository.NewUploadIntentRepository(db))        // 开启浏览器直传
 	// 画布列表的封面：素材 key 换成稳定的 /files 地址并带 v=thumb 取缩略图（没有处理服务时服务端回退到原图）
 	canvasProjectSvc := service.NewCanvasProjectService(canvasProjectRepo,
-		service.WithCoverURL(func(key string) string { return assetSvc.FileURL(key) + "?v=thumb" }))
+		service.WithCoverURL(func(key string) string { return assetSvc.FileURL(key) + "?v=thumb" }),
+		service.WithCanvasBroadcaster(hub),                             // 节点级编辑写库后推 canvas.patch
+		service.WithCanvasModelOps(service.RegistryModelOps(aiCfgSvc))) // 按模型能力校验 mode，与 Agent 一致
 	// 图片处理服务：给素材所在存储配置的云厂商缩略图 / 视频封面；素材服务通过它解析 /files?v=thumb|poster
 	processorSvc := service.NewImageProcessorService(repository.NewImageProcessorRepository(db), storageRepo, storeRegistry, service.NewHTTPProcessorFetcher())
 	assetSvc.SetVariantResolver(processorSvc)
@@ -149,7 +164,6 @@ func NewApp(cfg *config.Config) (*App, error) {
 	})
 
 	// 实时推送：Redis 开启时 ticket 存 Redis，关闭时降级为进程内存
-	hub := ws.NewHub()
 	ticketStore := ws.NewTicketStore(rdb)
 
 	runnerClient, runnerStop, err := newPluginRunnerClient(cfg)
@@ -158,17 +172,19 @@ func NewApp(cfg *config.Config) (*App, error) {
 		closeDB(db)
 		return nil, err
 	}
+	virtualHumanRepo := repository.NewVirtualHumanRepository(db)
+	filedAssets := service.NewFiledAssetResolver(virtualHumanRepo)
 	executor := plugin.New(plugin.Options{
-		Runner:    runnerClient,
-		Codes:     pluginCodeStore{repo: aiPluginRepo},
-		Secrets:   aiCfgSvc,
-		Assets:    assetSvc,
-		Saver:     assetSvc,
-		IPAllowed: outboundIPPolicy(cfg),
+		Runner:      runnerClient,
+		Codes:       pluginCodeStore{repo: aiPluginRepo},
+		Secrets:     aiCfgSvc,
+		Assets:      assetSvc,
+		Saver:       assetSvc,
+		FiledAssets: filedAssets, // 真人库里备案可用的图片换成 asset://
+		IPAllowed:   outboundIPPolicy(cfg),
 
-		AllowedHosts: hualong.Hosts(), // 华龙部署限定：生成请求只发自己的网关
-
-		UseCallerKey: userGW.UserKeyEnabled(), // 华龙部署限定：出网鉴权用当前用户的网关密钥
+		AllowedHosts: hualong.Hosts(), // 华龙部署只允许自己的模型网关
+		UseCallerKey: userGW.UserKeyEnabled(),
 	})
 
 	// 生成任务：提交 / 对账 / 取消 / 积分事务
@@ -188,20 +204,46 @@ func NewApp(cfg *config.Config) (*App, error) {
 	// 短剧流水线的文本步骤用后台的 Agent 模型（经 LLM 网关直接请求渠道）与账户计价；拆解写画布与角色卡由同一事务提交。
 	skillSvc := agentsvc.NewSkillService(repository.NewAgentSkillRepository(db), storeRegistry, auditRepo, agentsvc.SkillOptions{})
 	dramaRepo := repository.NewDramaRepository(db)
-	dramaCanvasSvc := service.NewDramaCanvasService(repository.NewDramaCanvasRepository(db), hub)
-	dramaSegments := service.NewDramaSegmentService(service.DramaSegmentDeps{Repo: dramaRepo, Tasks: taskSvc, Assets: assetSvc, Broadcaster: hub})
+	dramaPresetRepo := repository.NewDramaPresetRepository(db)
+	// 开拍设置的题材 / 画风改由后台维护（drama_presets 表）；目录在 internal/drama 里做 60 秒缓存，
+	// 后台保存后立刻失效。注入失败（表为空、查询报错）时目录自动回落编译期内置 styles.json。
+	drama.SetCatalogSource(func(ctx context.Context) (drama.Catalog, error) {
+		return service.LoadDramaCatalog(ctx, dramaPresetRepo)
+	})
+	// 预设的后台维护：题材与画风同一套增删改 / 启停 / 排序，写操作进审计；
+	// 画风预览图落默认存储，公开地址走 /api/v1/drama-presets/previews/*（本地直出、私有桶现签名）
+	dramaPresetSvc := service.NewDramaPresetService(service.DramaPresetDeps{
+		Repo: dramaPresetRepo, Stores: storeRegistry, Audit: auditRepo,
+	})
+	dramaCanvasRepo := repository.NewDramaCanvasRepository(db)
+	dramaCanvasSvc := service.NewDramaCanvasService(dramaCanvasRepo, hub)
+	// 片段服务也管片场里的故事板：后端写短剧画布上的故事板节点，任务结束后把结果写回
+	dramaSegments := service.NewDramaSegmentService(service.DramaSegmentDeps{Repo: dramaRepo, Tasks: taskSvc, Assets: assetSvc, Broadcaster: hub, Canvas: dramaCanvasRepo})
 	// 短剧和环节协议层共用同一个 LLM 网关实例，渠道限流（RPS / 并发）才是对两者合计生效。
 	textGateway := llmgateway.New(llmgateway.Options{IPAllowed: outboundIPPolicy(cfg), Observer: llmlog.Observer{}, AllowedHosts: hualong.Hosts()})
+	var dramaPresets service.DramaPromptPresetRepo
+	if cfg.Drama.PromptPresetsEnabled {
+		dramaPresets = repository.NewDramaPromptPresetRepository(db)
+	}
 	dramaSvc := service.NewDramaService(service.DramaDeps{
+		Presets:     dramaPresets,
 		OutboundKey: service.OutboundKeyResolver(userGW, aiCfgSvc),
-		Repo:        dramaRepo, Settings: dramaRepo, Skills: skillSvc, Registry: aiCfgSvc, Streamer: textGateway, Secrets: aiCfgSvc, Canvas: dramaCanvasSvc, Broadcaster: hub, Credits: settingsSvc, Billing: userGW,
+		Billing:     userGW,
+		Repo:        dramaRepo, Settings: dramaRepo, Skills: skillSvc, Registry: aiCfgSvc, Streamer: textGateway, Secrets: aiCfgSvc, Canvas: dramaCanvasSvc, Broadcaster: hub, Credits: settingsSvc,
 		Segments: dramaSegments, CanvasAssets: canvasProjectRepo,
-		Compose: videoframe.New(videoframe.Options{Timeout: 10 * time.Minute}), Assets: assetSvc,
+		Compose: videoframe.New(videoframe.Options{Timeout: 30 * time.Minute}), Assets: assetSvc, // 实际超时由合成任务按成片时长决定
 		// 列表封面：资产画布里第一张生成成功的图，和画布列表一样取缩略图
 		Covers: dramaRepo, CoverURL: func(key string) string { return assetSvc.FileURL(key) + "?v=thumb" },
 	})
 	// 片场转写用短剧服务的文本模型调用；两者互相依赖，组装完再注入。
 	dramaSegments.SetAdapter(dramaSvc)
+	// 「剧本改编」拆成分集规划 / 分集剧本后，修补项目快照里的旧设置（迁移 0041 只能拆提示词表，编码 id 要在这里换）。
+	// 失败不阻塞启动：读取时会按旧 id 兜底拆分，下次启动再修补。
+	if n, err := service.SplitAdaptPromptSettings(context.Background(), dramaRepo); err != nil {
+		logger.Warn("修补短剧项目的剧本改编提示词设置失败，下次启动重试", zap.Error(err))
+	} else if n > 0 {
+		logger.Info("已把短剧项目的剧本改编提示词设置拆成分集规划和分集剧本", zap.Int("projects", n))
+	}
 
 	// 环节协议层（stepkit）：注册表在这里创建，业务包（营销等）在 registerSteps 里登记自己的环节；
 	// 后台「环节技能」页读写绑定与试跑，业务运行环节前用 stepSvc.Resolver() 取当前生效的方法。
@@ -220,8 +262,10 @@ func NewApp(cfg *config.Config) (*App, error) {
 		Repo: marketingRepo, Steps: stepRegistry, Resolver: stepSvc.Resolver(), Caller: stepCaller, Models: aiCfgSvc,
 		Assets: assetSvc, Tasks: taskSvc, Canvases: canvasProjectSvc, Frames: newVideoFrames(), Credits: settingsSvc, Billing: userGW, Broadcaster: hub,
 	})
-	// 生成任务的关联业务观察者：短剧片段和营销脚本各按节点前缀认领自己的任务。
+	// 生成任务的关联业务观察者：短剧片段和营销脚本各按节点前缀认领自己的任务；短剧画布上的故事板图片任务由片段服务认领。
 	taskSvc.SetTaskObserver(service.TaskObservers{dramaSegments, marketingSvc})
+	// 产物不依赖浏览器回写：任务落终态时由服务端写进画布节点，命令行与无人值守也看得到。
+	taskSvc.SetCanvasNodeBackfill(service.NewCanvasNodeBackfill(canvasProjectRepo, hub))
 	// 分镜表拆分镜：异步任务，提交、worker 执行和推送都在这个服务里；队列晚于它创建，入队器稍后回填到仓储
 	storyboardSvc := service.NewStoryboardService(service.StoryboardDeps{
 		Repo: storyboardRepo, Models: aiCfgSvc, Caller: stepCaller, Credits: settingsSvc, Broadcaster: hub,
@@ -260,6 +304,9 @@ func NewApp(cfg *config.Config) (*App, error) {
 	aiPluginSvc := service.NewAIPluginService(aiPluginRepo, aiCfgSvc, aiChannelRepo, plugin.NewPrechecker(runnerClient), aiCfgSvc)
 	aiChannelSvc := service.NewAIChannelService(aiChannelRepo, aiCfgSvc, aiCfgSvc, executor, aiChannelRepo, aiCfgSvc)
 	aiChannelSvc.RestrictHosts(hualong.ChannelHosts()) // 华龙部署限定：渠道地址只能是自己的网关
+	// 方舟虚拟人像库：真人库和生成时的审核状态查询共用一个客户端；解析器比渠道服务先建，这里补上备案目标
+	arkAssets := arkasset.New(arkasset.Options{})
+	filedAssets.UseFiling(aiChannelSvc, arkAssets)
 	adminAuditRepo := repository.NewAdminAssistantRepository(db)
 	adminUsers := service.NewAdminUserService(userRepo, auditRepo, settingsSvc, service.WithAdminControls(service.AdminControls{
 		Credits: taskRepo, // 积分调整与任务冻结 / 结算共用 LockCredit 行锁
@@ -363,23 +410,27 @@ func NewApp(cfg *config.Config) (*App, error) {
 		AgentProxy:      agentProxy,
 		Health:          handler.NewHealthHandler(db, rdb),
 		User:            userHandler,
-
-		Me:             handler.NewMeHandler(meSvc),
-		CanvasProject:  handler.NewCanvasProjectHandler(canvasProjectSvc),
-		Drama:          handler.NewDramaHandler(dramaSvc),
-		AdminStep:      handler.NewAdminStepHandler(stepSvc),
-		AdminFormatter: handler.NewAdminFormatterHandler(),
-		Marketing:      handler.NewMarketingHandler(marketingSvc),
-		DramaSegment:   handler.NewDramaSegmentHandler(dramaSegments),
+		Me:              handler.NewMeHandler(meSvc),
+		CanvasProject:   handler.NewCanvasProjectHandler(canvasProjectSvc),
+		Drama:           handler.NewDramaHandler(dramaSvc),
+		CanvasShare:     handler.NewCanvasShareHandler(service.NewCanvasShareService(repository.NewCanvasShareRepository(db), assetSvc, service.AgentCanvasDeliveryGuard(cfg.Agent))),
+		DramaShare:      handler.NewDramaShareHandler(service.NewDramaShareService(repository.NewDramaShareRepository(db), assetSvc)),
+		AdminStep:       handler.NewAdminStepHandler(stepSvc),
+		AdminFormatter:  handler.NewAdminFormatterHandler(),
+		Marketing:       handler.NewMarketingHandler(marketingSvc),
+		DramaSegment:    handler.NewDramaSegmentHandler(dramaSegments),
 		CanvasTransfer: handler.NewCanvasTransferHandler(service.NewCanvasTransferService(service.CanvasTransferDeps{
 			Canvases: canvasProjectRepo, Assets: assetSvc,
 			Tx: repository.NewCanvasTransferRepository(db), AppVersion: version.Version,
 			Limits: canvasdoc.DefaultLimits(), // 不能留零值：零值上限会拒绝所有导入文件
 			Now:    time.Now,
 		})),
+		CanvasOps:    handler.NewCanvasOpsHandler(canvasProjectSvc),
 		Storyboard:   handler.NewStoryboardHandler(storyboardSvc),
 		Conversation: handler.NewConversationHandler(service.NewConversationService(repository.NewConversationRepository(db), taskSvc)),
 		AgentSkill:   agenthandler.NewSkillHandler(skillSvc),
+		CLIDevice:    handler.NewCLIDeviceHandler(cliDeviceSvc),
+		CLIInstall:   handler.NewCLIInstallHandler(),
 		AgentObserve: agenthandler.NewAgentObserveHandler(observeSvc),
 		AnalysisToken: func(ctx context.Context, plain string) (uint64, uint64, error) {
 			who, err := observeSvc.AuthenticateToken(ctx, plain)
@@ -394,6 +445,10 @@ func NewApp(cfg *config.Config) (*App, error) {
 		AssetLibrary: handler.NewAssetLibraryHandler(service.NewAssetLibraryService(service.AssetLibraryDeps{
 			Folders: repository.NewAssetFolderRepository(db), Items: repository.NewAssetLibraryRepository(db),
 			Assets: assetRepo, Canvases: canvasProjectRepo, Views: assetSvc,
+		})),
+		VirtualHuman: handler.NewVirtualHumanHandler(service.NewVirtualHumanService(service.VirtualHumanDeps{
+			Repo: virtualHumanRepo, Canvases: canvasProjectRepo, Assets: assetSvc, AssetRows: assetRepo, Views: assetSvc,
+			Filing: aiChannelSvc, Client: arkAssets,
 		})),
 		Files:        handler.NewFilesHandler(assetSvc),
 		AIModel:      handler.NewAIModelHandler(aiCfgSvc, userGW),
@@ -421,6 +476,7 @@ func NewApp(cfg *config.Config) (*App, error) {
 		AdminSystem:    newAdminSystemHandler(cfg, db, taskRepo, auditRepo),
 		Showcase:       handler.NewShowcaseHandler(showcaseSvc),
 		Announcement:   handler.NewAnnouncementHandler(announcementSvc),
+		DramaPreset:    handler.NewDramaPresetHandler(dramaPresetSvc),
 		Payment:        pay.user,
 		AdminPayment:   pay.admin,
 		AdminRole:      roleLookup,
@@ -440,6 +496,7 @@ func NewApp(cfg *config.Config) (*App, error) {
 		runnerStop: runnerStop,
 		assets:     assetSvc,
 		loginLogs:  service.NewLoginLogCleaner(userRepo),
+		cliDevices: service.NewCLIDeviceCleaner(cliDeviceRepo, nil),
 		observe:    observeSvc,
 		payment:    pay.svc,
 		server: &http.Server{
@@ -599,6 +656,18 @@ func (a *App) Run(ctx context.Context) error {
 		<-loginDone
 	}()
 
+	// 命令行设备码清理：同样先于关库停止
+	cliCtx, cliCancel := context.WithCancel(context.Background())
+	cliDone := make(chan struct{})
+	go func() {
+		defer close(cliDone)
+		a.cleanupCLIDevices(cliCtx)
+	}()
+	defer func() {
+		cliCancel()
+		<-cliDone
+	}()
+
 	// Agent 观测大字段清理：先于关库停止
 	observeCtx, observeCancel := context.WithCancel(context.Background())
 	observeDone := make(chan struct{})
@@ -697,6 +766,9 @@ func (a *App) cleanupUploads(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if err := repository.NewCanvasShareRepository(a.db).SweepStages(ctx, a.assets.DeleteStagedObject); err != nil {
+				logger.Error("回收过期画布交付对象失败", zap.Error(err))
+			}
 			if n, err := a.assets.CleanupUploads(ctx, 200); err != nil {
 				logger.Error("清理过期直传失败", zap.Error(err))
 			} else if n > 0 {
@@ -738,6 +810,31 @@ func (a *App) cleanupLoginLogsOnce(ctx context.Context) {
 	}
 	if n > 0 {
 		logger.Info("已清理过期登录记录", zap.Int64("count", n))
+	}
+}
+
+// cliDeviceCleanupInterval 是清理过期设备授权记录的间隔：记录只活 10 分钟，每天扫一次足够。
+const cliDeviceCleanupInterval = 24 * time.Hour
+
+// cleanupCLIDevices 启动后延迟随机一小段时间清理一次，之后每天一次，直到 ctx 取消。
+// 失败只记日志，下一轮会继续清；不影响服务。
+func (a *App) cleanupCLIDevices(ctx context.Context) {
+	delay := time.Minute + time.Duration(rand.Int64N(int64(loginLogCleanupMaxDelay-time.Minute))) //nolint:gosec // 只是错峰用的随机延迟，不需要密码学随机
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			n, err := a.cliDevices.Cleanup(ctx)
+			if err != nil {
+				logger.Error("清理过期命令行设备码失败", zap.Error(err))
+			} else if n > 0 {
+				logger.Info("已清理过期命令行设备码", zap.Int64("count", n))
+			}
+			timer.Reset(cliDeviceCleanupInterval)
+		}
 	}
 }
 

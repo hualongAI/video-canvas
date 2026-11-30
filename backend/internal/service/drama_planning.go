@@ -70,6 +70,9 @@ func (s *DramaService) importScriptTx(ctx context.Context, tx repository.DramaTx
 			if err := tx.SaveEpisode(ctx, &ep, 0); err != nil {
 				return err
 			}
+			if err := s.resyncScript(ctx, tx, p, &ep); err != nil {
+				return err
+			}
 		}
 	}
 	fields := map[string]any{"phase": "done", "plan_cursor": p.UnitsTotal, "range_end": p.UnitsTotal, "status": "ready", "pause_code": "", "pause_reason": ""}
@@ -118,7 +121,7 @@ func (s *DramaService) Planning(ctx context.Context, userID, id uint64, action s
 	}
 	var snap *provider.Snapshot
 	if action != "pause" {
-		snap, err = s.resolvePlanningModel(ctx, p.TextModel)
+		snap, err = s.resolveModel(ctx, p.TextModel)
 		if err != nil {
 			return nil, err
 		}
@@ -169,7 +172,7 @@ func (s *DramaService) EstimatePlanning(ctx context.Context, userID, id uint64, 
 	for i := range units {
 		units[i].No = i + 1
 	}
-	return s.estimateSource(ctx, drama.PreflightResult{Text: drama.UnitSource(units), Units: units}, model.DramaSourceEstimateReq{SourceKind: p.SourceKind, EpisodeSeconds: p.EpisodeSeconds, TextModel: p.TextModel}, p.SourceSummary == "")
+	return s.estimateSource(ctx, drama.PreflightResult{Text: drama.UnitSource(units), Units: units}, model.DramaSourceEstimateReq{SourceKind: p.SourceKind, EpisodeSeconds: p.EpisodeSeconds, TextModel: p.TextModel}, p.SourceSummary == "", promptSettings(p)["plan"])
 }
 
 // publishDrama 提交后通知客户端重新读取阶段和新增分集。
@@ -226,17 +229,13 @@ func expandPlanningRange(ctx context.Context, tx repository.DramaTx, p *model.Dr
 	return nil
 }
 
-// restorePlanningPrompt 仅在自定义改编正文失败后切换内置，不改动已入队任务。
+// restorePlanningPrompt 仅在自定义分集规划正文失败后把分集规划切回内置，分集剧本等其他环节不动，也不改动已入队任务。
 func (s *DramaService) restorePlanningPrompt(ctx context.Context, tx repository.DramaTx, p *model.DramaProject, step string) error {
-	if step != "adapt" || p.PauseCode != "custom_prompt" {
+	if step != "plan" || p.PauseCode != "custom_prompt" {
 		return errcode.ErrDramaPhase
 	}
 	settings := promptSettings(p)
-	builtin, err := s.snapshotPrompt(ctx, p.UserID, "adapt", model.DramaPromptChoice{Source: "builtin"})
-	if err != nil {
-		return err
-	}
-	settings["adapt"] = *builtin
+	settings["plan"] = legacyDramaPrompt("plan")
 	raw, _ := json.Marshal(settings)
 	if err := tx.UpdateProject(ctx, p.UserID, p.ID, p.Revision, map[string]any{"prompt_settings": raw}); err != nil {
 		return err

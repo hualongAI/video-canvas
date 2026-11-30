@@ -159,6 +159,15 @@ func (r hLibItems) SetFolder(_ context.Context, u, id uint64, fid *uint64) error
 	it.FolderID = fid
 	return nil
 }
+func (r hLibItems) SetName(_ context.Context, u, id uint64, name string) error {
+	it, ok := r.l.items[id]
+	if !ok || it.UserID != u {
+		return repository.ErrNotFound
+	}
+	it.Name = name
+	return nil
+}
+
 func (r hLibItems) Delete(_ context.Context, u, id uint64) error {
 	it, ok := r.l.items[id]
 	if !ok || it.UserID != u {
@@ -198,6 +207,14 @@ func (r hLibAssets) ListByIDs(_ context.Context, ids []uint64) ([]model.Asset, e
 	}
 	return out, nil
 }
+func (r hLibAssets) HideGeneratedFromHistory(_ context.Context, u, id uint64) error {
+	a, ok := r.l.assets[id]
+	if !ok || a.UserID != u || a.Source != model.AssetSourceGenerated {
+		return repository.ErrNotFound
+	}
+	delete(r.l.assets, id)
+	return nil
+}
 func (r hLibAssets) ListGeneratedByUser(_ context.Context, u uint64, f repository.GeneratedAssetFilter) ([]model.GeneratedAssetRow, error) {
 	var out []model.GeneratedAssetRow
 	for _, g := range r.l.generated {
@@ -234,6 +251,7 @@ func newLibRouter() (*gin.Engine, *hLib) {
 	r := gin.New()
 	r.Use(func(c *gin.Context) { c.Set(middleware.CtxUserIDKey, uint(1)); c.Next() })
 	r.GET("/assets/generated", h.ListGenerated)
+	r.DELETE("/assets/generated/:id", h.HideGenerated)
 	r.GET("/asset-folders", h.ListFolders)
 	r.POST("/asset-folders", h.CreateFolder)
 	r.PATCH("/asset-folders/:id", h.RenameFolder)
@@ -241,6 +259,7 @@ func newLibRouter() (*gin.Engine, *hLib) {
 	r.GET("/asset-library/items", h.ListItems)
 	r.POST("/asset-library/items", h.AddItem)
 	r.PATCH("/asset-library/items/:id", h.MoveItem)
+	r.PATCH("/asset-library/items/:id/name", h.RenameItem)
 	r.DELETE("/asset-library/items/:id", h.RemoveItem)
 	return r, l
 }
@@ -327,6 +346,28 @@ func TestAssetLibraryHandler_Folders(t *testing.T) {
 			t.Fatalf("重复删除应 404：%d", code)
 		}
 	})
+}
+
+func TestAssetLibraryHandler_ItemName(t *testing.T) {
+	r, fixture := newLibRouter()
+	fixture.assets[7] = &model.Asset{ID: 7, UserID: 1, Kind: "image"}
+	status, resp := libCall(t, r, http.MethodPost, "/asset-library/items", `{"asset_id":7,"name":" 草稿 "}`)
+	if status != http.StatusCreated || libData(t, resp)["name"] != "草稿" {
+		t.Fatalf("%d %v", status, resp)
+	}
+	path := "/asset-library/items/" + libData(t, resp)["id"].(string) + "/name"
+	status, resp = libCall(t, r, http.MethodPatch, path, `{"name":"定稿"}`)
+	if status != http.StatusOK || libData(t, resp)["name"] != "定稿" {
+		t.Fatalf("%d %v", status, resp)
+	}
+	status, resp = libCall(t, r, http.MethodPatch, path, `{"name":"  "}`)
+	if status != http.StatusBadRequest || int(resp["code"].(float64)) != errcode.ErrInvalidParams.Code {
+		t.Fatalf("%d %v", status, resp)
+	}
+	status, resp = libCall(t, r, http.MethodPatch, "/asset-library/items/"+idcodec.Encode(999)+"/name", `{"name":"定稿"}`)
+	if status != http.StatusNotFound || int(resp["code"].(float64)) != errcode.ErrLibraryItemNotFound.Code {
+		t.Fatalf("%d %v", status, resp)
+	}
 }
 
 func TestAssetLibraryHandler_Items(t *testing.T) {
@@ -438,5 +479,23 @@ func TestAssetLibraryHandler_ListGenerated(t *testing.T) {
 	code, _ = libCall(t, r, http.MethodGet, "/assets/generated?kind=image&source=canvas&canvas_id="+idcodec.Encode(canvas)+"&created_from=2026-10-01T00:00:00%2B08:00&order=asc&q=雪", "")
 	if code != 200 {
 		t.Fatalf("合法的全部参数应 200：%d", code)
+	}
+}
+
+func TestAssetLibraryHandler_HideGenerated(t *testing.T) {
+	r, l := newLibRouter()
+	l.assets[7] = &model.Asset{ID: 7, UserID: 1, Kind: "image", Source: model.AssetSourceGenerated}
+
+	code, resp := libCall(t, r, http.MethodDelete, "/assets/generated/7", "")
+	if code != 200 || resp["code"].(float64) != 0 || resp["data"] != nil {
+		t.Fatalf("%d %v", code, resp)
+	}
+	code, resp = libCall(t, r, http.MethodDelete, "/assets/generated/7", "")
+	if code != http.StatusNotFound || int(resp["code"].(float64)) != errcode.ErrAssetNotFound.Code {
+		t.Fatalf("%d %v", code, resp)
+	}
+	code, resp = libCall(t, r, http.MethodDelete, "/assets/generated/abc", "")
+	if code != http.StatusBadRequest || int(resp["code"].(float64)) != errcode.ErrInvalidParams.Code {
+		t.Fatalf("%d %v", code, resp)
 	}
 }

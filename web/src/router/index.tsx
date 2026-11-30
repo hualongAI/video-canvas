@@ -1,15 +1,18 @@
 import { useEffect } from "react";
 import { createBrowserRouter, Navigate, Outlet, useLocation } from "react-router";
 
+import SharedCanvasReader from "@/pages/canvas/shared-reader";
 import { DialogHost } from "@/components/dialog-host";
 import { WsRuntime } from "@/components/ws-runtime";
 import AdminLayout from "@/pages/admin/layout";
 import ChannelsPage from "@/pages/admin/ai/channels";
+import DramaPresetsPage from "@/pages/admin/drama-presets";
 import { channelsPagePath, legacyModelsRedirect } from "@/utils/admin/channel-route";
 import PluginsPage from "@/pages/admin/ai/plugins";
 import ImageProcessorPage from "@/pages/admin/image-processor";
 import AgentRunsPage from "@/pages/admin/agent-runs";
 import AgentSkillsPage from "@/pages/admin/agent-skills";
+import SkillDetailRedirect from "@/pages/admin/agent-skills/skill-detail";
 import AgentStepsPage from "@/pages/admin/agent-steps";
 import AgentTokensPage from "@/pages/admin/agent-tokens";
 import StoragePage from "@/pages/admin/storage";
@@ -42,6 +45,9 @@ import RegisterPage from "@/pages/register";
 import { useBillingStore } from "@/store/billing";
 import { useMeStore } from "@/store/me";
 import { getToken } from "@/utils/storage/token";
+import CLIPage from "@/pages/cli";
+import CLIDocsPage from "@/pages/cli/docs";
+import CLIAuthorize from "@/pages/cli/authorize";
 
 /**
  * 旧的模型页地址：模型管理已并入渠道与模型主从页，保留 ?channel= / ?model= / ?test= 查询串，
@@ -72,7 +78,7 @@ function RequireAuth() {
   return (
     <>
       {/* 登录态下常驻：任务 WebSocket 在列表页、画布页之间不断线 */}
-      <WsRuntime />
+      {!/^\/canvas\/[^/]+\/reader\/?$/.test(location.pathname) && <WsRuntime />}
       <Outlet />
     </>
   );
@@ -114,6 +120,11 @@ export const router = createBrowserRouter([
       {
         element: <RequireAuth />,
         children: [
+          /** 命令行登录的确认页：授权的就是当前账号，所以要登录；未登录会带着 ?code= 跳去登录再回来 */
+          {
+            path: "/cli/authorize",
+            element: <CLIAuthorize />,
+          },
           {
             /** 首页和所有画布共用侧栏 + 顶栏 */
             element: <HomeLayout />,
@@ -127,6 +138,9 @@ export const router = createBrowserRouter([
               { path: "conversations/new", element: <Navigate to="/" replace /> },
               { path: "conversations/:id", element: <Conversation /> },
               { path: "profile", element: <Profile /> },
+              /** 命令行（CLI）：自己那页，用户与后台共用同一个组件 */
+              { path: "cli", element: <CLIPage /> },
+              { path: "cli/docs", element: <CLIDocsPage /> },
             ],
           },
           {
@@ -142,6 +156,8 @@ export const router = createBrowserRouter([
             path: "drama/:id",
             element: <DramaWorkspace />,
           },
+          { path: "canvas/:id/reader", element: <SharedCanvasReader /> },
+          { path: "drama/:id/reader", element: <DramaWorkspace viewer /> },
           /** 营销创作台：全屏，与短剧工作台同级，不带首页侧栏 */
           {
             path: "marketing/:id",
@@ -176,12 +192,24 @@ export const router = createBrowserRouter([
               // 旧链接：新建模型曾占用这个地址，现在模型在渠道与模型主从页里管理
               { path: "ai/models/new", element: <Navigate to={channelsPagePath()} replace /> },
               { path: "ai/channels", element: <ChannelsPage /> },
+              // 开拍设置的题材 / 画风目录：导航里紧跟在模型渠道下面
+              { path: "drama-presets", element: <DramaPresetsPage /> },
               { path: "ai/plugins", element: <PluginsPage /> },
               { path: "agent", element: <Navigate to="skills" replace /> },
               { path: "agent/skills", element: <AgentSkillsPage /> },
+              {
+                path: "drama-prompt-presets",
+                lazy: async () => ({
+                  Component: (await import("@/pages/admin/drama-prompt-presets")).default,
+                }),
+              },
+              // 旧的详情页链接：跳到列表页并打开详情弹窗
+              { path: "agent/skills/:name", element: <SkillDetailRedirect /> },
               { path: "agent/steps", element: <AgentStepsPage /> },
               { path: "agent/runs", element: <AgentRunsPage /> },
               { path: "agent/tokens", element: <AgentTokensPage /> },
+              { path: "cli", element: <CLIPage /> },
+              { path: "cli/docs", element: <CLIDocsPage /> },
               { path: "users", element: <UsersPage /> },
               { path: "payment", element: <PaymentAdminPage /> },
               { path: "usage", element: <UsagePage /> },

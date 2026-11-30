@@ -3,27 +3,19 @@ import { Check, ChevronDown, Pencil } from "lucide-react";
 
 import type { DramaRatio, DramaStyles } from "@/api/drama/type";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { RatioIcon } from "@/components/ratio-icon";
 import { cn } from "@/lib/utils";
-import { CUSTOM_STYLE_KEY, EPISODE_SECOND_OPTIONS, RATIOS } from "@/utils/drama/options";
+import {
+  CUSTOM_STYLE_KEY,
+  EPISODE_SECOND_OPTIONS,
+  MAX_EPISODE_SECONDS,
+  MIN_EPISODE_SECONDS,
+  RATIOS,
+} from "@/utils/drama/options";
 
 import { DramaPoster } from "./poster";
-
-/** 已随前端发布预览图的内置画风；新画风在补图前仍使用渐变占位。 */
-const STYLE_PREVIEW_KEYS = new Set([
-  "anime_90s",
-  "chinese_anime",
-  "flat_2d",
-  "mature_urban_anime",
-  "animation_3d",
-  "chinese_3d",
-  "clay_stop_motion",
-  "chinese_cyber_3d",
-  "real_historical",
-  "real_city_film",
-  "real_sweet_romance",
-]);
 
 /** 浮层里的小标题 */
 export function MenuLabel({ children }: { children: ReactNode }) {
@@ -52,7 +44,7 @@ export function OptionRow({
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "hover:bg-muted focus-visible:ring-ring/50 flex min-h-8 items-center gap-2 rounded-md px-2 text-left text-sm outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent",
+        "hover:bg-muted focus-visible:ring-ring/50 flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent",
         active && "bg-muted font-medium",
       )}
     >
@@ -75,7 +67,11 @@ export function ChipPopover({
   size = "default",
   disabled,
   title,
+  ariaLabel,
   width,
+  contentClassName,
+  onOpen,
+  onClose,
   children,
 }: {
   icon?: ReactNode;
@@ -93,15 +89,29 @@ export function ChipPopover({
   size?: "default" | "lg";
   disabled?: boolean;
   title?: string;
+  /** 按钮上的字说不清用途时（如只显示取值）给读屏用的名称 */
+  ariaLabel?: string;
   width?: string;
+  /** 弹层额外的样式，如限高滚动 */
+  contentClassName?: string;
+  /** 弹层打开时同步浮层内的草稿值 */
+  onOpen?: () => void;
+  /** 弹层收起前执行一次，用于提交浮层内的草稿值 */
+  onClose?: () => void;
   children: (close: () => void) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen && !open) onOpen?.();
+    if (!nextOpen && open) onClose?.();
+    setOpen(nextOpen);
+  };
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger
         disabled={disabled}
         title={title}
+        aria-label={ariaLabel}
         className={cn(
           "focus-visible:ring-ring/50 inline-flex items-center gap-1.5 text-[13px] outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0",
           variant === "chip"
@@ -122,7 +132,11 @@ export function ChipPopover({
         </span>
         {showChevron && <ChevronDown className="opacity-50" />}
       </PopoverTrigger>
-      <PopoverContent align="start" sideOffset={6} className={cn("gap-1", width ?? "w-64")}>
+      <PopoverContent
+        align="start"
+        sideOffset={6}
+        className={cn("gap-1", width ?? "w-64", contentClassName)}
+      >
         {children(() => setOpen(false))}
       </PopoverContent>
     </Popover>
@@ -191,9 +205,10 @@ export function StyleGrid({
             )}
           >
             <DramaPoster seed={style.key} className="aspect-16/10 w-full rounded-lg">
-              {STYLE_PREVIEW_KEYS.has(style.key) && (
+              {/* 预览图由后台给地址：没配图的画风（后台新建但还没上传）走渐变占位 */}
+              {style.previewUrl && (
                 <img
-                  src={`/drama-styles/${style.key}.webp`}
+                  src={style.previewUrl}
                   alt={`${style.name}风格预览`}
                   width={640}
                   height={400}
@@ -271,7 +286,7 @@ export function RatioList({
   );
 }
 
-/** 单集时长：60 / 90 / 120 / 180 秒 */
+/** 单集时长：预设档位或直接输入 30–180 秒 */
 export function SecondsList({
   seconds,
   onSeconds,
@@ -279,14 +294,67 @@ export function SecondsList({
   seconds: number;
   onSeconds: (n: number) => void;
 }) {
+  const [customSeconds, setCustomSeconds] = useState(String(seconds));
+  const parsedSeconds = Number(customSeconds);
+  const validCustomSeconds =
+    Number.isInteger(parsedSeconds) &&
+    parsedSeconds >= MIN_EPISODE_SECONDS &&
+    parsedSeconds <= MAX_EPISODE_SECONDS;
+
   return (
     <>
-      {EPISODE_SECOND_OPTIONS.map((n) => (
-        <OptionRow key={n} active={seconds === n} onClick={() => onSeconds(n)}>
-          <span className="tabular-nums">{n} 秒 / 集</span>
-          {seconds === n && <Check className="ml-auto size-4" />}
-        </OptionRow>
-      ))}
+      <div className="grid gap-1">
+        {EPISODE_SECOND_OPTIONS.map((n) => (
+          <OptionRow
+            key={n}
+            active={seconds === n}
+            onClick={() => {
+              setCustomSeconds(String(n));
+              onSeconds(n);
+            }}
+          >
+            <span className="whitespace-nowrap tabular-nums">{n} 秒 / 集</span>
+            {seconds === n && <Check className="ml-auto size-4" />}
+          </OptionRow>
+        ))}
+      </div>
+      <div className="border-border mt-2 grid gap-2 border-t px-2 pt-3">
+        <label htmlFor="custom-episode-seconds" className="text-muted-foreground text-xs">
+          自定义时长
+          <span className="ml-1 tabular-nums">
+            {MIN_EPISODE_SECONDS}–{MAX_EPISODE_SECONDS} 秒
+          </span>
+        </label>
+        <div className="flex items-center gap-2">
+          <Input
+            id="custom-episode-seconds"
+            aria-label="自定义单集时长（秒）"
+            aria-invalid={customSeconds.length > 0 && !validCustomSeconds}
+            type="number"
+            min={MIN_EPISODE_SECONDS}
+            max={MAX_EPISODE_SECONDS}
+            step={1}
+            value={customSeconds}
+            onChange={(event) => {
+              const value = event.target.value;
+              setCustomSeconds(value);
+              const nextSeconds = Number(value);
+              if (
+                Number.isInteger(nextSeconds) &&
+                nextSeconds >= MIN_EPISODE_SECONDS &&
+                nextSeconds <= MAX_EPISODE_SECONDS
+              ) {
+                onSeconds(nextSeconds);
+              }
+            }}
+            className="bg-chrome-hover border-chrome-border h-10 w-28 shrink-0 rounded-xl px-2 text-base font-medium tabular-nums"
+          />
+          <span className="text-muted-foreground text-sm">秒 / 集</span>
+        </div>
+        {customSeconds.length > 0 && !validCustomSeconds && (
+          <p className="text-destructive text-xs">请输入 30–180 的整数</p>
+        )}
+      </div>
     </>
   );
 }

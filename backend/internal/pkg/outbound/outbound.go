@@ -5,6 +5,7 @@ package outbound
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"mime"
@@ -17,6 +18,13 @@ import (
 
 	"video-canvas/internal/pkg/logger"
 )
+
+type privateURLKey struct{}
+
+// WithPrivateURL keeps the call summary while omitting private URLs and upstream payloads from logs.
+func WithPrivateURL(ctx context.Context) context.Context {
+	return context.WithValue(ctx, privateURLKey{}, true)
+}
 
 // Client 返回带记录的客户端：复制 base 的设置（超时、重定向策略），把传输层包一层。base 为 nil 时用默认设置。
 // purpose 是默认用途（如 agent.web）；业务用 logger.WithCall 声明了调用时以声明的为准。
@@ -57,13 +65,14 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		req.Header.Set("X-Request-ID", rid)
 	}
 	// 卫星授权的请求与响应含客户端密钥、一次性 code、token 和 Key，禁止采集正文。
-	sensitive := t.purpose == "hualong.satellite"
+	privateURL, _ := ctx.Value(privateURLKey{}).(bool)
+	sensitive := t.purpose == "hualong.satellite" || privateURL
 	var reqBody string
 	reqBytes := req.ContentLength
 	if !sensitive {
 		reqBody, reqBytes = requestBody(req)
 	}
-	rec := &record{call: call, req: req, reqBody: reqBody, reqBytes: reqBytes, start: time.Now(), sensitive: sensitive}
+	rec := &record{call: call, req: req, reqBody: reqBody, reqBytes: reqBytes, start: time.Now(), sensitive: sensitive, privateURL: privateURL}
 
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
@@ -76,13 +85,14 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // record 是一次调用要记的东西，在响应读完时写出。
 type record struct {
-	call      logger.Call
-	req       *http.Request
-	reqBody   string
-	reqBytes  int64
-	start     time.Time
-	once      sync.Once
-	sensitive bool
+	call       logger.Call
+	req        *http.Request
+	reqBody    string
+	reqBytes   int64
+	start      time.Time
+	once       sync.Once
+	sensitive  bool
+	privateURL bool
 }
 
 // finish 写 app.log 的 ext.call 和 payload.log 的请求、响应全文，只写一次。
@@ -100,7 +110,6 @@ func (r *record) finish(resp *http.Response, body []byte, n int64, err error) {
 			zap.String("purpose", r.call.Purpose),
 			zap.String("method", r.req.Method),
 			zap.String("host", r.req.URL.Host),
-			zap.String("path", r.req.URL.Path),
 			zap.Int64("request_bytes", r.reqBytes),
 			zap.Int64("latency_ms", latency),
 			zap.String("result", result),
@@ -108,13 +117,16 @@ func (r *record) finish(resp *http.Response, body []byte, n int64, err error) {
 		if resp != nil {
 			fields = append(fields, zap.Int("status", resp.StatusCode), zap.Int64("response_bytes", n))
 		}
-		if err != nil {
-			// 敏感调用的 transport 错误也可能含正文或重定向 URL，只保留固定状态标签。
-			message := "sensitive_upstream_error"
-			if !r.sensitive {
-				message = err.Error()
+		if !r.privateURL {
+			fields = append(fields, zap.String("path", r.req.URL.Path))
+			if err != nil {
+				// 敏感调用的 transport 错误也可能含正文或重定向 URL，只保留固定状态标签。
+				message := "sensitive_upstream_error"
+				if !r.sensitive {
+					message = err.Error()
+				}
+				fields = append(fields, zap.String("error", message))
 			}
-			fields = append(fields, zap.String("error", message))
 		}
 		fields = append(fields, r.call.Fields...)
 		if result == "ok" {

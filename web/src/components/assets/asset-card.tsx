@@ -6,7 +6,10 @@ import {
   FolderPlus,
   Library,
   Music2,
+  Pencil,
+  Trash2,
   Unlink,
+  UserRound,
 } from "lucide-react";
 
 import type { AssetDto } from "@/api/asset/type";
@@ -42,6 +45,19 @@ export function AssetCover({ asset }: { asset: AssetDto }) {
     return (
       <div className="absolute inset-0">
         <VideoPoster src={asset.url} />
+      </div>
+    );
+  }
+  // 音色库的卡片带缩略图：像图片一样显示封面；没有缩略图的普通音频保持音符占位。
+  if (asset.kind === "audio" && asset.thumbnailUrl) {
+    return (
+      <div className="absolute inset-0">
+        <MediaPreview
+          src={asset.thumbnailUrl}
+          mode="thumb"
+          fit="cover"
+          alt={asset.fileName ?? ""}
+        />
       </div>
     );
   }
@@ -148,11 +164,12 @@ const CHIP =
 
 /**
  * 生成历史的一张卡：悬停时底部浮出提示词与「模型 · 日期」；视频带时长角标；
- * 已在资产库的显示角标；⋯ 菜单里有「加入资产库…」与「在画布中打开」。不提供删除。
+ * 已在资产库的显示角标；⋯ 菜单里有「加入资产库…」「在画布中打开」与「删除」（只从生成历史隐藏）。
  * @param item 生成历史条目
  * @param onPreview 点击卡片：打开只读预览
  * @param onAddToLibrary 菜单里的「加入资产库…」，已在库里时不出现
  * @param onOpenCanvas 菜单里的「在画布中打开」，来源画布存在时才可点
+ * @param onDelete 菜单里的「删除」，不传就没有这一项
  * @param select 选择模式：给了就变成可勾选的卡片，预览与 ⋯ 菜单都收起（此时上面三个回调可省略）
  * @param natural 按素材真实画幅显示（资产页瀑布流）
  */
@@ -161,6 +178,7 @@ export function HistoryAssetCard({
   onPreview,
   onAddToLibrary,
   onOpenCanvas,
+  onDelete,
   select,
   natural,
 }: {
@@ -169,6 +187,7 @@ export function HistoryAssetCard({
   onPreview?: () => void;
   onAddToLibrary?: () => void;
   onOpenCanvas?: (canvasId: string) => void;
+  onDelete?: () => void;
   select?: CardSelect;
 }) {
   const { asset, canvas } = item;
@@ -218,7 +237,7 @@ export function HistoryAssetCard({
           {[item.modelLabel, formatAssetDay(item.createdAt)].filter(Boolean).join(" · ")}
         </span>
       </span>
-      {!select && onAddToLibrary && onOpenCanvas && (!inLibrary || canvas) && (
+      {!select && onAddToLibrary && onOpenCanvas && (!inLibrary || canvas || onDelete) && (
         <CardMenu>
           {!inLibrary && (
             <DropdownMenuItem onClick={onAddToLibrary}>
@@ -238,6 +257,12 @@ export function HistoryAssetCard({
                 在画布中打开
               </DropdownMenuItem>
             ))}
+          {onDelete && (
+            <DropdownMenuItem variant="destructive" onClick={onDelete}>
+              <Trash2 />
+              删除
+            </DropdownMenuItem>
+          )}
         </CardMenu>
       )}
     </motion.div>
@@ -245,11 +270,12 @@ export function HistoryAssetCard({
 }
 
 /**
- * 个人资产库的一张素材卡：封面 + 底部常显的文件名；⋯ 菜单里有「移动到…」与「移出资产库」。
+ * 个人资产库的一张素材卡：封面 + 底部常显的文件名；⋯ 菜单里有「移动到…」与「删除」（移出资产库，不删文件）。
  * @param item 资产库条目
  * @param onPreview 点击卡片：打开预览
+ * @param onRename 菜单里的「重命名」
  * @param onMove 菜单里的「移动到…」
- * @param onRemove 菜单里的「移出资产库」
+ * @param onRemove 菜单里的「删除」：调用方先弹确认框，再移出资产库
  * @param select 选择模式：给了就变成可勾选的卡片，预览与 ⋯ 菜单都收起（此时上面三个回调可省略）
  * @param natural 按素材真实画幅显示（资产页瀑布流）
  */
@@ -257,7 +283,10 @@ export function LibraryAssetCard({
   item,
   onPreview,
   onMove,
+  onRename,
   onRemove,
+  onEnroll,
+  humanName,
   select,
   natural,
 }: {
@@ -265,11 +294,16 @@ export function LibraryAssetCard({
   natural?: boolean;
   onPreview?: () => void;
   onMove?: () => void;
+  onRename?: () => void;
   onRemove?: () => void;
+  /** 加入真人库（只有图片、且还不在真人库里时才传） */
+  onEnroll?: () => void;
+  /** 图片已在真人库里时所属真人的名字，显示成角标 */
+  humanName?: string | null;
   select?: CardSelect;
 }) {
   const { asset } = item;
-  const name = asset.fileName ?? "未命名";
+  const name = item.name || asset.fileName || "未命名";
   const duration = asset.kind === "image" ? null : formatMediaDuration(asset.durationMs);
 
   return (
@@ -298,18 +332,36 @@ export function LibraryAssetCard({
           {duration}
         </span>
       )}
+      {humanName && !select && (
+        <span className={cn(CHIP, "pointer-events-none absolute top-2 left-2 max-w-[70%]")}>
+          <UserRound className="size-3 shrink-0" />
+          <span className="truncate">真人 · {humanName}</span>
+        </span>
+      )}
       <span className="from-cover-scrim text-cover-foreground pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t to-transparent px-2.5 pt-7 pb-2 text-xs">
         <span className="block truncate font-medium">{name}</span>
       </span>
       {!select && onMove && onRemove && (
         <CardMenu>
+          {onEnroll && (
+            <DropdownMenuItem onClick={onEnroll}>
+              <UserRound />
+              加入真人库
+            </DropdownMenuItem>
+          )}
+          {onRename && (
+            <DropdownMenuItem onClick={onRename}>
+              <Pencil />
+              重命名
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onClick={onMove}>
             <FolderInput />
             移动到…
           </DropdownMenuItem>
-          <DropdownMenuItem onClick={onRemove}>
-            <Unlink />
-            移出资产库
+          <DropdownMenuItem variant="destructive" onClick={onRemove}>
+            <Trash2 />
+            删除
           </DropdownMenuItem>
         </CardMenu>
       )}

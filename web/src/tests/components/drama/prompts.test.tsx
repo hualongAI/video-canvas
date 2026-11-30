@@ -19,13 +19,21 @@ beforeAll(async () => {
   PromptEditorPane = (await import("@/components/drama/prompts/prompt-editor")).PromptEditorPane;
   PromptRows = (await import("@/components/drama/prompts/prompt-rows")).PromptRows;
 });
-afterAll(() => dom.restore());
+afterAll(async () => {
+  // Tiptap 销毁编辑器是异步的：等它跑完再还原全局，不然会在没有 document 时抛错
+  await dom.flush(50);
+  dom.restore();
+});
+
+/** 故事板的内置模板（占位符是整体的块，不是文字） */
+const BOARD_BUILTIN =
+  "生成 {{格数}} 格分镜图，{{列数}} 列 {{行数}} 行，比例 {{比例}}\n{{画面}}\n无字幕";
 
 const mineItem = (patch: Partial<MyPrompt> = {}): MyPrompt => ({
   id: "1f",
-  step: "adapt",
+  step: "plan",
   name: "我的改编",
-  bodies: { plan: "改过的规划", scripts: "改过的剧本" },
+  bodies: { plan: "改过的规划" },
   revision: 3,
   updatedAt: "t",
   ...patch,
@@ -36,27 +44,31 @@ const makeLibrary = (items: MyPrompt[] = []) => {
   const removed: string[] = [];
   const library: PromptLibrary = {
     ready: true,
+    presets: {},
+    presetStatus: "ready",
+    templateStatus: "ready",
+    refreshPresets: () => {},
     templates: [
-      {
-        step: "adapt",
-        pages: [
-          { key: "plan", label: "分集规划", body: "内置规划" },
-          { key: "scripts", label: "分集剧本", body: "内置剧本" },
-        ],
-      },
+      { step: "plan", pages: [{ key: "plan", label: "分集规划", body: "内置规划" }] },
+      { step: "scripts", pages: [{ key: "scripts", label: "分集剧本", body: "内置剧本" }] },
       { step: "video", pages: [{ key: "storyboard", label: "视频提示词", body: "内置视频" }] },
+      { step: "board", pages: [{ key: "board", label: "故事板提示词", body: BOARD_BUILTIN }] },
     ],
     mine: {
-      adapt: items.filter((i) => i.step === "adapt"),
+      plan: items.filter((i) => i.step === "plan"),
+      scripts: items.filter((i) => i.step === "scripts"),
       assets: [],
       asset_prompts: [],
       video: items.filter((i) => i.step === "video"),
+      board: items.filter((i) => i.step === "board"),
     },
     skills: {
-      adapt: [],
+      plan: [],
+      scripts: [],
       assets: [{ name: "cross", title: "跨集连续性", description: "保持角色一致" }],
       asset_prompts: [],
       video: [],
+      board: [],
     },
     save: async (draft) => {
       saved.push(draft);
@@ -97,20 +109,17 @@ describe("提示词编辑器", () => {
     await m.unmount();
   });
 
-  test("剧本改编分「分集规划 / 分集剧本」两页，切页各改各的", async () => {
+  test("分集规划、分集剧本是两个环节：各自只有一页，没有页签", async () => {
     const { library, saved } = makeLibrary();
     const m = await dom.mount(
-      <PromptEditorPane step="adapt" item={null} library={library} onClose={() => {}} />,
+      <PromptEditorPane step="scripts" item={null} library={library} onClose={() => {}} />,
     );
-    const tabs = [...m.container.querySelectorAll('[role="tab"]')];
-    expect(tabs.map((t) => t.textContent)).toEqual(["分集规划", "分集剧本"]);
-    expect(textarea(m.container).value).toBe("内置规划");
-    await dom.type(textarea(m.container), "我的规划");
-    await dom.click(tabs[1]);
+    expect(m.container.querySelectorAll('[role="tab"]').length).toBe(0);
+    expect(m.container.textContent).toContain("分集剧本 · 新建");
     expect(textarea(m.container).value).toBe("内置剧本");
     await dom.type(nameInput(m.container), "我的改编");
     await dom.click(byText(m.container, "保存"));
-    expect(saved[0].bodies).toEqual({ plan: "我的规划", scripts: "内置剧本" });
+    expect(saved[0]).toMatchObject({ step: "scripts", bodies: { scripts: "内置剧本" } });
     await m.unmount();
   });
 
@@ -165,9 +174,9 @@ describe("提示词编辑器", () => {
     const item = mineItem();
     const { library, saved } = makeLibrary([item]);
     const m = await dom.mount(
-      <PromptEditorPane step="adapt" item={item} library={library} onClose={() => {}} />,
+      <PromptEditorPane step="plan" item={item} library={library} onClose={() => {}} />,
     );
-    expect(m.container.textContent).toContain("剧本改编 · 编辑");
+    expect(m.container.textContent).toContain("分集规划 · 编辑");
     expect(nameInput(m.container).value).toBe("我的改编");
     expect(textarea(m.container).value).toBe("改过的规划");
     await dom.click(byText(m.container, "恢复内置"));
@@ -177,8 +186,73 @@ describe("提示词编辑器", () => {
     expect(saved[0]).toMatchObject({
       id: "1f",
       revision: 3,
-      bodies: { plan: "内置规划", scripts: "改过的剧本" },
+      bodies: { plan: "内置规划" },
     });
+    await m.unmount();
+  });
+});
+
+describe("故事板提示词编辑器", () => {
+  const chipNames = (c: HTMLElement) =>
+    [...c.querySelectorAll("[data-placeholder]")].map((el) => el.getAttribute("data-placeholder"));
+
+  test("新建：预填内置模板，占位符是整体的块，上面有插入按钮；不是文本框", async () => {
+    const { library, saved } = makeLibrary();
+    const m = await dom.mount(
+      <PromptEditorPane step="board" item={null} library={library} onClose={() => {}} />,
+    );
+    await dom.flush();
+    expect(m.container.querySelector("textarea")).toBeNull();
+    expect(chipNames(m.container)).toEqual(["格数", "列数", "行数", "比例", "画面"]);
+    expect(m.container.querySelectorAll("[data-slot=placeholder-toolbar] button")).toHaveLength(5);
+    expect(m.container.textContent).toContain("故事板提示词 · 新建");
+    // 原样保存：文本和内置一字不差
+    await dom.type(nameInput(m.container), "照抄");
+    await dom.click(byText(m.container, "保存"));
+    await dom.flush();
+    expect(saved[0]).toMatchObject({ step: "board", bodies: { board: BOARD_BUILTIN } });
+    await m.unmount();
+  });
+
+  test("有不认识的占位符：保存就地报错并点名，不调接口", async () => {
+    const item = mineItem({
+      id: "5",
+      step: "board",
+      name: "写错了",
+      bodies: { board: "{{画面}} {{颜色}}" },
+    });
+    const { library, saved } = makeLibrary([item]);
+    const m = await dom.mount(
+      <PromptEditorPane step="board" item={item} library={library} onClose={() => {}} />,
+    );
+    await dom.flush();
+    await dom.click(byText(m.container, "保存"));
+    expect(m.container.querySelector('[role="alert"]')?.textContent).toContain(
+      "不认识的占位符 {{颜色}}",
+    );
+    expect(saved).toHaveLength(0);
+    await m.unmount();
+  });
+
+  test("恢复内置：换回内置模板，占位符重新成块，错误随之消失后能保存", async () => {
+    const item = mineItem({
+      id: "5",
+      step: "board",
+      name: "写错了",
+      bodies: { board: "{{画面}} {{颜色}}" },
+    });
+    const { library, saved } = makeLibrary([item]);
+    const m = await dom.mount(
+      <PromptEditorPane step="board" item={item} library={library} onClose={() => {}} />,
+    );
+    await dom.flush();
+    expect(chipNames(m.container)).toEqual(["画面"]);
+    await dom.click(byText(m.container, "恢复内置"));
+    await dom.flush();
+    expect(chipNames(m.container)).toEqual(["格数", "列数", "行数", "比例", "画面"]);
+    await dom.click(byText(m.container, "保存"));
+    await dom.flush();
+    expect(saved[0]).toMatchObject({ id: "5", bodies: { board: BOARD_BUILTIN } });
     await m.unmount();
   });
 });
@@ -189,9 +263,11 @@ describe("四行提示词下拉", () => {
     over: {
       kind?: "script" | "novel" | null;
       value?: Record<PromptStep, PromptChoice>;
+      presets?: PromptLibrary["presets"];
     } = {},
   ) => {
     const lib = makeLibrary(items);
+    if (over.presets) lib.library.presets = over.presets;
     const calls = {
       change: [] as [PromptStep, PromptChoice][],
       edit: [] as [PromptStep, MyPrompt | null][],
@@ -216,22 +292,56 @@ describe("四行提示词下拉", () => {
       (b.textContent ?? "").includes(text),
     ) as HTMLButtonElement | undefined;
 
-  test("四行：剧本改编 / 资产拆解 / 资产图提示词 / 视频提示词，默认都是「内置」", async () => {
+  test("六行：分集规划 / 分集剧本 / 资产拆解 / 资产图提示词 / 视频提示词 / 故事板提示词，默认都是「内置」", async () => {
     const { m } = await mount([]);
     const names = [...m.container.querySelectorAll('[data-slot="prompt-rows"] > div > span')].map(
       (el) => el.textContent,
     );
-    expect(names).toEqual(["剧本改编", "资产拆解", "资产图提示词", "视频提示词"]);
+    expect(names).toEqual([
+      "分集规划",
+      "分集剧本",
+      "资产拆解",
+      "资产图提示词",
+      "视频提示词",
+      "故事板提示词",
+    ]);
+    expect(rowChip(m.container, "故事板提示词").textContent).toBe("内置");
     expect(rowChip(m.container, "视频提示词").textContent).toBe("内置");
     await m.unmount();
   });
 
-  test("剧本型输入：剧本改编置灰并写原因", async () => {
+  test("剧本型输入：分集规划、分集剧本都置灰并写原因", async () => {
     const { m } = await mount([], { kind: "script" });
-    const chip = rowChip(m.container, "剧本改编");
-    expect(chip.disabled).toBe(true);
-    expect(chip.title).toBe("剧本直接导入，不改编");
-    expect(chip.textContent).toBe("剧本直接导入");
+    for (const name of ["分集规划", "分集剧本"]) {
+      const chip = rowChip(m.container, name);
+      expect(chip.disabled).toBe(true);
+      expect(chip.title).toBe("剧本直接导入，不改编");
+      expect(chip.textContent).toBe("剧本直接导入");
+    }
+    await m.unmount();
+  });
+
+  test("内置目录显示默认和用途，提交具体模板及版本", async () => {
+    const { m, change } = await mount([], {
+      value: { ...builtinPrompts(), plan: { source: "preset", id: "a", revision: 3 } },
+      presets: {
+        plan: {
+          step: "plan",
+          default_id: "a",
+          items: [
+            { id: "a", revision: 3, name: "标准版", description: "原内置" },
+            { id: "b", revision: 2, name: "快节奏", description: "突出反转" },
+          ],
+        },
+      },
+    });
+    const chip = rowChip(m.container, "分集规划");
+    expect(chip.textContent).toBe("标准版 · 默认");
+    await dom.click(chip);
+    const candidate = popupButton("快节奏");
+    expect(candidate?.textContent).toContain("突出反转");
+    await dom.click(candidate);
+    expect(change).toEqual([["plan", { source: "preset", id: "b", revision: 2 }]]);
     await m.unmount();
   });
 
@@ -251,6 +361,27 @@ describe("四行提示词下拉", () => {
     await dom.flush();
     await dom.click(popupButton("新建"));
     expect(edit).toEqual([["video", null]]);
+    await m.unmount();
+  });
+
+  test("分集剧本行的下拉也能选技能", async () => {
+    const { library, saved } = makeLibrary();
+    library.skills.scripts = [{ name: "narrate", title: "解说文案", description: "第一人称" }];
+    const calls: [PromptStep, PromptChoice][] = [];
+    const m = await dom.mount(
+      <PromptRows
+        kind="novel"
+        value={builtinPrompts()}
+        library={library}
+        onChange={(step, choice) => calls.push([step, choice])}
+        onEdit={() => {}}
+      />,
+    );
+    await dom.click(rowChip(m.container, "分集剧本"));
+    await dom.flush();
+    await dom.click(popupButton("解说文案"));
+    expect(calls).toEqual([["scripts", { source: "skill", skill: "narrate" }]]);
+    expect(saved).toEqual([]);
     await m.unmount();
   });
 

@@ -149,11 +149,18 @@ describe("api/drama：片段请求体", () => {
     });
   });
 
-  test("分镜任务带 max_seconds，其他步骤不带", () => {
+  test("分镜任务带 max_seconds 和 video_model，其他步骤不带", () => {
     expect(toJobBody({ step: "storyboard", episodes: [1], maxSeconds: 10 })).toEqual({
       step: "storyboard",
       episodes: [1],
       max_seconds: 10,
+    });
+    expect(
+      toJobBody({ step: "storyboard", episodes: [1], maxSeconds: 10, videoModel: "h3" }),
+    ).toEqual({ step: "storyboard", episodes: [1], max_seconds: 10, video_model: "h3" });
+    expect(toJobBody({ step: "scripts", episodes: [1], videoModel: "h3" })).toEqual({
+      step: "scripts",
+      episodes: [1],
     });
     expect(toJobBody({ step: "scripts", episodes: [1] })).toEqual({
       step: "scripts",
@@ -259,5 +266,21 @@ describe("api/drama：转写稿（片场平台适配）", () => {
     expect(post.mock.calls[0][2]).toMatchObject({ silent: true });
     expect(seg.revision).toBe(4);
     post.mockRestore();
+  });
+});
+
+describe("api/drama：集摘要的故事板数", () => {
+  test("有新鲜故事板的片段数，缺省为 0", () => {
+    const base = {
+      no: 1,
+      title: "",
+      synopsis: "",
+      script_status: "ready" as const,
+      locked: true,
+      revision: 1,
+      updated_at: "",
+    };
+    expect(mapEpisodeSummary(base).doneBoardCount).toBe(0);
+    expect(mapEpisodeSummary({ ...base, done_board_count: 3 }).doneBoardCount).toBe(3);
   });
 });

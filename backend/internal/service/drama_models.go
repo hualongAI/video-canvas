@@ -43,7 +43,7 @@ func (s *DramaService) checkAssetModel(ctx context.Context, key, kind, label str
 	return nil
 }
 
-// checkDramaModels 校验视频模型和三类资产的图片模型，nil 表示该项不改。
+// checkDramaModels 校验视频模型、三类资产和故事板的图片模型，nil 表示该项不改。
 func (s *DramaService) checkDramaModels(ctx context.Context, video *string, images *model.DramaImageModels) error {
 	if video != nil {
 		if err := s.checkAssetModel(ctx, *video, modelcfg.KindVideo, "视频模型"); err != nil {
@@ -53,7 +53,7 @@ func (s *DramaService) checkDramaModels(ctx context.Context, video *string, imag
 	if images == nil {
 		return nil
 	}
-	for _, item := range []struct{ key, label string }{{images.Character, "人物图片模型"}, {images.Scene, "场景图片模型"}, {images.Prop, "物品图片模型"}} {
+	for _, item := range []struct{ key, label string }{{images.Character, "人物图片模型"}, {images.Scene, "场景图片模型"}, {images.Prop, "物品图片模型"}, {images.Board, "故事板图片模型"}} {
 		if err := s.checkAssetModel(ctx, item.key, modelcfg.KindImage, item.label); err != nil {
 			return err
 		}
@@ -61,7 +61,74 @@ func (s *DramaService) checkDramaModels(ctx context.Context, video *string, imag
 	return nil
 }
 
-// dramaImageModels 解码项目保存的三类图片模型；坏数据按未指定处理。
+// dramaImageParamNames 是资产图片能预设的参数：比例（两种写法）和分辨率。
+var dramaImageParamNames = map[string]bool{"aspect_ratio": true, "ratio": true, "resolution": true}
+
+// checkDramaImageParams 校验三类资产的默认生成参数：参数名限比例、分辨率，值非空；
+// 该类指定了模型时，值必须是这个模型对应枚举参数的选项。跟随默认模型的类型只查写法，由前端按默认模型选好。
+func (s *DramaService) checkDramaImageParams(ctx context.Context, models model.DramaImageModels, params model.DramaImageParams) error {
+	for _, item := range []struct {
+		key    string
+		params map[string]string
+		label  string
+	}{{models.Character, params.Character, "人物"}, {models.Scene, params.Scene, "场景"}, {models.Prop, params.Prop, "物品"}} {
+		if err := s.checkAssetParams(ctx, item.key, item.params, item.label); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkAssetParams 校验一类资产的默认生成参数，key 为这类资产的图片模型（空串表示跟随默认）。
+func (s *DramaService) checkAssetParams(ctx context.Context, key string, params map[string]string, label string) error {
+	invalid := errcode.ErrInvalidParams.WithMsg(label + "图片参数不可用，请重新选择")
+	for name, value := range params {
+		if !dramaImageParamNames[name] || value == "" || len(value) > 32 {
+			return invalid
+		}
+	}
+	if key == "" || len(params) == 0 {
+		return nil
+	}
+	if s.registry == nil {
+		return invalid
+	}
+	snap, err := s.registry.Snapshot(ctx, key)
+	if err != nil && !errors.Is(err, provider.ErrModelUnavailable) {
+		return err
+	}
+	if snap == nil {
+		return invalid
+	}
+	for name, value := range params {
+		field, ok := snap.Model.Capabilities.Params.Get(name)
+		if !ok || field.Type != modelcfg.ParamEnum || !hasOption(field.Options, value) {
+			return invalid
+		}
+	}
+	return nil
+}
+
+// hasOption 判断枚举选项里有没有 value（数字与字符串写法互认）。
+func hasOption(options []any, value string) bool {
+	for _, option := range options {
+		if fmt.Sprint(option) == value {
+			return true
+		}
+	}
+	return false
+}
+
+// dramaImageParams 解码项目保存的三类图片参数；坏数据按未指定处理。
+func dramaImageParams(p *model.DramaProject) model.DramaImageParams {
+	var out model.DramaImageParams
+	if len(p.ImageParams) > 0 {
+		_ = json.Unmarshal(p.ImageParams, &out)
+	}
+	return out.Normalized()
+}
+
+// dramaImageModels 解码项目保存的图片模型（三类资产 + 故事板）；坏数据按未指定处理。
 func dramaImageModels(p *model.DramaProject) model.DramaImageModels {
 	var out model.DramaImageModels
 	if len(p.ImageModels) > 0 {
@@ -70,30 +137,46 @@ func dramaImageModels(p *model.DramaProject) model.DramaImageModels {
 	return out
 }
 
-// storyboardSeconds 分镜单段时长上限：请求显式给了以请求为准；否则取项目视频模型的时长上限（夹在 4–60），
-// 项目没配视频模型、模型已不可用或没有时长参数时回落 15。估价与提交共用，保证两边一致。
-func (s *DramaService) storyboardSeconds(ctx context.Context, p *model.DramaProject, req *model.DramaJobReq) (int, error) {
+// storyboardLimits 解析分镜切段用的两个上限，估价与提交共用，保证两边一致。
+// 视频模型取请求里片场当前选的，没传用项目视频模型；请求点名的模型必须可用，不悄悄换成别的模型切段。
+// 单段时长：请求显式给了以请求为准；否则取模型的时长上限（夹在 4–60），没有模型或时长参数时回落 15。
+// 参考音频：模型收参考音频时取其上限，否则为 0（不限，提交视频时也不会带声音）。
+func (s *DramaService) storyboardLimits(ctx context.Context, p *model.DramaProject, req *model.DramaJobReq) (seconds, audios int, err error) {
+	snap, err := s.storyboardVideoModel(ctx, p, req)
+	if err != nil {
+		return 0, 0, err
+	}
+	seconds = storyboardDefaultSeconds
+	if snap != nil {
+		if maxSeconds, ok := modelMaxSeconds(snap.Model.Capabilities); ok {
+			seconds = min(storyboardMaxSecondsLimit, max(storyboardMinSeconds, int(math.Floor(maxSeconds))))
+		}
+		if audio := snap.Model.Capabilities.Refs.Audio; audio.On {
+			audios = audio.Max
+		}
+	}
 	if req.MaxSeconds != 0 {
-		return req.MaxSeconds, nil
+		seconds = req.MaxSeconds
+	}
+	return seconds, audios, nil
+}
+
+// storyboardVideoModel 返回分镜依据的视频模型快照；项目模型没配或已不可用时返回 nil，由调用方回落缺省。
+func (s *DramaService) storyboardVideoModel(ctx context.Context, p *model.DramaProject, req *model.DramaJobReq) (*provider.Snapshot, error) {
+	if req.VideoModel != "" {
+		if err := s.checkAssetModel(ctx, req.VideoModel, modelcfg.KindVideo, "视频模型"); err != nil {
+			return nil, err
+		}
+		return s.registry.Snapshot(ctx, req.VideoModel)
 	}
 	if p.VideoModel == "" || s.registry == nil {
-		return storyboardDefaultSeconds, nil
+		return nil, nil
 	}
 	snap, err := s.registry.Snapshot(ctx, p.VideoModel)
 	if errors.Is(err, provider.ErrModelUnavailable) {
-		return storyboardDefaultSeconds, nil
+		return nil, nil
 	}
-	if err != nil {
-		return 0, err
-	}
-	if snap == nil {
-		return storyboardDefaultSeconds, nil
-	}
-	maxSeconds, ok := modelMaxSeconds(snap.Model.Capabilities)
-	if !ok {
-		return storyboardDefaultSeconds, nil
-	}
-	return min(storyboardMaxSecondsLimit, max(storyboardMinSeconds, int(math.Floor(maxSeconds)))), nil
+	return snap, err
 }
 
 // modelMaxSeconds 读模型 duration 参数的上限：number 取 max，enum 取数字选项里最大的；没有时长参数返回 false。

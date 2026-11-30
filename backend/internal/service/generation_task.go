@@ -126,16 +126,17 @@ func WithTaskClock(now func() time.Time) GenerationTaskOption {
 // 华龙账户结算模式下保留任务状态与调用记录，但不操作画布积分。
 // worker（internal/provider/worker）只通过本服务导出的迁移方法改变任务状态，自己不碰事务和积分。
 type GenerationTaskService struct {
-	repo        GenerationTaskRepo
-	registry    provider.Registry
-	executor    provider.Executor
-	assets      provider.AssetStore
-	broadcaster ws.Broadcaster
-	cfg         config.AI
-	limits      TaskLimits
-	covers      CanvasCoverSetter
-	observer    GenerationTaskObserver
-	billing     BillingMode
+	repo         GenerationTaskRepo
+	registry     provider.Registry
+	executor     provider.Executor
+	assets       provider.AssetStore
+	broadcaster  ws.Broadcaster
+	cfg          config.AI
+	limits       TaskLimits
+	covers       CanvasCoverSetter
+	nodeBackfill CanvasNodeBackfiller
+	observer     GenerationTaskObserver
+	billing      BillingMode
 
 	validateInput func(kind string, caps modelcfg.Capabilities, input map[string]any) (map[string]any, []modelcfg.FieldError)
 	now           func() time.Time
@@ -171,6 +172,12 @@ func NewGenerationTaskService(deps GenerationTaskDeps, opts ...GenerationTaskOpt
 		o(s)
 	}
 	return s
+}
+
+// SetCanvasNodeBackfill 绑定「任务终态写回画布节点」的组件，必须在接收请求前调用。
+func (s *GenerationTaskService) SetCanvasNodeBackfill(backfill CanvasNodeBackfiller) {
+	// 与观察者一样是初始化后注入：画布仓储晚于任务服务创建。
+	s.nodeBackfill = backfill
 }
 
 // SetTaskObserver 在初始化时绑定关联业务观察者，必须在接收请求和启动队列前调用。

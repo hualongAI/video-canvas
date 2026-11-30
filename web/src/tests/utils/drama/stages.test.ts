@@ -28,6 +28,7 @@ const ep = (patch: Partial<EpisodeSummary> = {}): EpisodeSummary => ({
   segmentCount: 0,
   segmentSeconds: 0,
   doneSegmentCount: 0,
+  doneBoardCount: 0,
   final: null,
   finalStale: false,
   ...patch,
@@ -36,8 +37,9 @@ const ep = (patch: Partial<EpisodeSummary> = {}): EpisodeSummary => ({
 const FINAL = { id: "a1" } as unknown as NonNullable<EpisodeSummary["final"]>;
 
 describe("工序标签：地址栏 ?area= 的解析", () => {
-  test("五道工序按总览、剧本、资产管理、片场、成片排列", () => {
+  test("五道工序按总览、剧本、资产管理、片场、成片排列；故事板并进了片场，旧链接落到片场", () => {
     expect(STAGES.map((s) => s.key)).toEqual(["overview", "script", "assets", "studio", "final"]);
+    expect(parseStage("board")).toBe("studio");
   });
 
   test("合法值原样返回，没有或写错回到总览", () => {
@@ -72,6 +74,7 @@ describe("剧本页打开哪份项目文档（?doc=）", () => {
   test("地址栏写了大纲或人物传记就打开它", () => {
     expect(parseScriptDoc("outline", 16)).toBe("outline");
     expect(parseScriptDoc("characters", 16)).toBe("characters");
+    expect(parseScriptDoc("locations", 16)).toBe("locations");
   });
 
   test("切到剧本页、研读完成后没写 doc：默认打开大纲，哪怕已经有分集", () => {
@@ -151,6 +154,43 @@ describe("总览矩阵：一集在五道工序上的状态", () => {
       done: 6,
       total: 6,
     });
+  });
+
+  test("故事板：有片段才可点，显示有新鲜故事板的片段数 / 总数，齐了才算完成", () => {
+    expect(episodeMatrix(ep({ scriptStatus: "ready", locked: true })).board).toEqual({
+      state: "none",
+    });
+    const base = ep({
+      scriptStatus: "ready",
+      locked: true,
+      storyboardStatus: "ready",
+      segmentCount: 4,
+    });
+    expect(episodeMatrix(base).board).toEqual({ state: "todo", done: 0, total: 4 });
+    expect(episodeMatrix({ ...base, doneBoardCount: 1 }).board).toEqual({
+      state: "part",
+      done: 1,
+      total: 4,
+    });
+    expect(episodeMatrix({ ...base, doneBoardCount: 4 }).board).toEqual({
+      state: "done",
+      done: 4,
+      total: 4,
+    });
+  });
+
+  test("故事板不是必经工序：没出故事板也不挡片段和成片，也不进完成度", () => {
+    const shot = ep({
+      scriptStatus: "ready",
+      locked: true,
+      storyboardStatus: "ready",
+      segmentCount: 2,
+      doneSegmentCount: 2,
+    });
+    expect(episodeMatrix(shot).segments.state).toBe("done");
+    expect(episodeMatrix(shot).final.state).toBe("todo");
+    expect(resumeTarget([shot])).toEqual({ stage: "final", ep: 1 });
+    expect(overallProgress([shot]).percent).toBe(80);
   });
 
   test("成片：有片段没成片是待合成；已合成但过期仍可点重新合成", () => {
@@ -299,6 +339,18 @@ describe("工序标签上的提醒点", () => {
     });
     expect(stageHints([done], [job("storyboard")])).toEqual({ studio: "run" });
     expect(stageHints([done], [job("compose")])).toEqual({ final: "run" });
+  });
+
+  test("有分镜但故事板没出齐：片场是待办（分镜在生成时仍是进行中）", () => {
+    const shot = ep({
+      scriptStatus: "ready",
+      locked: true,
+      storyboardStatus: "ready",
+      segmentCount: 3,
+    });
+    expect(stageHints([shot], [])).toEqual({ studio: "todo" });
+    expect(stageHints([shot], [job("storyboard")])).toEqual({ studio: "run" });
+    expect(stageHints([{ ...shot, doneBoardCount: 3 }], [])).toEqual({});
   });
 
   test("已经结束的任务不算", () => {

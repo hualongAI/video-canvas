@@ -5,8 +5,8 @@ description: 提交或推送 video-canvas 代码前，在本地跑一遍和 GitH
 
 # 提交前对齐 CI
 
-CI（`.github/workflows/ci.yml`）有三个 job：backend（golangci-lint 增量 + 迁移只增 + build + `go test -race`）、
-agent（oxfmt --check + oxlint + typecheck + test + build）、web（oxfmt --check + tsc + oxlint + bun test + build）。
+CI（`.github/workflows/ci.yml`）有四个 job：backend（golangci-lint 增量 + 迁移只增 + build + `go test -race`）、
+agent 与 cli（都是 oxfmt --check + oxlint + typecheck + test + build）、web（oxfmt --check + tsc + oxlint + bun test + build）。
 本 skill 的目标：**推上去之前本地就是绿的**，不靠 CI 发现格式问题再返工。
 
 ## 已有的自动约束（不需要你手动做，但要知道）
@@ -18,6 +18,8 @@ agent（oxfmt --check + oxlint + typecheck + test + build）、web（oxfmt --che
    把 `core.hooksPath` 置空。被拦就修问题，钩子本身坏了就停下来告诉用户。
 3. **pre-commit**：`.pre-commit-config.yaml` 在提交时查暂存文件的 oxfmt（web / agent）、整个 web 的 oxlint / tsc、
    整个 agent 的 oxlint、后端 gofmt 与 golangci-lint 增量。
+4. **CHANGELOG**：开发时不改 `CHANGELOG.md`，版本日志由发版流程根据合并的 PR 整理。开 PR 时在描述的
+   「用户能感受到的变化」里用大白话写清结果，没有就写「无」。
 
 ## 交付前流程
 

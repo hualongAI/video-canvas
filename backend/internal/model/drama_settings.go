@@ -56,30 +56,44 @@ type DramaPrompt struct {
 // TableName 返回个人提示词表名。
 func (DramaPrompt) TableName() string { return "drama_prompts" }
 
+// DramaPromptSplit 是迁移 0041 把「剧本改编」提示词拆成两条时留下的旧 id → 新 id 对照，
+// 后端启动时据此修补项目快照里的编码 id；没有对应页的那一侧为 0（库里是 NULL）。
+type DramaPromptSplit struct {
+	OldID     uint64 `gorm:"primaryKey;autoIncrement:false"`
+	PlanID    uint64 `gorm:"default:null"`
+	ScriptsID uint64 `gorm:"default:null"`
+}
+
+// TableName 返回拆分对照表名。
+func (DramaPromptSplit) TableName() string { return "drama_prompt_splits" }
+
 // DramaPromptChoice 是四环节之一的来源选择。
 type DramaPromptChoice struct {
-	Source string     `json:"source" binding:"required,oneof=builtin mine skill"`
-	ID     idcodec.ID `json:"id"`
-	Skill  string     `json:"skill"`
+	Source   string     `json:"source" binding:"required,oneof=builtin mine skill preset"`
+	ID       idcodec.ID `json:"id"`
+	Skill    string     `json:"skill"`
+	Revision int        `json:"revision"`
 }
 
 // DramaPromptSetting 是项目内持久正文快照；对外视图不包含正文。
 type DramaPromptSetting struct {
-	Source  string            `json:"source"`
-	ID      idcodec.ID        `json:"id,omitempty"`
-	Skill   string            `json:"skill,omitempty"`
-	Label   string            `json:"label"`
-	Version int               `json:"version,omitempty"`
-	Bodies  map[string]string `json:"bodies,omitempty"`
-	Missing bool              `json:"missing"`
+	Source          string            `json:"source"`
+	ID              idcodec.ID        `json:"id,omitempty"`
+	Skill           string            `json:"skill,omitempty"`
+	Label           string            `json:"label"`
+	Version         int               `json:"version,omitempty"`
+	Bodies          map[string]string `json:"bodies,omitempty"`
+	Missing         bool              `json:"missing"`
+	UpdateAvailable bool              `json:"update_available,omitempty"`
 }
 
 // DramaSourceEstimateReq 在草稿基础上重算来源类型、范围与模型报价。
 type DramaSourceEstimateReq struct {
-	SourceKind     string `json:"source_kind" binding:"required,oneof=script novel"`
-	RangeEnd       int    `json:"range_end" binding:"min=0"`
-	EpisodeSeconds int    `json:"episode_seconds" binding:"omitempty,min=30,max=180"`
-	TextModel      string `json:"text_model" binding:"max=128"`
+	SourceKind     string             `json:"source_kind" binding:"required,oneof=script novel"`
+	RangeEnd       int                `json:"range_end" binding:"min=0"`
+	EpisodeSeconds int                `json:"episode_seconds" binding:"omitempty,min=30,max=180"`
+	TextModel      string             `json:"text_model" binding:"max=128"`
+	PlanPrompt     *DramaPromptChoice `json:"plan_prompt,omitempty"`
 }
 
 // DramaSourceEstimate 是自动研读与规划的集数、积分、分钟预估。
@@ -93,7 +107,7 @@ type DramaSourceEstimate struct {
 
 // SaveDramaPromptReq 创建或覆盖个人提示词，更新须携带 revision。
 type SaveDramaPromptReq struct {
-	Step     string            `json:"step" binding:"required,oneof=adapt assets asset_prompts video"`
+	Step     string            `json:"step" binding:"required,oneof=plan scripts assets asset_prompts video board"`
 	Name     string            `json:"name"`
 	Bodies   map[string]string `json:"bodies"`
 	Revision int64             `json:"revision"`
@@ -109,10 +123,10 @@ type DramaPromptView struct {
 	UpdatedAt time.Time         `json:"updated_at"`
 }
 
-// DramaPlanningReq 是范围变更和恢复内置的请求。
+// DramaPlanningReq 是范围变更和恢复内置的请求；改用内置重试只对分集规划（plan）生效，其他环节由业务层拒绝。
 type DramaPlanningReq struct {
 	RangeEnd int    `json:"range_end" binding:"min=0"`
-	Step     string `json:"step" binding:"omitempty,oneof=adapt assets asset_prompts video"`
+	Step     string `json:"step" binding:"omitempty,oneof=plan scripts assets asset_prompts video board"`
 }
 
 // DramaSkillView 是短剧可选择的技能目录项。

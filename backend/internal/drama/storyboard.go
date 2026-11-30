@@ -4,7 +4,32 @@ import (
 	"regexp"
 	"strconv"
 	"unicode"
+	"unicode/utf8"
 )
+
+// draftMaxChars 与提示词正文的字数上限同口径，超出的创作稿会挤占格式段的上下文。
+const draftMaxChars = 20000
+
+// draftStep 是只输出纯文本创作稿的步骤：分镜、剧本、资产拆解、资产图提示词各有一段创作稿。
+func draftStep(step string) bool {
+	switch step {
+	case "storyboard", "scripts", "breakdown", "asset_prompts", "plan":
+		return true
+	}
+	return false
+}
+
+// decodeDraft 校验创作段的纯文本输出：非空、合法 UTF-8、不超过上限；原样返回，不解析结构。
+func decodeDraft(data []byte) (string, error) {
+	text := string(data)
+	if !nonemptyText(text) {
+		return "", invalidOutput("创作稿不能为空")
+	}
+	if utf8.RuneCountInString(text) > draftMaxChars {
+		return "", invalidOutput("创作稿不能超过 20000 字")
+	}
+	return text, nil
+}
 
 // StoryboardSegment 是可单独生成视频的连续片段；镜头、景别、运镜和台词都写在 Prompt 里，不另出分镜表。
 type StoryboardSegment struct {
@@ -33,6 +58,26 @@ func (o StoryboardOutput) ValidateMaxSeconds(limit int) error {
 		}
 		if end, over := timelineOverrun(segment.Prompt, segment.Seconds); over {
 			return invalidOutput("提示词时间轴写到" + strconv.FormatFloat(end, 'f', -1, 64) + "秒，超过该片段seconds，须改为不超过seconds或拆段")
+		}
+	}
+	return nil
+}
+
+// ValidateVoices 检查每段引用的有声角色不超过视频模型的参考音频上限：片场提交视频时，
+// 段里每个配了声音的角色都要带一个参考音频。同一角色重复引用只算一次；limit 为 0 表示不限。
+func (o StoryboardOutput) ValidateVoices(limit int, voiced map[string]bool) error {
+	if limit <= 0 {
+		return nil
+	}
+	for i, segment := range o.Segments {
+		seen := map[string]bool{}
+		for _, parts := range storyboardMention.FindAllStringSubmatch(segment.Prompt, -1) {
+			if voiced[parts[2]] {
+				seen[parts[2]] = true
+			}
+		}
+		if len(seen) > limit {
+			return invalidOutput("第" + strconv.Itoa(i+1) + "段引用了" + strconv.Itoa(len(seen)) + "个has_voice为true的角色，超过max_audios=" + strconv.Itoa(limit) + "，须在镜头之间拆段")
 		}
 	}
 	return nil

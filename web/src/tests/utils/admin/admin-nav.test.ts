@@ -52,18 +52,28 @@ describe("后台导航", () => {
     expect(findNav("/admin/settings/version")?.item.label).toBe("版本与升级");
   });
 
-  test("AI 配置分组：总览、任务队列、模型渠道、插件、技能、运行记录、分析令牌；独立的“模型”页已并入渠道页，不再有单独的 Agent 分组", () => {
+  test("AI 配置按菜单名称字数从少到多排列", () => {
     const group = ADMIN_NAV.find((item) => item.label === "AI 配置");
     expect(group?.items.map((item) => [item.to, item.label])).toEqual([
       ["ai/overview", "总览"],
-      ["ai/queue", "任务队列"],
-      ["ai/channels", "模型渠道"],
       ["ai/plugins", "插件"],
       ["agent/skills", "技能"],
+      ["ai/queue", "任务队列"],
+      ["ai/channels", "模型渠道"],
       ["agent/runs", "运行记录"],
       ["agent/tokens", "分析令牌"],
     ]);
     expect(ADMIN_NAV.some((item) => item.label === "Agent")).toBe(false);
+  });
+
+  test("短剧工作室是一级分组，包含短剧预设和短剧提示词", () => {
+    const group = ADMIN_NAV.find((item) => item.label === "短剧工作室");
+    expect(group?.items.map((item) => [item.to, item.label])).toEqual([
+      ["drama-presets", "短剧预设"],
+      ["drama-prompt-presets", "短剧提示词"],
+    ]);
+    expect(findNav("/admin/drama-presets")?.group.label).toBe("短剧工作室");
+    expect(findNav("/admin/drama-prompt-presets")?.group.label).toBe("短剧工作室");
   });
 
   test("技能页的面包屑落在 AI 配置分组下，路径不变", () => {
@@ -78,13 +88,18 @@ describe("后台导航", () => {
     expect(found?.item.label).toBe("运行记录");
   });
 
-  test("运行记录菜单项在技能之后、分析令牌之前，图标不与其他菜单项重复", () => {
+  test("运行记录菜单项在模型渠道之后、分析令牌之前，图标不重复", () => {
     const items = ADMIN_NAV.flatMap((group) => group.items);
     const index = items.findIndex((item) => item.to === "agent/runs");
-    expect(items[index - 1]?.to).toBe("agent/skills");
+    expect(items[index - 1]?.to).toBe("ai/channels");
     expect(items[index + 1]?.to).toBe("agent/tokens");
     const icon = items[index]?.icon;
     expect(items.filter((item) => item.icon === icon)).toHaveLength(1);
+  });
+
+  test("后台侧栏不显示命令行入口", () => {
+    const items = ADMIN_NAV.flatMap((group) => group.items);
+    expect(items.some((item) => item.to === "cli")).toBe(false);
   });
 
   test("分析令牌页的面包屑落在 AI 配置分组下", () => {

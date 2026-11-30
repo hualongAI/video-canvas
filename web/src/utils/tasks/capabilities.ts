@@ -8,7 +8,7 @@ import type {
   RefSpec,
 } from "@/api/model/type";
 import type { CanvasNodeData, NodeKind } from "@/types";
-import { findPreset } from "@/constants/presets";
+import { findPreset, type PresetKind } from "@/constants/presets";
 import { expandPrompt, promptPresets, promptRefIds } from "@/utils/canvas/prompt-tokens";
 
 /** 参数 + 参数名，按 capabilities.params 的键顺序排列（也就是参数面板的显示顺序） */
@@ -159,6 +159,8 @@ export type CharacterRefs = {
   extraAssetIds: string[];
   /** 声音素材 ID；没有声音为 null */
   voiceAssetId: string | null;
+  /** 主图正在生成：没有图可带，但也不是「本来就没有主图」的旁白 */
+  avatarPending?: boolean;
   /** 声音正在生成或尚未回填，视频不能沿用旧音色 */
   voicePending?: boolean;
 };
@@ -525,40 +527,81 @@ function checkParam(field: ParamField, value: unknown): { value: unknown } | { e
 /** 提交时素材引用写成「图片1」这种编号，序号按 input 里同类素材的顺序 */
 const REF_WORD: Record<RefKind, string> = { image: "图片", video: "视频", audio: "音频" };
 
+/** 成对的引号圈住的是台词、字幕：这些字会被念出来或显示出来，里面只能是人话 */
+const SPEECH_QUOTE = /“[^”\n]*”|「[^」\n]*」|"[^"\n]*"/g;
+
+/** 按引号切段执行：引号本身留在片段里，回调能知道自己处理的是不是台词 */
+function expandQuoted(prompt: string, run: (segment: string, speech: boolean) => string): string {
+  let out = "";
+  let last = 0;
+  for (const m of prompt.matchAll(SPEECH_QUOTE)) {
+    const start = m.index ?? 0;
+    out += run(prompt.slice(last, start), false);
+    out += run(m[0], true);
+    last = start + m[0].length;
+  }
+  return last === 0 ? run(prompt, false) : out + run(prompt.slice(last), false);
+}
+
+/**
+ * 角色引用的写法（角色节点 id → 文字）；没有的退回角色名。
+ * body 用在画面描述里（如「林夏（图片2中的人物）」），spoken 用在台词、字幕里：
+ * 图片生成为空（只写名字，台词和字幕容易被画进图里），视频同 body。
+ */
+type RefNames = { body: Map<string, string>; spoken: Map<string, string> };
+
+/**
+ * 单个素材引用的展开规则。numbering 为真时写成「图片1」这种编号，为假（台词）时退回素材名：
+ * 视频模型会把台词照念出来，「图片2」就成了一句台词。角色按 names 里画面 / 台词各自的写法。
+ */
+function refResolver(
+  links: IncomingLink[],
+  input: Record<string, unknown>,
+  names: RefNames,
+  numbering: boolean,
+): (id: string, label: string) => string {
+  return (id, label) => {
+    const link = links.find((item) => item.sourceId === id);
+    if (!link) return label;
+    if (link.sourceKind === "character")
+      return (numbering ? names.body : names.spoken).get(id) || link.character?.name || label;
+    const ports = PORTS_OF_KIND[link.sourceKind];
+    if (ports.length !== 1) return label;
+    const port = ports[0];
+    if (port === "text")
+      return expandRefs(
+        link.text?.trim() || label,
+        links.filter((item) => item.sourceKind !== "script"),
+        input,
+        names,
+        !numbering,
+      );
+    if (!numbering) return label;
+    const ref = REF_KEYS.find((item) => item.kind === port);
+    const list = ref ? input[ref.key] : undefined;
+    const asset = toAssetNumber(link.assetId);
+    const index = Array.isArray(list) && asset !== null ? list.indexOf(asset) : -1;
+    return index >= 0 ? `${REF_WORD[port]}${index + 1}` : label;
+  };
+}
+
 /**
  * 把提示词里 @ 进来的素材和节点预设换成模型看得懂的文字：文本上游换成它的正文，
  * 素材换成在 input 里的编号（连线已断、素材没提交的，退回成素材名）；
  * 视频角色卡换成人物名与主图编号；预设换成预设提示词（设计稿 6.13），已下架的退回成名称。
+ * 台词与字幕（引号内，speechOnly 为真时整段）不给编号：视频模型会照着念，「图片2」就成了台词。
  */
 function expandRefs(
   prompt: string,
   links: IncomingLink[],
   input: Record<string, unknown>,
-  names: Map<string, string>,
+  names: RefNames,
+  speechOnly = false,
 ): string {
-  return expandPrompt(
-    prompt,
-    (id, label) => {
-      const link = links.find((item) => item.sourceId === id);
-      if (!link) return label;
-      if (link.sourceKind === "character") return names.get(id) || link.character?.name || label;
-      const ports = PORTS_OF_KIND[link.sourceKind];
-      if (ports.length !== 1) return label;
-      const port = ports[0];
-      if (port === "text")
-        return expandRefs(
-          link.text?.trim() || label,
-          links.filter((item) => item.sourceKind !== "script"),
-          input,
-          names,
-        );
-      const ref = REF_KEYS.find((item) => item.kind === port);
-      const list = ref ? input[ref.key] : undefined;
-      const asset = toAssetNumber(link.assetId);
-      const index = Array.isArray(list) && asset !== null ? list.indexOf(asset) : -1;
-      return index >= 0 ? `${REF_WORD[port]}${index + 1}` : label;
-    },
-    (kind, id) => findPreset(kind, id)?.prompt,
+  const preset = (kind: PresetKind, id: string) => findPreset(kind, id)?.prompt;
+  if (speechOnly) return expandPrompt(prompt, refResolver(links, input, names, false), preset);
+  return expandQuoted(prompt, (segment, speech) =>
+    expandPrompt(segment, refResolver(links, input, names, !speech), preset),
   );
 }
 
@@ -576,7 +619,7 @@ function composePrompt(
   links: IncomingLink[],
   promptLink: IncomingLink | undefined,
   input: Record<string, unknown>,
-  names: Map<string, string>,
+  names: RefNames,
 ) {
   const texts = new Map<string, string>();
   const upstream = links.filter((item) => item.sourceKind === "script");
@@ -593,22 +636,30 @@ function composePrompt(
   const parts = [expandRefs(typed, [...links, ...upstream], input, names).trim()];
   for (const [id, text] of texts)
     if (!cited.has(id))
+      // 文本上游整段都是台词 / 字幕 / 屏幕文字，引用只还原名字，不给画面编号
       parts.push(
         expandRefs(
           text,
           links.filter((item) => item.sourceKind !== "script"),
           input,
           names,
+          true,
         ),
       );
   return parts.filter(Boolean).join("\n\n");
 }
 
-/** 按最终素材数组编译人物与声音的对应关系；名字只用于展示，身份以角色节点为准。 */
+/**
+ * 按最终素材数组编译人物与声音的对应关系；名字只用于展示，身份以角色节点为准。
+ * 只有声音、没有主图的角色（旁白、画外音）不受参考图约束：只带音色，按画外音写进【人物音色对应】。
+ * 图片生成（withVoice 为假）只编人物与参考图的对应：角色主图照样进参考图，正文里的人物也要写成图片编号，
+ * 台词、字幕（引号里、文本上游）里只写名字；不带音色，也不做声音相关的校验。
+ */
 function characterPrompt(
   links: IncomingLink[],
   input: Record<string, unknown>,
   errors: Record<string, string>,
+  withVoice = true,
 ) {
   const names = new Map<string, string>();
   const visuals: string[] = [];
@@ -622,7 +673,7 @@ function characterPrompt(
     const role = link.character;
     if (!role || seen.has(role.id)) continue;
     seen.add(role.id);
-    if (role.voicePending)
+    if (withVoice && role.voicePending)
       errors.audios ??= `角色「${role.name}」的声音尚未就绪，请等待声音生成完成`;
     const image = indexOf("images", role.avatarAssetId);
     if (image >= 0) {
@@ -639,16 +690,20 @@ function characterPrompt(
         `${role.name}：图片${image + 1}中的人物${extras.length ? `，补充视角：${extras.map((index) => `图片${index + 1}`).join("、")}` : ""}。`,
       );
     }
-    if (!role.voiceAssetId) continue;
-    if (image < 0) errors.images ??= `角色「${role.name}」的主图未就绪或当前方式不支持参考图片`;
+    if (!withVoice || !role.voiceAssetId) continue;
+    // 真的没有主图的角色（旁白、画外音）只带音色：不占参考图，也不当成画面里的人物
+    const offstage = !role.avatarAssetId && !role.avatarPending;
+    if (image < 0 && !offstage)
+      errors.images ??= `角色「${role.name}」的主图未就绪或当前方式不支持参考图片`;
     const audio = indexOf("audios", role.voiceAssetId);
     if (audio < 0)
       errors.audios ??= `角色「${role.name}」的声音未带入，请选择支持参考音频的生成方式`;
-    if (image >= 0 && audio >= 0)
+    else if (offstage) voices.push(`${role.name}（画外音）：音色参考音频${audio + 1}。`);
+    else if (image >= 0)
       voices.push(`${names.get(link.sourceId)}说话时，音色参考音频${audio + 1}。`);
   }
   return {
-    names,
+    names: { body: names, spoken: withVoice ? names : new Map<string, string>() },
     blocks: [
       visuals.length ? `【人物参考】\n${visuals.join("\n")}` : "",
       voices.length
@@ -732,9 +787,13 @@ export function buildTaskInput(
   const link = bindings.prompt;
   const typed = typeof params.prompt === "string" ? params.prompt : "";
   const video = op === "t2v" || op === "i2v" || op === "omni";
-  const character = video
-    ? characterPrompt(links, input, errors)
-    : { names: new Map<string, string>(), blocks: [] };
+  const character =
+    video || op === "t2i" || op === "i2i"
+      ? characterPrompt(links, input, errors, video)
+      : {
+          names: { body: new Map<string, string>(), spoken: new Map<string, string>() },
+          blocks: [],
+        };
   const hasVoice = video && links.some((item) => item.character?.voiceAssetId);
   const sound = caps.params?.generate_audio;
   const soundValue = sound?.open ? input.generate_audio : sound?.default;

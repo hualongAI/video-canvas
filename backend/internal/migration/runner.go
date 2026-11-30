@@ -212,7 +212,7 @@ func loadFiles(fsys fs.FS) ([]migrationFile, error) {
 		if !fileNamePattern.MatchString(name) {
 			return nil, fmt.Errorf("迁移文件名 %s 不合规：应为 NNNN_小写下划线描述.sql 或 .notx.sql", name)
 		}
-		if prev, ok := seen[name[:4]]; ok {
+		if prev, ok := seen[name[:4]]; ok && !publishedHualongPair(prev, name) {
 			return nil, fmt.Errorf("迁移文件 %s 与 %s 编号重复", prev, name)
 		}
 		seen[name[:4]] = name
@@ -229,6 +229,12 @@ func loadFiles(fsys fs.FS) ([]migrationFile, error) {
 		})
 	}
 	return files, nil
+}
+
+// publishedHualongPair 只兼容已发布的华龙身份迁移与后来同号的上游迁移。
+// 两个完整文件名和内容均不能修改，执行记录及 checksum 仍各自校验；其他重复编号照常拒绝。
+func publishedHualongPair(first, second string) bool {
+	return first == "0040_agent_skill_scopes.sql" && second == "0040_users_hualong_identity.sql"
 }
 
 // acquireLock 循环尝试拿 advisory lock：其他实例正在迁移时等它做完，最多等 opts.LockWait。

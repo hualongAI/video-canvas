@@ -27,9 +27,11 @@ var autoMigrateOnly = map[string]bool{
 	"index idx_task_slot_user":     true,
 	"index idx_task_slot_provider": true,
 	"index idx_task_waiting":       true,
+	// 默认指针跨分类模板表，GORM 自动迁移无法表达此组合外键的同类约束。
+	"constraint drama_prompt_preset_groups.fk_drama_preset_default": true,
 }
 
-// TestMigrationFileNames 检查内嵌迁移文件的命名：符合规则、从 0001 开始连续编号、不重复。
+// TestMigrationFileNames 检查命名与连续编号；仅保留已发布的华龙 0040 同号兼容。
 func TestMigrationFileNames(t *testing.T) {
 	names, err := fs.Glob(migrations.FS, "*.sql")
 	if err != nil {
@@ -40,14 +42,20 @@ func TestMigrationFileNames(t *testing.T) {
 	}
 	sort.Strings(names)
 	pattern := regexp.MustCompile(`^([0-9]{4})_[a-z0-9_]+(\.notx)?\.sql$`)
-	for i, name := range names {
+	next := 1
+	for _, name := range names {
 		m := pattern.FindStringSubmatch(name)
 		if m == nil {
 			t.Fatalf("文件名 %s 不合规：应为 NNNN_小写下划线描述.sql 或 .notx.sql", name)
 		}
-		if n, _ := strconv.Atoi(m[1]); n != i+1 {
-			t.Fatalf("迁移编号应从 0001 起连续：第 %d 个文件是 %s", i+1, name)
+		if name == "0040_users_hualong_identity.sql" {
+			// 此文件已先于上游 0040 发布，必须保留完整文件名和 checksum。
+			continue
 		}
+		if n, _ := strconv.Atoi(m[1]); n != next {
+			t.Fatalf("迁移编号应从 0001 起连续：期望 %04d，得到 %s", next, name)
+		}
+		next++
 	}
 }
 
@@ -78,7 +86,8 @@ func TestMigrationsMatchModels(t *testing.T) {
 	delete(left, "index schema_migrations_pkey")
 	delete(left, "constraint schema_migrations.schema_migrations_pkey")
 	for k := range left {
-		if strings.HasPrefix(k, "column schema_migrations.") {
+		// schema_migrations 是迁移器自身维护的表，不属于 model.All；PG18 将 NOT NULL 也列为约束。
+		if strings.HasPrefix(k, "column schema_migrations.") || strings.HasPrefix(k, "constraint schema_migrations.") {
 			delete(left, k)
 		}
 	}

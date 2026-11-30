@@ -30,6 +30,8 @@ export type CanvasNodeData = {
   mediaType?: NodeMediaType;
   /** 素材的宽 / 高：上传前读本地文件、截帧裁切扩图时就记下，让节点框在素材出来之前就按它占位 */
   mediaAspect?: number;
+  /** 保存时由模型解析的占位画幅，null 表示使用通用默认值；不参与生成 */
+  frameAspect?: number | null;
   /** 服务端素材记录 id；有它的 URL 才能安全持久化 */
   assetId?: string;
   /** 素材是从本机传进来的，不是模型生成的 */
@@ -102,6 +104,11 @@ export type CharacterVoice = {
   assetId: string;
   src: string;
   origin: "upload" | "generated" | "library";
+  /**
+   * 声音的名字（绑定那一刻从素材带过来，BytePlus 的「年龄 - 性别 - 」前缀已去掉）。
+   * 角色卡、素材条上直接显示它，让人一眼知道绑的是哪个音色；老数据没有这个字段，退回显示「声音」。
+   */
+  name?: string;
 };
 
 /**

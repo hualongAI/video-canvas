@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { Lock } from "lucide-react";
+import { Loader2, Lock } from "lucide-react";
 
 import { submitJob } from "@/api/drama";
 import { dramaErrorMessage } from "@/api/drama/errors";
+import { DialogSession } from "@/components/dialog-session";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -36,10 +37,10 @@ export function BreakdownBody({
   onClose: () => void;
   onStarted: () => void;
 }) {
-  const { drama, refresh } = useWorkspace();
-  const options = breakdownOptions(drama.episodes);
+  const { drama, jobs, refresh } = useWorkspace();
+  const options = breakdownOptions(drama.episodes, jobs);
   const [selected, setSelected] = useState<number[]>(() =>
-    defaultBreakdownSelection(drama.episodes),
+    defaultBreakdownSelection(drama.episodes, jobs),
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -147,6 +148,7 @@ export function BreakdownBody({
           取消
         </Button>
         <Button disabled={!submit.ok || submitting} onClick={() => void start()}>
+          {submitting && <Loader2 className="animate-spin" />}
           {submit.label}
         </Button>
       </DialogFooter>
@@ -171,7 +173,9 @@ export function BreakdownDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-xl">
-        {open && <BreakdownBody onClose={() => onOpenChange(false)} onStarted={onStarted} />}
+        <DialogSession open={open}>
+          <BreakdownBody onClose={() => onOpenChange(false)} onStarted={onStarted} />
+        </DialogSession>
       </DialogContent>
     </Dialog>
   );

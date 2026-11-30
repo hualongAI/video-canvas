@@ -1,3 +1,4 @@
+import { useSharedWorkspace } from "@/hooks/use-shared-workspace";
 import { useMemo, useState } from "react";
 import { motion } from "motion/react";
 import {
@@ -36,6 +37,7 @@ const COLUMNS = [
   { key: "script", label: "剧本" },
   { key: "breakdown", label: "拆解" },
   { key: "storyboard", label: "分镜" },
+  { key: "board", label: "故事板" },
   { key: "segments", label: "片段" },
   { key: "final", label: "成片" },
 ] as const;
@@ -53,6 +55,7 @@ const CELL_TEXT: Record<ColumnKey, Partial<Record<MatrixCell["state"], string>>>
   script: { todo: "—" },
   breakdown: { todo: "待拆解" },
   storyboard: { todo: "待生成" },
+  board: {},
   segments: {},
   final: { todo: "未合成" },
 };
@@ -95,7 +98,9 @@ function Cell({
       className={cn(base, tone, "hover:brightness-125 active:scale-95")}
     >
       {cell.state === "run" && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
-      {cell.state === "done" && column !== "segments" && <Check className="size-3.5" aria-hidden />}
+      {cell.state === "done" && cell.total === undefined && (
+        <Check className="size-3.5" aria-hidden />
+      )}
       {cell.total !== undefined && `${cell.done}/${cell.total}`}
       {cell.total === undefined && cell.state !== "done" && cell.state !== "run"
         ? (CELL_TEXT[column][cell.state] ?? (cell.state === "part" ? "已过期" : ""))
@@ -111,7 +116,7 @@ function Cell({
   );
 }
 
-/** 一行：一集在五道工序上的状态 */
+/** 一行：一集在各道工序上的状态 */
 function MatrixRow({
   episode,
   index,
@@ -131,7 +136,7 @@ function MatrixRow({
         ease: EASE_OUT,
         delay: Math.min(index, STAGGER_MAX) * STAGGER,
       }}
-      className="grid grid-cols-[minmax(150px,1.6fr)_repeat(5,minmax(60px,1fr))] items-center gap-1 max-sm:grid-cols-[110px_repeat(5,minmax(40px,1fr))]"
+      className="grid grid-cols-[minmax(150px,1.6fr)_repeat(6,minmax(56px,1fr))] items-center gap-1 max-sm:grid-cols-[110px_repeat(6,minmax(36px,1fr))]"
     >
       <button
         type="button"
@@ -307,6 +312,7 @@ export function OverviewArea({
   onOpenDoc: (doc: ScriptDoc) => void;
   onBreakdownOpen: () => void;
 }) {
+  const shared = useSharedWorkspace();
   const { drama, jobs } = useWorkspace();
   const settled = useDramaJobsStore((state) => state.settled[drama.id] ?? 0);
   const { assets } = useDramaAssets(drama.canvasId, settled);
@@ -405,14 +411,15 @@ export function OverviewArea({
               initial={{ opacity: 0, y: 16 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: DURATION.slow, ease: EASE_OUT, delay: index * 0.06 }}
-              className="absolute top-1/2 left-1/2 aspect-[3/4] overflow-hidden rounded-[14px] shadow-2xl ring-1 ring-white/10 transition-transform duration-500 hover:scale-105"
+              className="absolute top-1/2 left-1/2 overflow-hidden rounded-[14px] shadow-2xl ring-1 ring-white/10 transition-transform duration-500 hover:scale-105"
+              // 形象图常是整张角色三视图（横版）：按图片自己的比例完整显示，三张上下错落叠放
               style={{
-                width: index === 1 ? 170 : 150,
+                width: index === 1 ? 300 : 270,
                 zIndex: index === 1 ? 2 : 1,
-                transform: `translate(${["-125%", "-50%", "25%"][index]}, ${["-48%", "-56%", "-46%"][index]}) rotate(${[-9, 0, 8][index]}deg)`,
+                transform: `translate(${["-56%", "-44%", "-52%"][index]}, ${["-132%", "-50%", "32%"][index]}) rotate(${[-3, 0, 3][index]}deg)`,
               }}
             >
-              <img src={asset.src ?? ""} alt="" className="size-full object-cover" />
+              <img src={asset.src ?? ""} alt="" className="block h-auto w-full" />
               <span className="font-display absolute bottom-2 left-2.5 text-[13px] font-semibold text-white [text-shadow:0_1px_8px_rgb(0_0_0/0.6)]">
                 {asset.name}
               </span>
@@ -430,7 +437,7 @@ export function OverviewArea({
             </span>
           </div>
           <div className="px-2.5" role="table" aria-label="分集与工序进度">
-            <div className="text-muted-foreground mb-1 grid grid-cols-[minmax(150px,1.6fr)_repeat(5,minmax(60px,1fr))] gap-1 px-2 py-1.5 font-mono text-[11px] tracking-wider max-sm:grid-cols-[110px_repeat(5,minmax(40px,1fr))]">
+            <div className="text-muted-foreground mb-1 grid grid-cols-[minmax(150px,1.6fr)_repeat(6,minmax(56px,1fr))] gap-1 px-2 py-1.5 font-mono text-[11px] tracking-wider max-sm:grid-cols-[110px_repeat(6,minmax(36px,1fr))]">
               <div>分集</div>
               {COLUMNS.map(({ key, label }) => (
                 <div key={key} className="text-center">
@@ -459,7 +466,8 @@ export function OverviewArea({
           )}
         </section>
 
-        <div className="grid gap-5">
+        {/* 列宽要卡住：集号提示是一整行不换行的长文本，不加 min-w-0 / minmax(0,1fr) 会把这一列撑出屏幕 */}
+        <div className="grid min-w-0 grid-cols-1 gap-5">
           <section className="bg-card border-border rounded-2xl border">
             <h2 className="px-[18px] pt-4 pb-2.5 text-[15px] font-semibold">整体完成度</h2>
             <div className="flex items-center gap-[18px] px-[18px] pb-[18px]">
@@ -483,7 +491,7 @@ export function OverviewArea({
 
           <section className="bg-card border-border rounded-2xl border pb-2">
             <h2 className="px-[18px] pt-4 pb-2 text-[15px] font-semibold">下一步</h2>
-            <div className="grid px-2">
+            <div className="grid grid-cols-1 px-2">
               {next.kind === "scripts" && (
                 <NextItem
                   icon={<ScrollText className="size-4" />}
@@ -500,9 +508,9 @@ export function OverviewArea({
                   tone="bg-info/15 text-info"
                   title={`${next.episodes.length} 集剧本已就绪`}
                   hint="拆解资产后才能生成分镜；拆解后剧本会锁定"
-                  action="拆解"
+                  action={shared ? "查看资产" : "拆解"}
                   disabledReason={next.disabledReason}
-                  onClick={onBreakdownOpen}
+                  onClick={shared ? () => onGo("assets", 0) : onBreakdownOpen}
                 />
               )}
               {toShoot.length > 0 && (

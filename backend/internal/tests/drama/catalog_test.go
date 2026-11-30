@@ -11,9 +11,9 @@ import (
 func TestStyles(t *testing.T) {
 	view := Styles()
 	genres := []string{"甜宠言情", "悬疑推理", "热血少年与动作", "喜剧搞笑", "科幻末世", "都市职场", "古风仙侠", "历史史诗", "家庭温情", "青春成长", "恐怖灵异", "心理博弈"}
-	styles := []string{"90年代日式动画", "国风二次元", "二维扁平设计", "成熟都市言情动画", "三维动画渲染", "国风三维", "黏土定格", "国风赛博三维", "古风真人", "真人都市电影", "都市甜宠写实"}
+	styles := []string{"90年代日式动画", "国风二次元", "二维扁平设计", "成熟都市言情动画", "三维动画渲染", "国风三维", "黏土定格", "国风赛博三维", "古风真人", "真人都市电影", "都市甜宠写实", "超写实3A级CG", "影院级CG动画", "水墨写意", "复古胶片年代", "黑白悬疑", "水彩治愈动画", "武侠类型片", "赛博朋克真人"}
 	if len(view.Genres) != len(genres) || len(view.Styles) != len(styles) {
-		t.Fatalf("目录数量 = %d / %d，期望 12 / 11", len(view.Genres), len(view.Styles))
+		t.Fatalf("目录数量 = %d / %d，期望 %d / %d", len(view.Genres), len(view.Styles), len(genres), len(styles))
 	}
 	keys := make(map[string]bool)
 	for i, genre := range view.Genres {
@@ -55,7 +55,7 @@ func TestPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, step := range []string{"analyze", "outline", "scripts", "breakdown", "asset_prompts"} {
+	for _, step := range []string{"analyze", "plan_format", "breakdown_format", "asset_prompts_format"} {
 		t.Run(step, func(t *testing.T) {
 			prompt, err := Prompt(step, variables)
 			if err != nil {

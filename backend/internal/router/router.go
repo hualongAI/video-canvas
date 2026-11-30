@@ -17,6 +17,7 @@ type Handlers struct {
 	Me             *handler.MeHandler // 个人中心：资料、头像、改密码、统计、热力图、积分流水
 	CanvasProject  *handler.CanvasProjectHandler
 	CanvasTransfer *handler.CanvasTransferHandler // 画布导出为文档、从文档导入为新画布
+	CanvasOps      *handler.CanvasOpsHandler      // 节点级编辑：只提交差异，服务端用 canvasgraph 应用
 	Storyboard     *handler.StoryboardHandler     // 画布分镜表：从剧本拆分镜
 	Conversation   *handler.ConversationHandler   // 首页生成：对话与生成记录
 	// AgentProxy：画布 Agent 的会话、运行、审批、评价由独立的 Agent 服务负责，这些接口只校验登录态后反向代理过去
@@ -25,16 +26,24 @@ type Handlers struct {
 	PricingSettings *handler.PricingSettingsHandler
 	AgentSkill      *agenthandler.SkillHandler // Agent 技能：用户端目录 + 管理端导入 / 版本 / 启停
 
+	// 命令行设备授权：CLI 申请短码 → 用户在网页确认 → 轮询换 JWT
+	CLIDevice *handler.CLIDeviceHandler
+	// 命令行一键安装脚本：内嵌的静态文本，免登录（装 CLI 时还没有凭据）
+	CLIInstall *handler.CLIInstallHandler
+
 	// Agent 运行观测：后台只读查看与导出、分析令牌
 	AgentObserve  *agenthandler.AgentObserveHandler // 后台运行记录（只读）和分析令牌管理
 	AnalysisToken middleware.TokenAuthenticator     // 校验分析令牌，本地 agent-trace 用它只读拉取运行记录
 
 	// 长任务生成相关
-	GenerationTask *handler.GenerationTaskHandler      // 任务提交 / 对账 / 取消 / 积分 / webhook
-	WS             *handler.WSHandler                  // 用户级 WebSocket 推送
-	Asset          *handler.AssetHandler               // 素材上传与查询
-	AssetLibrary   *handler.AssetLibraryHandler        // 资产库：文件夹、库归属、生成历史
-	Drama          *handler.DramaHandler               // 短剧项目、分集剧本、资产流水线
+	GenerationTask *handler.GenerationTaskHandler // 任务提交 / 对账 / 取消 / 积分 / webhook
+	WS             *handler.WSHandler             // 用户级 WebSocket 推送
+	Asset          *handler.AssetHandler          // 素材上传与查询
+	AssetLibrary   *handler.AssetLibraryHandler   // 资产库：文件夹、库归属、生成历史
+	VirtualHuman   *handler.VirtualHumanHandler   // 真人库：方舟虚拟人像库备案
+	Drama          *handler.DramaHandler          // 短剧项目、分集剧本、资产流水线
+	CanvasShare    *handler.CanvasShareHandler
+	DramaShare     *handler.DramaShareHandler
 	DramaSegment   *handler.DramaSegmentHandler        // 分集片段编辑、排序与视频/首帧生成
 	Files          gin.HandlerFunc                     // 素材稳定地址 /files/*：本地存储直出，对象存储签名后 302
 	AIModel        *handler.AIModelHandler             // 面向画布的模型清单
@@ -58,6 +67,7 @@ type Handlers struct {
 	AdminSystem    *handler.AdminSystemHandler         // 版本面板：当前版本、检查更新、迁移状态
 	Showcase       *handler.ShowcaseHandler            // 登录页展示：公开读取 + 后台配置
 	Announcement   *handler.AnnouncementHandler        // 首页公告：用户端读取 + 后台管理
+	DramaPreset    *handler.DramaPresetHandler         // 开拍设置预设（题材 / 画风）：后台维护 + 公开预览图
 	Payment        *handler.PaymentHandler             // 积分商城：商品、下单、订单状态；渠道回调（无需登录）
 	AdminPayment   *handler.PaymentAdminHandler        // 后台支付管理：全局设置、渠道、商品、订单
 	AdminRole      middleware.RoleLookup               // 管理接口的角色查询（与 UserState 同一套：Redis 缓存 + 变更时主动失效）
@@ -88,7 +98,16 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		v1.POST("/auth/hualong/callback", h.User.HualongCallback)
 		v1.GET("/auth/hualong/selection", h.User.HualongSelection)
 		v1.POST("/auth/hualong/selection/complete", h.User.HualongSelectionComplete)
+		// 命令行登录：设备授权（RFC 8628 简化版）。申请与轮询发生在拿到令牌之前，不能要求登录态。
+		v1.POST("/auth/cli/device", h.CLIDevice.Start)
+		v1.POST("/auth/cli/token", h.CLIDevice.Poll)
+		// 命令行一键安装：脚本是内嵌的固定内容，不读请求头；安装包从 GitHub Release 下载并校验 sha256
+		v1.GET("/cli/install.sh", h.CLIInstall.Unix)
+		v1.GET("/cli/install.ps1", h.CLIInstall.Windows)
 		v1.GET("/showcase", h.Showcase.Public) // 登录页背景轮播：未登录即可读取，只暴露播放所需字段
+		// 画风预览图：后台新上传的图落在平台存储里，<img> 需要直接引用。
+		// 与 /files 一样不鉴权（key 里是 uuid，猜不出来），但归属是预设而不是素材，所以按 preview_key 反查存储
+		v1.GET("/drama-presets/previews/*filepath", h.DramaPreset.Preview)
 
 		// 支付渠道的异步通知：渠道服务器调用，不带 JWT，身份由渠道的签名保证；GET（易支付）和 POST（其余）都要接
 		v1.Any("/payment/notify/:provider", h.Payment.Notify)
@@ -101,9 +120,28 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		v1.Any("/admin/river/*path", h.RiverUI.Serve)
 		// 需要登录：JWT 校验之后再查用户状态（停用 → 403，token_version 不符 → 401），封禁与重置密码立即生效
 		auth := v1.Group("", middleware.JWTAuth(jwtSecret), middleware.RequireActive(h.UserState))
+		mediaSecret := jwtSecret + ":drama-media"
+		v1.GET("/drama-media/:id/:asset", func(c *gin.Context) {
+			ticket, _ := c.Cookie("drama_media")
+			c.Request.Header.Set("Authorization", "Bearer "+ticket)
+			middleware.JWTAuth(mediaSecret + ":" + c.Param("id"))(c)
+		}, middleware.RequireActive(h.UserState), h.DramaShare.Media)
+		canvasSecret := jwtSecret + ":canvas-media"
+		canvasMediaAuth := func(c *gin.Context) {
+			ticket, _ := c.Cookie("canvas_media")
+			c.Request.Header.Set("Authorization", "Bearer "+ticket)
+			middleware.JWTAuth(canvasSecret + ":" + c.Param("id"))(c)
+		}
+		v1.GET("/canvas-media/:id/:asset", canvasMediaAuth, middleware.RequireActive(h.UserState), h.CanvasShare.Media)
+		v1.HEAD("/canvas-media/:id/:asset", canvasMediaAuth, middleware.RequireActive(h.UserState), h.CanvasShare.Media)
 
 		// 首页公告：生效中的公告，最多 5 条，全站共享；只在登录后的首页外壳展示，所以要登录
 		auth.GET("/announcements", h.Announcement.Public)
+
+		// CLI 设备授权的确认页：要认当前登录用户，未登录会被 middleware 挡回 401。
+		auth.GET("/auth/cli/device", h.CLIDevice.Describe) // ?code=ABCD-EFGH
+		auth.POST("/auth/cli/device/approve", h.CLIDevice.Approve)
+		auth.POST("/auth/cli/device/deny", h.CLIDevice.Deny)
 
 		// 个人中心：只操作当前登录用户自己的数据
 		me := auth.Group("/me")
@@ -120,6 +158,13 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 
 		// 画布操作
 		canvas := auth.Group("/canvas")
+		canvas.GET("/shared", h.CanvasShare.Shared)
+		canvas.GET("/:id/deliveries/:key", h.CanvasShare.Receipt)
+		canvas.POST("/:id/shares", h.CanvasShare.Share)
+		canvas.GET("/:id/shares", h.CanvasShare.Members)
+		canvas.DELETE("/:id/shares/:member", h.CanvasShare.Remove)
+		canvas.GET("/:id/reader", h.CanvasShare.Workspace(canvasSecret))
+		canvas.GET("/:id/reader/media/:asset", h.CanvasShare.Media)
 		canvas.POST("", h.CanvasProject.Create)
 		canvas.GET("", h.CanvasProject.List)
 		canvas.GET("/:id", h.CanvasProject.Get)
@@ -127,6 +172,7 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		canvas.DELETE("/:id", h.CanvasProject.Delete)
 		canvas.GET("/:id/export", h.CanvasTransfer.Export)
 		canvas.POST("/import", h.CanvasTransfer.Import)
+		canvas.POST("/:id/ops", h.CanvasOps.Apply)                         // 节点级编辑：ops + deleteNodeIds，带 revision 乐观锁
 		canvas.POST("/:id/storyboard/split", h.Storyboard.Split)           // 异步任务：建任务 + 入队，立刻返回 pending
 		canvas.GET("/:id/storyboard/split/active", h.Storyboard.ActiveJob) // 按 node_id 补查进行中的任务（弹窗打开 / 刷新页面）
 		canvas.GET("/:id/storyboard/split/:jobId", h.Storyboard.Job)       // 按 id 读任务当前状态（断线对账）
@@ -185,6 +231,8 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		auth.POST("/assets/upload-intents", h.Asset.CreateUploadIntent)          // 申请上传：直传凭证，或告知走后端中转
 		auth.POST("/assets/upload-intents/:id/complete", h.Asset.CompleteUpload) // 直传完成后登记素材
 		auth.GET("/assets/generated", h.AssetLibrary.ListGenerated)              // 生成历史；静态段优先于 /assets/:id
+		auth.DELETE("/assets/generated/:id", h.AssetLibrary.HideGenerated)       // 从生成历史删除：只隐藏，不删素材
+		auth.GET("/assets/official", h.Asset.ListOfficial)                       // 官方参考音色列表；静态段优先于 /assets/:id
 		auth.GET("/assets/:id", h.Asset.Get)
 
 		// 资产库：文件夹与库条目的 id 是十六进制串；POST /asset-folders、新增归属返回 201，已在库里返回 200
@@ -195,7 +243,19 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		auth.GET("/asset-library/items", h.AssetLibrary.ListItems) // ?folder_id=root|<id>|all&kind=&q=&cursor=&limit=
 		auth.POST("/asset-library/items", h.AssetLibrary.AddItem)
 		auth.PATCH("/asset-library/items/:id", h.AssetLibrary.MoveItem)
+		auth.PATCH("/asset-library/items/:id/name", h.AssetLibrary.RenameItem)
 		auth.DELETE("/asset-library/items/:id", h.AssetLibrary.RemoveItem)
+
+		// 真人库（方舟虚拟人像库备案）：真人与图片的 id 是十六进制串；新建真人、加图返回 201；图片被角色卡使用时移除返回 409
+		auth.GET("/virtual-humans", h.VirtualHuman.List) // ?refresh=1 先向方舟刷新审核中的图片
+		auth.POST("/virtual-humans", h.VirtualHuman.Create)
+		auth.PATCH("/virtual-humans/:id", h.VirtualHuman.Rename)
+		auth.DELETE("/virtual-humans/:id", h.VirtualHuman.Remove)
+		auth.GET("/virtual-humans/:id/references", h.VirtualHuman.References)
+		auth.POST("/virtual-humans/:id/images", h.VirtualHuman.AddImage)
+		auth.PUT("/virtual-humans/:id/cover", h.VirtualHuman.SetCover)
+		auth.POST("/virtual-human-images/:id/retry", h.VirtualHuman.RetryImage)
+		auth.DELETE("/virtual-human-images/:id", h.VirtualHuman.RemoveImage)
 
 		// 营销工作室：项目、轮次、环节运行、脚本的 id 都是十六进制串；别人的资源一律按「不存在」处理。
 		auth.GET("/marketing/options", h.Marketing.Options)
@@ -232,12 +292,20 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		auth.POST("/drama-sources/preflight", h.Drama.Preflight)
 		auth.POST("/drama-sources/:token/estimate", h.Drama.EstimateSource)
 		auth.GET("/drama-prompt-templates", h.Drama.PromptTemplates)
+		auth.GET("/drama-prompt-presets", h.Drama.PromptPresetCatalog)
 		auth.GET("/drama-prompts", h.Drama.ListPrompts)
 		auth.POST("/drama-prompts", h.Drama.CreatePrompt)
 		auth.PUT("/drama-prompts/:id", h.Drama.UpdatePrompt)
 		auth.DELETE("/drama-prompts/:id", h.Drama.DeletePrompt)
 		auth.GET("/drama-skills", h.Drama.Skills)
 		dramas := auth.Group("/dramas")
+		dramas.GET("/shared", h.DramaShare.Shared)
+		dramas.POST("/:id/shares", h.DramaShare.Share)
+		dramas.GET("/:id/shares", h.DramaShare.Members)
+		dramas.DELETE("/:id/shares/:member", h.DramaShare.Remove)
+		dramas.GET("/:id/reader", h.DramaShare.Read)
+		dramas.GET("/:id/reader/workspace", h.DramaShare.Workspace(mediaSecret))
+		dramas.GET("/:id/reader/media/:asset", h.DramaShare.Media)
 		dramas.GET("", h.Drama.List)
 		dramas.POST("", h.Drama.Create)
 		dramas.GET("/:id", h.Drama.Get)
@@ -254,6 +322,15 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		dramas.POST("/:id/episodes", h.Drama.CreateEpisode)
 		dramas.PATCH("/:id/episodes/:no", h.Drama.UpdateEpisode)
 		dramas.DELETE("/:id/episodes/:no", h.Drama.DeleteEpisode)
+		dramas.GET("/:id/episodes/:no/script", h.Drama.GetScript)
+		dramas.PUT("/:id/episodes/:no/script", h.Drama.PutScript)
+		dramas.POST("/:id/script/parse", h.Drama.ParseScript)
+		for path, kind := range map[string]string{"script-characters": "character", "script-locations": "location"} {
+			dramas.GET("/:id/"+path, h.Drama.ListScriptEntities(kind))
+			dramas.POST("/:id/"+path, h.Drama.CreateScriptEntity(kind))
+			dramas.PATCH("/:id/"+path+"/:eid", h.Drama.UpdateScriptEntity(kind))
+			dramas.DELETE("/:id/"+path+"/:eid", h.Drama.DeleteScriptEntity(kind))
+		}
 		dramas.POST("/:id/estimate", h.Drama.Estimate)
 		dramas.POST("/:id/jobs", h.Drama.CreateJob)
 		dramas.GET("/:id/jobs", h.Drama.ListJobs)
@@ -261,10 +338,14 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		dramas.GET("/:id/episodes/:no/segments", h.DramaSegment.List)
 		dramas.POST("/:id/episodes/:no/segments", h.DramaSegment.Create)
 		dramas.PUT("/:id/episodes/:no/segments/order", h.DramaSegment.Order)
+		dramas.GET("/:id/episodes/:no/timeline", h.DramaSegment.Timeline)     // 成片粗剪时间线（对账后）
+		dramas.PUT("/:id/episodes/:no/timeline", h.DramaSegment.SaveTimeline) // 带 revision 保存时间线
 		segments := auth.Group("/drama-segments")
 		segments.PATCH("/:sid", h.DramaSegment.Update)
 		segments.DELETE("/:sid", h.DramaSegment.Delete)
 		segments.POST("/:sid/generate", h.DramaSegment.Generate)
+		segments.POST("/:sid/board", h.DramaSegment.GenerateBoard)
+		segments.PUT("/:sid/board/output", h.DramaSegment.SelectBoardOutput)
 		segments.POST("/:sid/adapt", h.DramaSegment.Adapt)
 
 		// 管理员后台接口：读与模型相关的写 = admin 或 super_admin；插件与渠道的写 = 仅 super_admin。
@@ -305,6 +386,7 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		channels.PUT("/:key", superOnly, h.AdminChannel.Update)
 		channels.PUT("/:key/secret", superOnly, h.AdminChannel.SetSecret)
 		channels.PUT("/:key/secret-key", superOnly, h.AdminChannel.SetSecretKey)
+		channels.PUT("/:key/filing-secret", superOnly, h.AdminChannel.SetFilingSecret) // 虚拟人像库的 AK/SK
 		channels.POST("/:key/pull-models", h.AdminChannel.PullModels)
 		channels.POST("/:key/models/import", h.AdminChannel.ImportModels)
 		channels.PUT("/:key/models/sort", h.AdminChannel.SetModelOrder)
@@ -329,6 +411,12 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		adminAI.GET("/test-runs/:id", h.AdminAI.GetTestRun)
 		adminAI.GET("/test-runs/:id/trace", h.AdminAI.GetTestTrace)
 		adminAI.GET("/schema/model", h.AdminAI.Schema)
+
+		presetAdmin := auth.Group("/admin/drama-prompt-presets", middleware.RequireAdmin(h.AdminRole))
+		presetAdmin.GET("", h.Drama.AdminPromptPresetCatalog)
+		presetAdmin.POST("/:step", h.Drama.CreatePromptPreset)
+		presetAdmin.PUT("/:step/:id", h.Drama.UpdatePromptPreset)
+		presetAdmin.PUT("/:step/:id/state", h.Drama.SetPromptPresetState)
 
 		// Agent 技能管理：admin 与 super_admin 都能导入、启停、删除（产品决定，不收紧）；全部写操作进审计。
 		// imports 是静态段，与 /:name 同层；Gin 优先匹配静态段。
@@ -491,6 +579,18 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		settings.PUT("/announcements/:id", h.Announcement.Update)
 		settings.PUT("/announcements/:id/enabled", h.Announcement.SetEnabled)
 		settings.DELETE("/announcements/:id", h.Announcement.Delete)
+
+		// 开拍设置预设（题材 / 画风）：读与运营类的写 = admin 或 super_admin；
+		// 删除 = 仅 super_admin（一条画风被删，引用它的历史短剧就丢了画风描述，收紧一档）。
+		// 全部写操作进审计。order 是静态段，与 /:id 同层，Gin 优先匹配静态段。
+		adminPresets := auth.Group("/admin/drama-presets", middleware.RequireAdmin(h.AdminRole))
+		adminPresets.GET("", h.DramaPreset.AdminList)
+		adminPresets.POST("", h.DramaPreset.Create)
+		adminPresets.PUT("/order", h.DramaPreset.Reorder)
+		adminPresets.PUT("/:id", h.DramaPreset.Update)
+		adminPresets.PUT("/:id/enabled", h.DramaPreset.SetEnabled)
+		adminPresets.POST("/:id/preview", h.DramaPreset.UploadPreview)
+		adminPresets.DELETE("/:id", superOnly, h.DramaPreset.Delete)
 	}
 
 	// 素材的稳定地址：画布 payload 里存的就是它，永不过期、换存储也不变。

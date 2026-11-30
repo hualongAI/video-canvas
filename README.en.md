@@ -9,73 +9,61 @@
 
 # 连镜
 
-**A self-hosted AI visual creation platform: infinite canvas · Drama Studio · canvas Agent**
+**Got an idea? Make the video.**
 
-Import a script or novel, break it into characters and shots, and connect the steps on a canvas to generate video.
-Accounts, credits, model channels, usage and audit logs are all built in, and one command deploys it for your team.
+Take the barrier out of AI video creation, so everyone can turn their own ideas into reality.
 
-[Live demo](https://canvas.vbing.site) · [Quick start](#quick-start) · [Features](#walkthrough) · [简体中文](README.md)
+Import a novel, a set of product images, or just a passing thought.
+连镜 breaks it into characters and shots, connects the steps on a canvas, and turns it into video, one step at a time.
+
+[Live demo](https://canvas.vbing.site) · [What you can do](#what-you-can-do) · [Self-hosting](#self-hosting) · [简体中文](README.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
 [![GitHub Release](https://img.shields.io/github/v/tag/zaylora/video-canvas?label=version)](https://github.com/zaylora/video-canvas/tags)
 [![CI](https://github.com/zaylora/video-canvas/actions/workflows/ci.yml/badge.svg)](https://github.com/zaylora/video-canvas/actions/workflows/ci.yml)
-![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
-![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
-![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
-[![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-ffb000?logo=linux&logoColor=black)](https://linux.do)
 
 </div>
 
-## Who it is for
+## What you can do
 
-- Creators who want to turn a **novel or script** into storyboards and short-drama video
-- Operators who want a shared AI creation platform for a **team or several users**, with accounts, credits, usage and audit logs
-- Anyone with several model APIs who wants to **connect and bill them in one place**
-
-## Why 连镜
-
-- **A self-hosted platform that works for many users**: accounts, credits (frozen on submission, charged on success, refunded on failure or cancellation), payments, usage records and audit logs, all in the admin console.
-- **Model access is a plugin, not hard-coded**: more than 20 built-in protocol plugins, and you can upload your own. Plugins run in an isolated plugin-runner and only do two things, turn a task into a request and turn a response into a result, with no network, file or timer access. See the [plugin contract](backend/docs/plugin-contract.md).
-- **The Agent is a separate service and holds no channel keys**: the canvas Agent runs on its own and reads and writes canvases, calls models and bills through a platform API. Channel keys are stored encrypted and are write-only.
-- **Upgrades can be rolled back**: the database is backed up before every upgrade and any failed step reverts to the previous version. A super admin can also upgrade from the admin console.
-
-## Walkthrough
-
-### 1. Drama Studio
-
-Turn a long script or novel into episodes and storyboard video, step by step.
+### Drama Studio: turn a novel into a short drama
 
 - Import a long script or novel, and AI reads it to produce a story outline and episode scripts.
 - Characters, scenes and props are broken out and managed as shared assets.
-- Shots are turned into video; when generating, a character's main image and voice are bound automatically to every shot that uses that character.
+- Shots are turned into video; a character's main image and voice are carried automatically into every shot that uses that character.
 
 <table>
   <tr>
-    <th width="50%">Workflow overview</th>
-    <th width="50%">Script and story outline</th>
+    <th width="50%">Overview</th>
+    <th width="50%">Script and outline</th>
   </tr>
   <tr>
     <td><a href="docs/assets/screenshots/短剧工作室-总览.png"><img src="docs/assets/screenshots/短剧工作室-总览.png" alt="Drama Studio - Overview" /></a></td>
-    <td><a href="docs/assets/screenshots/短剧工作室-剧本.png"><img src="docs/assets/screenshots/短剧工作室-剧本.png" alt="Drama Studio - Script and Outlines" /></a></td>
+    <td><a href="docs/assets/screenshots/短剧工作室-剧本.png"><img src="docs/assets/screenshots/短剧工作室-剧本.png" alt="Drama Studio - Script and outline" /></a></td>
   </tr>
   <tr>
-    <th>Character &amp; scene asset management</th>
-    <th>Storyboard &amp; video generation</th>
+    <th>Characters and scenes</th>
+    <th>Storyboard and prompt rewrite</th>
   </tr>
   <tr>
-    <td><a href="docs/assets/screenshots/短剧工作室资产管理.png"><img src="docs/assets/screenshots/短剧工作室资产管理.png" alt="Drama Studio - Assets" /></a></td>
+    <td><a href="docs/assets/screenshots/短剧工作室资产管理.png"><img src="docs/assets/screenshots/短剧工作室资产管理.png" alt="Drama Studio - Asset management" /></a></td>
+    <td><a href="docs/assets/screenshots/短剧工作室-故事板.png"><img src="docs/assets/screenshots/短剧工作室-故事板.png" alt="Drama Studio - Storyboard and prompt rewrite" /></a></td>
+  </tr>
+  <tr>
+    <th>Storyboard and video</th>
+    <th>Voice library</th>
+  </tr>
+  <tr>
     <td><a href="docs/assets/screenshots/短剧工作室分镜.png"><img src="docs/assets/screenshots/短剧工作室分镜.png" alt="Drama Studio - Storyboard" /></a></td>
+    <td><a href="docs/assets/screenshots/音色库.png"><img src="docs/assets/screenshots/音色库.png" alt="Assets - Voice library" /></a></td>
   </tr>
 </table>
 
-### 2. Marketing Studio
-
-Hand it a product image and get a batch of short promo videos for the platform you sell on.
+### Marketing Studio: turn product images into promo videos
 
 - Upload a product image, a model image and a reference video, then pick the platform, video model, aspect ratio and duration.
-- AI first builds a product fact card (visual anchors and selling points), breaks the reference video into shots, then writes a follow-the-reference script and original creative scripts.
-- Each script lists the time range, visuals and voiceover for every shot, and the generation prompt can be edited by hand. Generate everything at once, or regenerate a single video.
+- AI first sorts out the product's selling points, breaks the reference video into shots, then writes a follow-the-reference script and original creative scripts.
+- The generation prompt can be edited by hand. Generate everything at once, or regenerate a single video.
 
 <table>
   <tr>
@@ -88,47 +76,29 @@ Hand it a product image and get a batch of short promo videos for the platform y
   </tr>
 </table>
 
-### 3. Infinite canvas
+### Infinite canvas: connect things any way you like
 
-Connect text, image, video and audio nodes. The output of an upstream node is used directly as a reference for downstream generation.
-
-- **Media tools**: Outpaint and edit images; trim videos and capture frames. Every generation keeps its version history, and you can switch between versions at any time.
-- **Canvas Agent**: Chat inside the canvas. The Agent can create, edit and arrange nodes and search the web, and its changes can be undone. Skill packs can be imported.
-- **Conflict-free saving**: Canvases are saved with `revision`-based optimistic locking, so edits from several tabs or devices never overwrite each other.
+- Connect text, image, video and audio nodes. The output of an upstream node is used directly as a reference for downstream generation.
+- Chat with the Agent inside the canvas. It can create, edit and arrange nodes and search the web, and its changes can be undone.
+- Outpaint and edit images; trim videos and capture frames. Every generation keeps its version history, and you can switch between versions at any time.
 
 <a href="docs/assets/screenshots/%E7%94%BB%E5%B8%83.png"><img src="docs/assets/screenshots/%E7%94%BB%E5%B8%83.png" alt="Infinite canvas" /></a>
 
-### 4. 3D director's desk
+### And more
 
-Compose shots with mannequins, props and multiple cameras, then export camera views as videos and first-frame images back to the canvas.
-
-<a href="docs/assets/screenshots/%E5%AF%BC%E6%BC%94%E5%8F%B0.png"><img src="docs/assets/screenshots/%E5%AF%BC%E6%BC%94%E5%8F%B0.png" alt="3D director's desk" /></a>
-
-### 5. Home conversations and asset library
-
+- **3D director's desk**: Compose shots with mannequins, props and multiple cameras, then export camera views as videos and first-frame images back to the canvas.
 - **Home conversations**: Pick a model and parameters on the home page and generate right away. Results are kept as a conversation and can be retried, edited, or used as references for the next generation.
 - **Personal asset library**: Upload media and organize it in folders. Generated results can be added in one click and placed back onto any canvas.
 
-<a href="docs/assets/screenshots/%E9%A6%96%E9%A1%B5.png"><img src="docs/assets/screenshots/%E9%A6%96%E9%A1%B5.png" alt="Home" /></a>
+## Get started in three steps
 
-### 6. Generation and credits
-
-- **Asynchronous tasks**: Submitting returns immediately. Progress is pushed over WebSocket and reconciled automatically after a reconnect. Tasks can be cancelled.
-- **Credit settlement**: Credits are frozen on submission, charged on success and refunded on failure or cancellation. Online top-up is supported.
-
-### 7. Admin console
-
-- **Channels and models**: Connectivity is checked before saving, and a model can only be enabled after validation.
-- **Operations**: Credit pricing, users, payments, usage records, audit logs and a runtime overview.
-- **Secret handling**: Channel keys and storage secrets are stored encrypted and are write-only.
-- **Asset storage**: Local disk is built in. In production you can add Alibaba Cloud OSS, Tencent Cloud COS, AWS S3 or Cloudflare R2 in the admin console and choose a default. Changing the default only affects new assets; existing assets are always read from the storage they were written to.
-- **In-app upgrades**: With the updater enabled, a super admin can upgrade to the latest release, or roll back to the version before the last upgrade, from the admin console.
-
-<a href="docs/assets/screenshots/%E5%90%8E%E5%8F%B0%E7%AE%A1%E7%90%86.png"><img src="docs/assets/screenshots/%E5%90%8E%E5%8F%B0%E7%AE%A1%E7%90%86.png" alt="Admin console" /></a>
+1. Open the [live demo](https://canvas.vbing.site) and register.
+2. Share your idea or import your material: write what you want to make on the home page, or import a script, a novel or product images.
+3. Let AI break it down, then connect the steps into a video: confirm each step in a studio, or connect nodes into a flow on the canvas and generate.
 
 ## Supported models
 
-Each provider protocol is a JS plugin running in an isolated plugin-runner process. Built-in plugins:
+More than 20 built-in model protocol plugins:
 
 | Type | Built-in plugins |
 | ---- | ---------------- |
@@ -137,22 +107,16 @@ Each provider protocol is a JS plugin running in an isolated plugin-runner proce
 | Video | Sora, Google Veo (Gemini API / Vertex AI), Doubao (Volcengine Ark), Jimeng, Kling, Vidu, MiniMax Hailuo, Alibaba Bailian, xAI, New API gateway |
 | Audio and music | Doubao (Volcengine speech), SunoAPI (music, lyrics), Incho |
 
-Which models you can actually use depends on what you configure and enable in the admin console channels. In a channel, enter the Base URL and API key; a channel can only be enabled after it passes the connectivity check. Missing a provider? Write a JS file following the [plugin contract](backend/docs/plugin-contract.md) and upload it.
+When you self-host, which models you can actually use depends on what you configure and enable in the admin console channels. Missing a provider? Write a JS file following the [plugin contract](backend/docs/plugin-contract.md) and upload it.
 
-## Architecture
+## Self-hosting
 
-```mermaid
-flowchart LR
-  Web["Web<br/>React + React Flow"] -->|"HTTP / WebSocket"| API["Backend<br/>Go + Gin"]
-  API --> PG[("PostgreSQL")]
-  API --> Redis[("Redis")]
-  API -->|"reverse proxy after login check"| Agent["Agent service<br/>TypeScript + SQLite"]
-  Agent -->|"Platform API: canvas / model proxy / billing"| API
-  API --> Runner["plugin-runner<br/>JS plugin sandbox"]
-  Runner --> Providers["Model providers"]
-```
+Want to share it with a team, or keep your data in your own hands? 连镜 can be self-hosted with one command.
 
-## Quick start
+- **Shared by many users**: accounts, credits (frozen on submission, charged on success, refunded on failure or cancellation), online top-up, usage records and audit logs, all in the admin console.
+- **Bring your own models**: each provider protocol is a JS plugin running in an isolated process with no network, file or timer access. Channel keys are stored encrypted and are write-only; the canvas Agent is a separate service and holds no channel keys.
+- **Choose where assets live**: local disk by default; in production you can add Alibaba Cloud OSS, Tencent Cloud COS, AWS S3 or Cloudflare R2 in the admin console and choose a default.
+- **Upgrades can be rolled back**: the database is backed up before every upgrade and any failed step reverts to the previous version. A super admin can also upgrade from the admin console.
 
 ### Deploy with Docker
 
@@ -173,7 +137,7 @@ When it finishes, open `http://{your-ip}:38080`. When accessing through an IP or
 3. Fetch or create models under the channel, validate them and enable them.
 4. Go back to the home page to generate, or create a canvas and organize the generation flow with nodes.
 
-### Updates and production configuration
+### Updates
 
 To update to the latest release:
 
@@ -182,6 +146,24 @@ curl -fsSL https://raw.githubusercontent.com/zaylora/video-canvas/master/scripts
 ```
 
 For custom ports, domains, pinned versions, rollback and the full production configuration, see [Production Docker deployment](docs/docker-production.md) (Chinese).
+
+<a href="docs/assets/screenshots/%E5%90%8E%E5%8F%B0%E7%AE%A1%E7%90%86.png"><img src="docs/assets/screenshots/%E5%90%8E%E5%8F%B0%E7%AE%A1%E7%90%86.png" alt="Admin console" /></a>
+
+<details>
+<summary>Architecture</summary>
+
+```mermaid
+flowchart LR
+  Web["Web<br/>React + React Flow"] -->|"HTTP / WebSocket"| API["Backend<br/>Go + Gin"]
+  API --> PG[("PostgreSQL")]
+  API --> Redis[("Redis")]
+  API -->|"reverse proxy after login check"| Agent["Agent service<br/>TypeScript + SQLite"]
+  Agent -->|"Platform API: canvas / model proxy / billing"| API
+  API --> Runner["plugin-runner<br/>JS plugin sandbox"]
+  Runner --> Providers["Model providers"]
+```
+
+</details>
 
 ## Documentation
 
@@ -198,13 +180,11 @@ Most documents are currently in Chinese.
 
 ## Contributing
 
-Issues, feature requests and pull requests are welcome. If you use 连镜, we would also love to hear about your workflow, your experience and any problems you run into.
+Issues, feature requests and pull requests are welcome. If you use 连镜, we would also love to hear about your creations, your workflow and any problems you run into.
 
 Before contributing, read the [contributing guide](CONTRIBUTING.en.md) (how to file issues and open pull requests) and the [development guide](docs/development.en.md) (environment setup, coding standards, pre-submit checks).
 
 If 连镜 is useful to you, a ⭐ Star helps more creators find it.
-
-### Contributors
 
 Thanks to everyone who has contributed to 连镜:
 

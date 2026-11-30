@@ -1,6 +1,6 @@
 # 安装：pip install pre-commit（或 brew install pre-commit），然后在仓库根目录执行 pre-commit install
 # 手动全量运行：pre-commit run --all-files
-default_install_hook_types: [pre-commit]
+default_stages: [pre-commit]
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -66,6 +66,21 @@ repos:
         entry: bash -c 'cd agent && npm run lint'
         language: system
         files: ^agent/(src|test)/.*\.(ts|js|mjs|cjs)$
+        pass_filenames: false
+
+      # cli/ 同 agent：oxfmt 只查暂存文件，修复：cd cli && npm run format
+      - id: cli-format
+        name: oxfmt (cli)
+        entry: bash -c 'cd cli || exit 1; files=(); for f in "$@"; do files+=("${f#cli/}"); done; npx --no-install oxfmt --check "${files[@]}" || { echo "修复：cd cli && npm run format"; exit 1; }' --
+        language: system
+        files: ^cli/.*\.(ts|js|mjs|cjs|json|md)$
+        exclude: ^cli/(dist/|package-lock\.json$)
+
+      - id: cli-lint
+        name: oxlint (cli)
+        entry: bash -c 'cd cli && npm run lint'
+        language: system
+        files: ^cli/(src|test)/.*\.(ts|js|mjs|cjs)$
         pass_filenames: false
 
       - id: web-typecheck

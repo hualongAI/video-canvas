@@ -37,6 +37,16 @@ module.exports = {
     vendor: "new-api",
     description: "华龙网关的 OpenAI 视频协议：文生视频、图生视频（异步，完成后下载 mp4）",
     auth: { type: "bearer" },
+    channelSettings: {
+      as: {
+        type: "enum",
+        label: "素材传输格式",
+        description: "选择图片、视频和音频引用的传输格式，默认使用存储 URL。",
+        options: ["url", "dataUrl", "base64"],
+        required: true,
+        default: "url",
+      },
+    },
     endpoints: {
       video: { mode: "async", method: "POST", path: "/v1/videos" },
     },

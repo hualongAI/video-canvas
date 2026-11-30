@@ -219,13 +219,23 @@ docker compose logs agent plugin-runner | grep '<编号>'
 | POST                | /api/v1/assets/upload-intents                         | 申请上传：存储开了浏览器直传时返回直传凭证（`mode=direct`，`method` 为 `post` 或 `put`），否则返回 `mode=proxy`，客户端改走上一个接口                                                                                                                                                                                                                                              |
 | POST                | /api/v1/assets/upload-intents/:id/complete            | 直传完成后登记素材：后端复核大小、按内容嗅探类型，不合法的对象会被删除；重复提交幂等                                                                                                                                                                                                                                                                                               |
 | GET                 | /api/v1/assets/:id                                    | 素材信息（`url` 是稳定地址 `/files/<key>`，不会过期）                                                                                                                                                                                                                                                                                                                              |
-| GET                 | /api/v1/assets/generated                              | 生成历史：`?kind=image|video|audio`（必填）`&source=all|conversation|canvas&canvas_id=&created_from=RFC3339&order=desc|asc&q=&cursor=&limit=`（默认 40，最大 100）；只含 `source=generated` 且非试跑任务的素材，每项带 `prompt`、`model_label`、`canvas`（`null`=首页对话；画布已删为 `deleted:true`）、`library_item_id`；返回 `{items,next_cursor}` |
+| GET                 | /api/v1/assets/generated                              | 生成历史：`?kind=image|video|audio`（必填）`&source=all|conversation|canvas&canvas_id=&created_from=RFC3339&order=desc|asc&q=&cursor=&limit=`（默认 40，最大 100）；只含 `source=generated`、非试跑任务、未从历史删除的素材，每项带 `prompt`、`model_label`、`canvas`（`null`=首页对话；画布已删为 `deleted:true`）、`library_item_id`；返回 `{items,next_cursor}` |
+| DELETE              | /api/v1/assets/generated/:id                          | 从生成历史删除：只写 `history_hidden_at` 隐藏，素材行、文件、画布与对话引用、资产库归属都不动；重复删除照样成功；素材不存在、不属于自己或不是生成来源 40007 |
 | GET/POST            | /api/v1/asset-folders                                 | 资产库文件夹列表 `{items:[{id,name,item_count,created_at}]}`（不分页）/ 新建 `{name}`，返回 **201**；名称去首尾空白后 1–30 字（64001），同名忽略大小写（64002），每人最多 100 个（64003）；id 是十六进制串 |
 | PATCH/DELETE        | /api/v1/asset-folders/:id                             | 重命名 `{name}` / 删除文件夹并同一事务移出其中的素材，返回 `{removed}`，不动素材与存储文件；不存在或不属于自己 64004 |
-| GET                 | /api/v1/asset-library/items                           | 资产库条目：`?folder_id=root|<id>|all&kind=&q=&cursor=&limit=`，加入时间倒序，返回 `{items:[{id,asset,folder_id,created_at}],next_cursor}`；文件夹不存在 64004 |
-| POST                | /api/v1/asset-library/items                           | 加入资产库 `{asset_id, folder_id?}`：新增 **201**，素材已在库里 **200** 并返回现有归属；素材不属于自己 40007，文件夹不存在 64004 |
+| GET                 | /api/v1/asset-library/items                           | 资产库条目：`?folder_id=root|<id>|all&kind=&q=&cursor=&limit=`，加入时间倒序，返回 `{items:[{id,name,asset,folder_id,created_at}],next_cursor}`；文件夹不存在 64004 |
+| POST                | /api/v1/asset-library/items                           | 加入资产库 `{asset_id, folder_id?, name?}`：新增 **201**，素材已在库里 **200** 并返回现有归属；素材不属于自己 40007，文件夹不存在 64004 |
+| PATCH               | /api/v1/asset-library/items/:id/name                  | 重命名 `{name}`，返回 `{name}`。库内名称去首尾空白后 1–255 字，可用于搜索。条目不存在或不属于自己时返回 64005 |
 | PATCH/DELETE        | /api/v1/asset-library/items/:id                       | 移动 `{folder_id: id|null}`（返回条目）/ 移出资产库（不动素材）；不存在或不属于自己 64005 |
-| GET                 | /api/v1/drama-styles                                  | 内置题材与画风目录 `{genres:[{key,name}](12), styles:[{key,name,prompt}](11)}` |
+| GET                 | /api/v1/virtual-humans                                | 真人库列表 `{items:[{id,name,status,images:[{id,asset,status,error}],created_at}],filing_ready}`（不分页）；`?refresh=1` 先向方舟刷新审核中的图片（同一用户 3 秒一次）；status 为 pending / active / failed |
+| POST                | /api/v1/virtual-humans                                | 用一张图片新建真人并提交方舟备案 `{name, asset_id}`，返回 **201**；名称 1–30 字（69003），只能是自己在对象存储里的图片（69003 / 69010），已在真人库里 69004，未配置虚拟人像库 69007，每人最多 200 个（69012） |
+| PATCH/DELETE        | /api/v1/virtual-humans/:id                            | 改名 `{name}` / 移除真人并删除方舟侧素材；图片被角色卡使用时 **409** 69006，不存在 69001 |
+| GET                 | /api/v1/virtual-humans/:id/references                 | 真人的图片被哪些角色卡使用 `{items:[{image_id,canvas_id,canvas_title,node_id,node_name}]}` |
+| POST                | /api/v1/virtual-humans/:id/images                     | 加一张图片并提交备案 `{asset_id}`，返回 **201**；每个真人最多 5 张（69005） |
+| PUT                 | /api/v1/virtual-humans/:id/cover                      | 设封面 `{image_id}`（排到第一张）；图片不属于该真人 69002 |
+| POST                | /api/v1/virtual-human-images/:id/retry                | 重新提交备案失败的图片；不是失败状态 69011 |
+| DELETE              | /api/v1/virtual-human-images/:id                      | 移除一张图片并删除方舟侧素材；被角色卡使用 69006，真人只剩这一张 69009，方舟删除失败 69008 |
+| GET                 | /api/v1/drama-styles                                  | 内置题材与画风目录 `{genres:[{key,name}](12), styles:[{key,name,prompt}](19)}` |
 | GET/POST | /api/v1/dramas | 用户短剧列表 / JSON 建剧 `{source_token,source_kind,range_end?,ratio,genre?,style_key,style_custom?,episode_seconds?,text_model?,prompts?}`；原文先预检，返回 201；自动研读并按批规划，剧本型直接按原文切集。模型上下文须至少 128k。 |
 | GET/PATCH/DELETE    | /api/v1/dramas/:id                                    | 详情（含 `episodes`、`active_jobs`、`phase/plan_cursor/range_end/pause_code` 和不含正文的 `prompt_settings`）/ 改 `{revision, title?, genre?, style_key?, style_custom?, ratio?, text_model?, outline_md?, characters_md?, prompts?}`（revision 冲突 409 / 30002）/ 软删，连带短剧画布（角色数据内嵌在画布里，随画布一起软删），返回 **204**；不存在或不属于自己 67001 |
 | GET/PATCH           | /api/v1/dramas/:id/episodes/:no                       | 单集（含 `script_md` 及 `storyboard_status/segment_count/segment_seconds/done_segment_count`，项目详情集概要同样返回这四项）/ 改 `{revision, title?, synopsis?, script_md?,hook?,cliffhanger?}`：已拆解（锁定）的集改 `script_md` / `synopsis` 返回 409 / 67005（改 `title` 允许）；集用集号 `no` 定位 |
@@ -234,11 +244,12 @@ docker compose logs agent plugin-runner | grep '<编号>'
 | POST                | /api/v1/dramas/:id/estimate                           | `{step, episodes, max_seconds?}` → `{credits,gap_episodes}`（写剧本时提示上一集缺剧本的集号），按所选 Agent 模型现有计价估算，不冻结；前置不满足 67006，无可用 Agent 模型 67007；`storyboard` 与提交使用相同的单集、时长上限与已有 take 校验（67013） |
 | POST/GET | /api/v1/dramas/:id/jobs | 用户提交 `scripts / breakdown / asset_prompts / storyboard / compose`，返回 202；`analyze / plan` 仅系统提交。pipeline 与 user 互不阻塞，用户文本彼此互斥；媒体只允许已锁集，同集互斥、不同集并行。单次最多 200 集，集号 1–100000。拆解完成后自动写新资产提示词；任务冻结模型、提示词和已登记名单快照。 |
 | POST                | /api/v1/dramas/:id/jobs/:job_id/cancel                | 取消用户任务并退还冻结积分（自动规划使用暂停接口），返回 `JobView`；画布已写入的任务不可取消（正在结算）；WebSocket `drama.job` `{drama_id, job}` 推送状态与进度 |
-| POST                | /api/v1/dramas/:id/jobs                               | 二期新增 `step: storyboard`：`{step, episodes:[n], max_seconds?}`，单集须已拆解且剧本就绪（67006），`max_seconds` 缺省 15、范围 4–60；成功原子替换全部片段并将 `storyboard_status` 置 `ready`，模型 JSON 非法重试一次后失败 67008 且不扣费；已有任何视频 take 返回 409 / 67013，执行期间产生 take 也保留原片段并退款；未知 `@[名称](节点id)` 引用降为名称文字 |
+| POST                | /api/v1/dramas/:id/jobs                               | 二期新增 `step: storyboard`：`{step, episodes:[n], max_seconds?, video_model?}`，单集须已拆解且剧本就绪（67006），`max_seconds` 缺省 15、范围 4–60；`video_model` 缺省用项目视频模型，按它的参考音频上限限制每段有声角色数；成功原子替换全部片段并将 `storyboard_status` 置 `ready`，模型 JSON 非法重试一次后失败 67008 且不扣费；已有任何视频 take 返回 409 / 67013，执行期间产生 take 也保留原片段并退款；未知 `@[名称](节点id)` 引用降为名称文字 |
 | POST                | /api/v1/dramas/:id/jobs                               | 三期新增 `step: compose`：`{step, episodes:[n]}`（须且只能一集），把该集按 `seq` 排序、有「采用」视频的片段用服务端 ffmpeg 统一到第一段的分辨率、30fps、H.264 + AAC（无音轨补静音）后拼接，存为当前用户的视频素材（`source=upload`、不进资产库）并写 `final_asset_id`；没有采用的片段跳过，一个都没有 400 / 67010；**不扣积分、不调模型**（估价恒为 0）；下载、转码各有失败文案，整次处理 10 分钟超时，临时文件与未提交的对象在所有退出路径清理；`JobView.result` 在 compose 成功时为 `{asset, skipped_seqs}`（`skipped_seqs` 是片段 `seq`，从 0 起），其他步骤为 `null`；集概要与单集新增 `final`（`AssetView \| null`）和 `final_stale`（成片之后有片段改了采用、顺序或增删，含改回原值，则为 true；合成期间改动同样判过期） |
 | GET/POST            | /api/v1/dramas/:id/episodes/:no/segments               | 按 `seq` 列表 `{items: SegmentView[]}` / 新增 `{prompt?, seconds?, after_seq?}`，未传插入位置则追加，返回 **201**；列表中的 `takes/status` 从真实生成任务推导并对账 |
 | PATCH/DELETE        | /api/v1/drama-segments/:sid                           | 部分更新 `{revision, prompt?, seconds?, chosen_task_id?}` / 删除返回 **204**，保留生成任务与素材；不存在或不属于自己 67009，revision 冲突 409 / 30002，采用结果必须是本段成功视频 take（67011） |
 | PUT                 | /api/v1/dramas/:id/episodes/:no/segments/order         | `{ids:[片段id...]}` 必须恰好包含该集全部片段且无重复（67012），返回排序后的 `{items}`；增删及重排后序号连续 |
+| GET/PUT             | /api/v1/dramas/:id/episodes/:no/timeline               | 成片粗剪多轨时间线。GET 返回对账后的 `{tracks, removed_segment_ids, imports, revision, changes, invalid_clip_ids, assets}`，`revision=0` 为默认时间线（字幕 / 叠加 / 主轨按片段铺好 / 配音 / BGM 五条轨，轨 ID 固定 `text1 overlay1 main voice1 music1`）；轨 `{id, kind: main\|overlay\|audio\|text, role?: voice\|music\|sfx, name, muted, hidden, locked, clips}`，片段时长 = `out_ms - in_ms`，附属轨带 `start_ms`，另有 `volume` / `fade_in_ms` / `fade_out_ms`、叠加的 `x y scale opacity`、字幕的 `text style pos size`；对账只作用于主轨，素材可含音频。PUT `{revision, tracks, removed_segment_ids, imports}` 带乐观锁整份保存（冲突 67046、内容不合法 67047 并写明「轨道名 第 N 段」，每类轨数量、同轨不重叠、总长 ≤ 30 分钟等见 `internal/drama/timeline_validate.go`），成功后成片显示过期。「合成整集」本轮只按主轨裁剪拼接（附属轨合成下一步做），任一条轨有失效段拒绝（67048） |
 | POST                | /api/v1/drama-segments/:sid/generate                   | `{model_id,input}` → **202** `{task: TaskView}`；复用生成任务模型校验、积分与 `Idempotency-Key`，固定 `kind=video`、`canvas_id=短剧画布`、`node_id=seg:{十六进制片段id}`；首条成功结果自动采用，最新 take 优先推导 `running/error/done/idle`；编辑与 take 状态变更推 `drama.segment` `{drama_id,episode_no,segment}`，生成任务原有 `task.updated` 继续推送 |
 | GET                 | /files/*                                              | 素材稳定地址，不鉴权（靠 key 不可猜测）：素材在本地存储则直接返回文件（支持 Range），在对象存储则现签名并 302 跳转                                                                                                                                                                                                                                                                 |
 | GET                 | /files/*?v=thumb\|poster                              | 素材缩略图 / 视频封面：素材所在存储有已发布的图片处理服务时 302 到厂商的处理地址；没有时缩略图回退原图、封面 404；种类不匹配（图片请求 poster、视频请求 thumb、音频）404                                                                                                                                                                                                           |
@@ -277,6 +288,7 @@ docker compose logs agent plugin-runner | grep '<编号>'
 | PUT      | /api/v1/admin/ai/channels/:key                  | super_admin | 更新渠道（字段可选；`headers` 传了就整体替换） |
 | PUT      | /api/v1/admin/ai/channels/:key/secret           | super_admin | 设置渠道 API Key（只写） |
 | PUT      | /api/v1/admin/ai/channels/:key/secret-key       | super_admin | 设置 / 清除渠道 Secret Key（可选的第二凭证，空串清除，只写） |
+| PUT      | /api/v1/admin/ai/channels/:key/filing-secret    | super_admin | 设置渠道虚拟人像库的 `{access_key, secret_key}`（火山引擎 / BytePlus IAM 凭证，两项必填，只写）；配置本身随 `PUT /channels/:key` 的 `filing:{enabled,group_id,project_name}` 保存，全平台只能一个渠道启用 |
 | POST     | /api/v1/admin/ai/channels/:key/pull-models      | admin       | 向上游拉取模型清单（`GET {base_url}/v1/models`，不落库）→ `{models:[{id,exists}],total}` |
 | POST     | /api/v1/admin/ai/channels/:key/models/import    | admin       | 把所选上游模型导入成“待配置”模型（未启用、没选协议），已有的跳过 |
 | PUT      | /api/v1/admin/ai/channels/:key/models/sort      | admin       | 调整渠道内模型顺序：`{keys}` 必须是该渠道全部模型 |
@@ -319,6 +331,23 @@ docker compose logs agent plugin-runner | grep '<编号>'
 ```
 
 `code` 为 0 表示成功，错误码定义在 `internal/pkg/errcode`。
+
+### 短剧预设接口（admin / super_admin）
+
+维护开拍设置里的题材与画风目录（`drama_presets`，`kind` 为 `genre` / `style`）。写操作会立刻失效进程内目录缓存，
+开拍设置马上生效；多副本下其它实例最迟 60 秒跟上。删除只有 `super_admin` 能调，界面上没有入口 —— 预设是给创作端用的
+目录，`drama_projects` / `drama_scripts` 存的是 `style_key` 字符串、没有外键，下架走停用。
+
+| 方法 | 路径 | 角色 | 说明 |
+|---|---|---|---|
+| GET | /api/v1/admin/drama-presets?kind= | admin | 列表（含 `project_count` 引用数、`preview_url`、`enabled`、`sort_order`） |
+| POST | /api/v1/admin/drama-presets | admin | 新建 `{kind, key, name, prompt?, preview_url?, enabled?}`；key 只允许小写字母数字下划线、≤32 位、不能是保留值 `custom`（67038）；题材不许带描述与预览图（67038） |
+| PUT | /api/v1/admin/drama-presets/:id | admin | 改 `{name?, prompt?, preview_url?, enabled?}`，key 不可改；手填 `preview_url` 会同时清掉预览图定位列 |
+| PUT | /api/v1/admin/drama-presets/:id/enabled | admin | 启停 `{enabled}` |
+| PUT | /api/v1/admin/drama-presets/order | admin | 整组排序 `{kind, ids[]}`，须覆盖该种类的全部条目（67040） |
+| POST | /api/v1/admin/drama-presets/:id/preview | admin | 上传画风预览图（multipart，WebP / PNG / JPEG，≤2MB；67041 / 67042），返回新的 `preview_url` |
+| DELETE | /api/v1/admin/drama-presets/:id | **super_admin** | 删除（67037）；有短剧在用返回 67039 并带条数，只能停用 |
+| GET | /api/v1/drama-presets/previews/*filepath | 公开 | 预览图直出（本地存储）或 302 到现签名地址（对象存储）；不存在的 key 404 |
 
 ### 后台小镜的运营与系统管理工具
 

@@ -2,17 +2,26 @@ import type {
   MyPrompt,
   PromptChoice,
   PromptPage,
+  PromptPreset,
+  PromptPresetGroup,
   PromptStep,
   PromptTemplate,
 } from "@/api/drama/type";
 
-/** 提示词的四个环节，按界面显示顺序 */
+import { checkBoardTemplate } from "./placeholders";
+
+/** 提示词的六个环节，按界面显示顺序 */
 export const PROMPT_STEPS: { key: PromptStep; name: string }[] = [
-  { key: "adapt", name: "剧本改编" },
+  { key: "plan", name: "分集规划" },
+  { key: "scripts", name: "分集剧本" },
   { key: "assets", name: "资产拆解" },
   { key: "asset_prompts", name: "资产图提示词" },
   { key: "video", name: "视频提示词" },
+  { key: "board", name: "故事板提示词" },
 ];
+
+/** 能选「技能」的环节：故事板是前端拼图片提示词的模板，不走文本模型，没有技能来源 */
+export const SKILL_STEPS = PROMPT_STEPS.filter((item) => item.key !== "board");
 
 /** 我的提示词名称上限（字） */
 export const PROMPT_NAME_MAX = 40;
@@ -24,7 +33,7 @@ export const PROMPT_BODY_MAX = 20_000;
 export const promptStepName = (step: PromptStep): string =>
   PROMPT_STEPS.find((item) => item.key === step)?.name ?? step;
 
-/** 剧本型输入的剧本改编行置灰的原因；其他情况返回 null */
+/** 剧本型输入的分集规划、分集剧本两行置灰的原因（剧本直接导入，这两步都不跑）；其他情况返回 null */
 export function adaptLockedReason(kind: "script" | "novel" | null): string | null {
   return kind === "script" ? "剧本直接导入，不改编" : null;
 }
@@ -32,10 +41,25 @@ export function adaptLockedReason(kind: "script" | "novel" | null): string | nul
 /** 两个提示词选择是不是同一个（来源 + id / 技能名） */
 export function sameChoice(a: PromptChoice, b: PromptChoice): boolean {
   if (a.source !== b.source) return false;
+  if (a.source === "preset") return a.id === b.id && a.revision === b.revision;
   if (a.source === "mine") return a.id === b.id;
   if (a.source === "skill") return a.skill === b.skill;
   return true;
 }
+
+export const pickPreset = ({ id, revision }: PromptPreset): PromptChoice => ({
+  source: "preset",
+  id,
+  revision,
+});
+
+export function defaultPromptChoice(group?: PromptPresetGroup): PromptChoice {
+  const item = group?.items.find(({ id }) => id === group.default_id);
+  return item ? pickPreset(item) : { source: "builtin" };
+}
+
+export const isCurrentPreset = (choice: PromptChoice, group?: PromptPresetGroup): boolean =>
+  choice.source === "preset" && !!group?.items.some((item) => sameChoice(choice, pickPreset(item)));
 
 /**
  * 当前选择在下拉胶囊上显示的名字；来源（我的提示词 / 技能）已不存在时标「已删除 / 已停用」并报 missing
@@ -60,7 +84,7 @@ export function choiceLabel(
 }
 
 /**
- * 提示词一行的显示状态：剧本型输入的剧本改编置灰并写原因
+ * 提示词一行的显示状态：剧本型输入的分集规划、分集剧本置灰并写原因
  * @param step 环节
  * @param kind 确认的原文类型
  * @param choice 当前选择
@@ -74,7 +98,7 @@ export function promptRowState(
   mine: { id: string; name: string }[],
   skills: { name: string; title: string }[],
 ): { label: string; disabledReason: string | null; missing: boolean } {
-  if (step === "adapt" && kind === "script") {
+  if ((step === "plan" || step === "scripts") && kind === "script") {
     return { label: "剧本直接导入", disabledReason: adaptLockedReason(kind), missing: false };
   }
   const label = choiceLabel(choice, mine, skills);
@@ -159,6 +183,8 @@ export function validatePromptDraft(
     if (body.length > PROMPT_BODY_MAX) {
       return `${label}不能超过 ${PROMPT_BODY_MAX.toLocaleString("en-US")} 字`;
     }
+    const problem = draft.step === "board" ? checkBoardTemplate(body) : null;
+    if (problem) return problem;
   }
   return null;
 }

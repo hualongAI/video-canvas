@@ -69,9 +69,17 @@ docs(design): 3D 导演台补充面板可拖动调节的设计记录
 
 Notes:
 
-- **Commit messages go into the changelog verbatim** (CHANGELOG is generated from commits by git-cliff), so write something users can understand. No "wip", "fix bug" or "update".
+- Write commit messages people can understand. No "wip", "fix bug" or "update".
 - One commit, one independently understandable change. A schema change goes in the same commit as its migration file and tests.
-- **Do not edit** `CHANGELOG.md` or `VERSION` by hand; the release process maintains them.
+- **Do not edit** `VERSION` by hand; the release process maintains it.
+
+### Changelog
+
+The changelog is written at release time, so **do not edit** `CHANGELOG.md` during development. When releasing, maintainers read the titles, descriptions and changes of the PRs merged since the last version and turn them into user-facing notes. To keep the notes accurate:
+
+- Give the PR a clear title in commit-message format, e.g. `fix(storyboard): 旧画布的资产在分镜里不再丢失`.
+- For user-visible changes, describe the result in a sentence or two of plain language under "用户能感受到的变化" (user-visible changes) in the PR description. Skip function and file names; write "无" (none) if there is nothing.
+- Do not edit `CHANGELOG.md` or `VERSION`.
 
 ## Pre-submit checks
 
@@ -122,7 +130,7 @@ Running `pre-commit install` is recommended; it runs most of these checks on com
 
 ## Releases
 
-Maintainers handle releases (updating `VERSION` and `CHANGELOG.md`, tagging `v*`). Do not change those files in a PR. See the [development guide](docs/development.en.md#ci-and-releases).
+Maintainers handle releases (writing the release notes into `CHANGELOG.md`, updating `VERSION`, tagging `v*`). In a PR, describe user-visible changes in the description; do not touch `CHANGELOG.md` or `VERSION`. See the [development guide](docs/development.en.md#ci-and-releases).
 
 ## Code of conduct
 

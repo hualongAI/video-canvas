@@ -19,6 +19,7 @@ import {
   usePanelPlacement,
 } from "@/components/canvas/hooks/use-panel-placement";
 import { NODE_TOOLBAR, type NodeToolbarConfig, type ToolbarTail } from "@/constants/node-toolbar";
+import { useFillUploadActions } from "@/hooks/use-fill-upload";
 import { useFrameNodes } from "@/hooks/use-frame-nodes";
 import { useRemoteModels } from "@/hooks/use-models";
 import { DURATION, EASE_OUT } from "@/lib/motion";
@@ -31,6 +32,7 @@ import { useStoryboardEditor } from "@/store/storyboard-editor";
 import { useTrimStore } from "@/store/trim";
 import type { CanvasNodeData } from "@/types";
 import { downloadMedia, downloadName } from "@/utils/canvas/download";
+import { canReplaceImage } from "@/utils/canvas/fill-upload";
 import { addNodeToLibrary, canAddToLibrary } from "@/utils/canvas/library-entry";
 import { toolbarGate } from "@/utils/canvas/node-toolbar-state";
 import { outpaintModels } from "@/utils/canvas/outpaint-node";
@@ -90,7 +92,7 @@ export function NodeOverlays({
   children?: (width: number) => ReactNode;
 }) {
   const previewNode = useNodePreview();
-  const { toolbarExtra, toolbarVisible } = useNodeExtensions();
+  const { toolbarExtra, toolbarVisible, readOnly } = useNodeExtensions();
   const { width, shift } = usePanelPlacement(id);
   const paneBusy = usePaneBusy();
   const nodeDragging = useNodeDragging(id);
@@ -106,13 +108,15 @@ export function NodeOverlays({
   const framePicking = useFramePickStore((state) => state.nodeId === id);
   const enterFramePick = useFramePickStore((state) => state.enter);
   const { captureQuick } = useFrameNodes();
+  /** 不在画布编辑器里（节点组件单独渲染）时为 null，没有「从资产库替换」 */
+  const fillActions = useFillUploadActions();
   /** 「加入资产库」的文件夹选择器是否打开 */
   const [pickingFolder, setPickingFolder] = useState(false);
   const imageModels = useRemoteModels("image", data.kind === "image");
 
   const config = NODE_TOOLBAR[data.kind];
   const gate = toolbarGate(data);
-  const toolbarMode = resolveToolbar(gate, data, toolbarVisible);
+  const toolbarMode = resolveToolbar(gate, data, toolbarVisible, readOnly);
   /** 点「扩图」：只进入扩图模式、摆出框和面板，不生成任何图片；没有能做扩图的模型就不进 */
   const startOutpaint = useCallback(() => {
     if (imageModels.status !== "ready") {
@@ -198,10 +202,13 @@ export function NodeOverlays({
       : undefined,
     // 只有素材已存到服务端的图片、视频、音频节点才有这个按钮，不限来源
     addToLibrary: canAddToLibrary(data) ? () => setPickingFolder(true) : undefined,
+    // 只有已有主图、没在生成的图片节点能换；空节点走自己的「素材库」
+    replaceFromLibrary:
+      fillActions && canReplaceImage(data) ? () => fillActions.pickReplace(id) : undefined,
   };
   /** 选好文件夹后加入资产库；失败（请求层已弹提示）抛出，让选择器保持打开 */
-  const confirmAddToLibrary = async (folderId: string | null) => {
-    await addNodeToLibrary(data, folderId, { addToLibrary });
+  const confirmAddToLibrary = async (folderId: string | null, name?: string) => {
+    await addNodeToLibrary(data, folderId, { addToLibrary }, name);
     toast.success("已加入资产库");
   };
 
@@ -210,6 +217,9 @@ export function NodeOverlays({
     pointerEvents: paneBusy ? ("none" as const) : undefined,
   };
   const exit = { opacity: 0, transition: { duration: DURATION.exit, ease: EASE_OUT } };
+
+  // 只读预览：功能区、生成面板、扩图 / 切分 / 涂鸦 / 修剪 / 选帧这些入口一个都不摆
+  if (readOnly) return null;
 
   // 拖着这个节点时两块都收起，松手后重新浮出来
   if (nodeDragging) return null;
@@ -260,6 +270,7 @@ export function NodeOverlays({
         onOpenChange={setPickingFolder}
         title="加入资产库"
         confirmLabel="加入"
+        assetName={data.fileName ?? ""}
         onConfirm={confirmAddToLibrary}
       />
       {/* 扩图出来的节点提示词是固定的，参考图只有合成图，没有可调的东西，不摆生成面板 */}

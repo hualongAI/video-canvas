@@ -3,7 +3,12 @@ import { useDropzone, type FileRejection } from "react-dropzone";
 import { ChevronRight, Upload } from "lucide-react";
 import { toast } from "sonner";
 
-import { addToLibrary, moveLibraryItem, removeLibraryItem } from "@/api/asset-library";
+import {
+  addToLibrary,
+  moveLibraryItem,
+  removeLibraryItem,
+  renameLibraryItem,
+} from "@/api/asset-library";
 import type { FolderDto, LibraryItemDto } from "@/api/asset-library/type";
 import { LibraryAssetCard } from "@/components/assets/asset-card";
 import { AssetGridSkeleton, AssetMasonry, LoadMoreFooter } from "@/components/assets/asset-grid";
@@ -15,6 +20,7 @@ import { FolderNameDialog } from "@/components/assets/folder-name-dialog";
 import { FolderPickerDialog } from "@/components/assets/folder-picker-dialog";
 import { NewMenu } from "@/components/assets/new-menu";
 import { UploadCard } from "@/components/assets/upload-card";
+import { EnrollDialog } from "@/components/virtual-human/enroll-dialog";
 import { EmptyMark } from "@/components/home/empty-mark";
 import {
   AlertDialog,
@@ -31,8 +37,11 @@ import { useAssetFolders } from "@/hooks/use-asset-folders";
 import { useAssetLibrary } from "@/hooks/use-asset-library";
 import { useAssetUploads } from "@/hooks/use-asset-uploads";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { useVirtualHumans } from "@/hooks/use-virtual-humans";
 import { cn } from "@/lib/utils";
 import { moveInLibrary, removeFromLibrary, type LibraryApi } from "@/utils/assets/library-actions";
+import { humanOfAsset } from "@/utils/virtual-human/virtual-human";
+import type { AssetDto } from "@/api/asset/type";
 
 /** 改资产库用到的接口 */
 const LIBRARY_API: LibraryApi = { addToLibrary, moveLibraryItem, removeLibraryItem };
@@ -69,8 +78,16 @@ export function LibraryView({
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState<FolderDto | null>(null);
   const [deleting, setDeleting] = useState<FolderDto | null>(null);
+  const [renamingItem, setRenamingItem] = useState<LibraryItemDto | null>(null);
   const [moving, setMoving] = useState<LibraryItemDto | null>(null);
+  /** 等待确认删除的素材；null 表示确认框关着 */
+  const [removing, setRemoving] = useState<LibraryItemDto | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const [enrolling, setEnrolling] = useState<AssetDto | null>(null);
+
+  /** 真人库：哪些图片已经加入（显示角标、不再提供「加入真人库」），管理员没配置虚拟人像库时不提供入口 */
+  const humans = useVirtualHumans(true);
+  const ownerOf = useMemo(() => humanOfAsset(humans.humans ?? []), [humans.humans]);
 
   /** 地址栏里的文件夹已经不存在（别处删了、链接过期）：回到根目录并提示 */
   useEffect(() => {
@@ -109,7 +126,7 @@ export function LibraryView({
       items.map((item) => ({
         id: item.asset.id,
         asset: item.asset,
-        label: item.asset.fileName ?? "素材",
+        label: item.name || item.asset.fileName || "素材",
       })),
     [items],
   );
@@ -126,7 +143,14 @@ export function LibraryView({
     if (!ok) return;
     folders.adjust(item.folderId, -1);
     folders.reload();
-    toast.success("已移出资产库");
+    toast.success("已删除");
+  };
+
+  const confirmRemove = () => {
+    const target = removing;
+    if (!target) return;
+    setRemoving(null);
+    void remove(target);
   };
 
   /** 移动；失败（请求层已弹提示，列表已回滚）抛出，让选择器保持打开 */
@@ -141,6 +165,16 @@ export function LibraryView({
     if (!ok) throw new Error("move failed");
     folders.reload();
     toast.success("已移动");
+  };
+
+  const renameItem = async (item: LibraryItemDto, name: string) => {
+    const saved = await renameLibraryItem(item.id, name);
+    if (searching) list.load();
+    else
+      list.update((items) =>
+        items.map((entry) => (entry.id === item.id ? { ...entry, name: saved } : entry)),
+      );
+    toast.success("已重命名");
   };
 
   const confirmDelete = async () => {
@@ -193,7 +227,7 @@ export function LibraryView({
           )}
         </nav>
         <div className="ml-auto flex items-center gap-1">
-          <AssetSearch value={input} onChange={setInput} placeholder="搜索文件名" />
+          <AssetSearch value={input} onChange={setInput} placeholder="搜索素材名称" />
           <NewMenu
             canCreateFolder={folder === null}
             onCreateFolder={() => setCreating(true)}
@@ -252,8 +286,15 @@ export function LibraryView({
                 item={item}
                 natural
                 onPreview={() => setPreviewId(item.asset.id)}
+                onRename={() => setRenamingItem(item)}
                 onMove={() => setMoving(item)}
-                onRemove={() => void remove(item)}
+                onRemove={() => setRemoving(item)}
+                humanName={ownerOf.get(item.asset.id)?.name ?? null}
+                onEnroll={
+                  item.asset.kind === "image" && humans.filingReady && !ownerOf.has(item.asset.id)
+                    ? () => setEnrolling(item.asset)
+                    : undefined
+                }
               />
             ))}
           </AssetMasonry>
@@ -299,6 +340,15 @@ export function LibraryView({
         onSubmit={(name) => (renaming ? folders.rename(renaming.id, name) : Promise.resolve())}
       />
 
+      <FolderNameDialog
+        open={renamingItem !== null}
+        mode="rename"
+        target="asset"
+        initial={renamingItem?.name || renamingItem?.asset.fileName || ""}
+        onClose={() => setRenamingItem(null)}
+        onSubmit={(name) => (renamingItem ? renameItem(renamingItem, name) : Promise.resolve())}
+      />
+
       <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -316,6 +366,23 @@ export function LibraryView({
         </AlertDialogContent>
       </AlertDialog>
 
+      <AlertDialog open={removing !== null} onOpenChange={(open) => !open && setRemoving(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>删除这个素材？</AlertDialogTitle>
+            <AlertDialogDescription>
+              将从个人资产库移除；画布里已使用的素材不受影响。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={confirmRemove}>
+              删除
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <FolderPickerDialog
         open={moving !== null}
         onOpenChange={(open) => !open && setMoving(null)}
@@ -324,6 +391,16 @@ export function LibraryView({
         initialFolderId={moving?.folderId ?? null}
         currentFolderId={moving?.folderId ?? null}
         onConfirm={(folderId) => (moving ? move(moving, folderId) : Promise.resolve())}
+      />
+
+      <EnrollDialog
+        asset={enrolling}
+        humans={humans.humans ?? []}
+        onClose={() => setEnrolling(null)}
+        onDone={(human) => {
+          humans.upsert(human);
+          toast.success(`已加入「${human.name}」，正在备案`);
+        }}
       />
 
       <AssetPreview
