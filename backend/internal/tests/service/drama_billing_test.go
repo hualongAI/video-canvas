@@ -39,7 +39,7 @@ func (b *testBillingMode) SnapshotCredential(_ context.Context, userID uint64, u
 }
 
 func (b *testBillingMode) ResolveCredentialSecret(ctx context.Context, userID uint64, _ string) (string, error) {
-	return b.ResolveUserKey(ctx, userID)
+	return b.ResolveUserKeyForUsage(ctx, userID, model.HualongUsageText, "")
 }
 
 func (b *testBillingMode) resolvedUsers() []uint64 {

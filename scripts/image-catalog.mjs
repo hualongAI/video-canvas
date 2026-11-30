@@ -237,6 +237,43 @@ export function modelBody(
   };
 }
 
+// 启用外部计费目录时，已有非 pending 定价必须已经是明确的外部计费零报价。
+// 此函数只做预检，绝不把用户现有 unit 价改写成 0 后继续启用。
+function validateExistingEnablePricing(key, existingBody) {
+  if (!existingBody) return;
+  const pricing =
+    existingBody.pricing && typeof existingBody.pricing === "object" ? existingBody.pricing : null;
+  if (pricing?.pending === true) return;
+  if (!pricing) {
+    throw new Error(`${key} 已有配置缺少 pricing，--enable 明确拒绝，未修改已有配置或启停状态`);
+  }
+  if (pricing.external_billing !== true) {
+    throw new Error(
+      `${key} 已有非 pending 定价未标记 external_billing:true（当前 billing=${pricing.billing ?? "missing"}，unit=${pricing.unit ?? "missing"}），--enable 明确拒绝，未修改已有计价或启停状态`,
+    );
+  }
+  if (pricing.billing !== "per_call" || pricing.unit !== 0) {
+    throw new Error(
+      `${key} 的 external_billing 定价必须是 per_call + unit=0（当前 billing=${pricing.billing ?? "missing"}，unit=${pricing.unit ?? "missing"}），--enable 明确拒绝`,
+    );
+  }
+  if ((Array.isArray(pricing.tiers) && pricing.tiers.length > 0) || pricing.cost?.on === true) {
+    throw new Error(`${key} 的 external_billing 配置不得带内部 tiers/cost，--enable 明确拒绝`);
+  }
+}
+
+function errorWithRollback(error, rollbackErrors, rolledBackCount) {
+  const suffix =
+    rollbackErrors.length > 0
+      ? `；回退失败：${rollbackErrors.join("；")}`
+      : rolledBackCount > 0
+        ? `；已回退本次启用的 ${rolledBackCount} 个模型`
+        : "；本次没有成功启用的模型需要回退";
+  const wrapped = new Error(`${error.message}${suffix}`, { cause: error });
+  wrapped.rollbackErrors = rollbackErrors;
+  return wrapped;
+}
+
 function parseArgs(argv) {
   const out = {
     apply: false,
@@ -325,52 +362,134 @@ export async function syncCatalog({
       .filter((item) => item.channel === channel && item.upstream)
       .map((item) => [item.upstream, item.key]),
   );
-  const results = [];
+
+  // 1. 先只读预读所有目标，并完成 --enable 的全部前置检查。
+  //    这样任意已有计价不符合外部计费约定时，都还没发生保存或启停写请求。
+  const plans = [];
   for (const model of models) {
     const targetKey = upstreamKeys.get(model.upstream_model) || model.key;
     const target = { ...model, key: targetKey };
-    let existing = null;
+    let existingDetail = null;
     try {
-      existing = (await client(`/admin/ai/models/${encodeURIComponent(targetKey)}`))?.body ?? null;
+      existingDetail = await client(`/admin/ai/models/${encodeURIComponent(targetKey)}`);
     } catch (error) {
       if (error.status !== 404) throw error;
     }
-    const body = modelBody(catalog, target, channel, version, existing, enable);
-    let saved = null;
-    if (apply) {
-      saved = await client(
-        existing ? `/admin/ai/models/${encodeURIComponent(targetKey)}` : "/admin/ai/models",
+    const existingBody = existingDetail?.body ?? null;
+    plans.push({
+      model,
+      targetKey,
+      existingDetail,
+      originalEnabled: existingDetail?.enabled === true,
+      body: modelBody(catalog, target, channel, version, existingBody, enable),
+      saved: null,
+    });
+  }
+  if (enable) {
+    for (const plan of plans) {
+      validateExistingEnablePricing(plan.targetKey, plan.existingDetail?.body ?? null);
+    }
+  }
+
+  // 2. 保存全部草稿。启用模式也必须先完成所有保存，任何保存失败或校验问题
+  //    都在第一个 enabled=true 写请求之前终止。
+  if (apply) {
+    for (const plan of plans) {
+      plan.saved = await client(
+        plan.existingDetail
+          ? `/admin/ai/models/${encodeURIComponent(plan.targetKey)}`
+          : "/admin/ai/models",
         {
-          method: existing ? "PUT" : "POST",
-          body: JSON.stringify({ body, note: `sync image catalog ${catalog.version}` }),
+          method: plan.existingDetail ? "PUT" : "POST",
+          body: JSON.stringify({
+            body: plan.body,
+            note: `sync image catalog ${catalog.version}`,
+          }),
         },
       );
-      if (enable) {
-        if (Array.isArray(saved?.issues) && saved.issues.length > 0) {
-          throw new Error(
-            `${targetKey} 保存后有校验问题，拒绝启用：${JSON.stringify(saved.issues)}`,
-          );
-        }
-        await client(`/admin/ai/models/${encodeURIComponent(targetKey)}/enabled`, {
+      if (enable && Array.isArray(plan.saved?.issues) && plan.saved.issues.length > 0) {
+        throw new Error(
+          `${plan.targetKey} 保存后有校验问题，拒绝启用：${JSON.stringify(plan.saved.issues)}`,
+        );
+      }
+    }
+  }
+
+  // 3. 全部草稿保存成功后，才逐个启用原本未启用的模型。后续任一步失败或
+  //    registry 核验失败，都逆序把本次启用的模型恢复为原来的 enabled=false。
+  const enabledThisRun = [];
+  if (enable && apply) {
+    try {
+      for (const plan of plans) {
+        if (plan.originalEnabled) continue;
+        await client(`/admin/ai/models/${encodeURIComponent(plan.targetKey)}/enabled`, {
           method: "PUT",
           body: JSON.stringify({ enabled: true }),
         });
+        enabledThisRun.push(plan.targetKey);
       }
+    } catch (error) {
+      const rollbackErrors = [];
+      for (const targetKey of [...enabledThisRun].reverse()) {
+        try {
+          await client(`/admin/ai/models/${encodeURIComponent(targetKey)}/enabled`, {
+            method: "PUT",
+            body: JSON.stringify({ enabled: false }),
+          });
+        } catch (rollbackError) {
+          rollbackErrors.push(`${targetKey}：${rollbackError.message}`);
+        }
+      }
+      throw errorWithRollback(error, rollbackErrors, enabledThisRun.length);
     }
-    results.push({
-      key: targetKey,
-      upstream_model: model.upstream_model,
-      action: existing ? "update" : "create",
-      legacy_key: model.legacy_key,
-      issues: saved?.issues || [],
-      enabled: enable && apply,
-    });
   }
-  const registry = (await client("/models?kind=image")) || [];
+
+  const results = plans.map((plan) => ({
+    key: plan.targetKey,
+    upstream_model: plan.model.upstream_model,
+    action: plan.existingDetail ? "update" : "create",
+    legacy_key: plan.model.legacy_key,
+    issues: plan.saved?.issues || [],
+    enabled: enable && apply,
+  }));
+  let registry = [];
+  try {
+    registry = (await client("/models?kind=image")) || [];
+  } catch (error) {
+    if (enabledThisRun.length > 0) {
+      const rollbackErrors = [];
+      for (const targetKey of [...enabledThisRun].reverse()) {
+        try {
+          await client(`/admin/ai/models/${encodeURIComponent(targetKey)}/enabled`, {
+            method: "PUT",
+            body: JSON.stringify({ enabled: false }),
+          });
+        } catch (rollbackError) {
+          rollbackErrors.push(`${targetKey}：${rollbackError.message}`);
+        }
+      }
+      throw errorWithRollback(error, rollbackErrors, enabledThisRun.length);
+    }
+    throw error;
+  }
   const registryKeys = new Set(registry.map((item) => item.key));
   const visibleCount = results.filter((item) => registryKeys.has(item.key)).length;
   if (enable && apply && visibleCount !== results.length) {
-    throw new Error(`registry 只看到 ${visibleCount}/${results.length} 个目录模型，启用未完成`);
+    const error = new Error(
+      `registry 只看到 ${visibleCount}/${results.length} 个目录模型，启用未完成`,
+    );
+    const rollbackErrors = [];
+    for (const targetKey of [...enabledThisRun].reverse()) {
+      try {
+        await client(`/admin/ai/models/${encodeURIComponent(targetKey)}/enabled`, {
+          method: "PUT",
+          body: JSON.stringify({ enabled: false }),
+        });
+      } catch (rollbackError) {
+        rollbackErrors.push(`${targetKey}：${rollbackError.message}`);
+      }
+    }
+    throw errorWithRollback(error, rollbackErrors, enabledThisRun.length);
   }
   return {
     version: catalog.version,

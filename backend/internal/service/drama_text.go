@@ -175,7 +175,7 @@ func renderDramaPrompt(step string, vars map[string]any, setting model.DramaProm
 // streamDramaText 经LLM网关向Agent模型的渠道发一次对话请求；请求期间任务被取消会中断上游调用。
 func (s *DramaService) streamDramaText(ctx context.Context, j *model.DramaJob, snap *provider.Snapshot, prompt string) (*llmgateway.Result, error) {
 	return s.streamText(ctx, snap, prompt, func(c context.Context) error { return s.ensureDramaActive(c, j) }, j.UserID,
-		jobConfig(j).Snapshot.UserSecretName)
+		jobConfig(j).UserSecretName)
 }
 
 // streamText 是 streamDramaText 的核心：active 每秒调用一次，返回错误就中断上游请求并把该错误交给调用方。
@@ -184,25 +184,9 @@ func (s *DramaService) streamText(ctx context.Context, snap *provider.Snapshot, 
 	if s.streamer == nil || s.secrets == nil {
 		return nil, errcode.ErrInternal
 	}
-	var (
-		key string
-		e   error
-	)
-	if len(secretName) > 0 && secretName[0] != "" {
-		key, e = resolveFrozenCredential(ctx, s.billing, userID, secretName[0])
-	} else {
-		resolveKey := s.outboundKey
-		if resolveKey == nil { // 未注入（测试/旧装配）：渠道 Key
-			resolveKey = func(ctx context.Context, snap *provider.Snapshot, _ uint64) (string, error) {
-				return s.secrets.Get(ctx, model.ChannelSecretName(snap.Channel.Key))
-			}
-		}
-		key, e = resolveKey(ctx, snap, userID)
-	}
+	key, e := s.resolveStreamTextKey(ctx, snap, userID, secretName)
 	if e != nil {
 		logger.Warn("短剧出网密钥解析失败", zap.Uint64("user", userID), zap.Error(e))
-	}
-	if e != nil {
 		logger.Warn("短剧模型渠道Key读取失败", zap.String("channel", snap.Channel.Key), zap.Error(e))
 		return nil, errcode.ErrDramaNoTextModel.WithMsg("模型渠道暂不可用")
 	}
@@ -247,6 +231,18 @@ func (s *DramaService) streamText(ctx context.Context, snap *provider.Snapshot, 
 		return nil, errcode.ErrInternal
 	}
 	return res, nil
+}
+
+// resolveStreamTextKey 优先读取任务冻结的凭据；旧任务没有冻结名时再走实时解析或渠道 Key。
+func (s *DramaService) resolveStreamTextKey(ctx context.Context, snap *provider.Snapshot, userID uint64, secretName []string) (string, error) {
+	if len(secretName) > 0 && secretName[0] != "" {
+		return resolveFrozenCredential(ctx, s.billing, userID, secretName[0])
+	}
+	if s.outboundKey != nil {
+		return s.outboundKey(ctx, snap, userID)
+	}
+	// 未注入实时解析（测试/旧装配）时保持原有渠道 Key 路径。
+	return s.secrets.Get(ctx, model.ChannelSecretName(snap.Channel.Key))
 }
 
 // ensureDramaActive 取消后停止后续网络调用与写入。

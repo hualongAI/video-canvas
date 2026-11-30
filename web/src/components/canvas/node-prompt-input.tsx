@@ -238,7 +238,9 @@ function PromptFooter({
                 busy
                   ? "生成中"
                   : (secondarySubmit.blockedReason ??
-                    `形象 ${credits ?? "—"} 积分，音色约 ${secondarySubmit.extraCredits} 积分`)
+                    (hualongBillingEnabled
+                      ? secondarySubmit.label
+                      : `形象 ${credits ?? "—"} 积分，音色约 ${secondarySubmit.extraCredits} 积分`))
               }
               blocked={busy || !!secondarySubmit.blockedReason}
               busy={busy}
@@ -422,7 +424,7 @@ export function NodePromptInput({
     hintOverride ??
     (running ? "生成中" : !onSubmit ? submitHint : value.trim() ? "开始生成" : "先写点提示词");
   const creditsTitle =
-    credits === undefined
+    hualongBillingEnabled || credits === undefined
       ? hint
       : `${hint} · ${creditsIsMax ? "最多冻结" : "本次消耗"} ${credits} 积分${creditsDetail ? `（${creditsDetail}）` : ""}${
           creditsIsMax ? "，完成后按实际用量结算" : ""

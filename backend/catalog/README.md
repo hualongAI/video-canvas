@@ -36,7 +36,13 @@ node scripts/image-catalog.mjs \
   --review <已填写的review.json>
 ```
 
-`--enable` 会校验 catalog 版本、21 个唯一精确 ID 的 SHA-256、渠道、审核人和外部计费标志；非 localhost 环境还会实时要求 `/auth/config` 返回 `hualong_billing_enabled=true`。新建或仍为 pending 的模型使用 `external_billing:true + per_call + unit=0` 的内部报价，真实费用由华龙外部计费承担；已有非 pending 定价保持不动。启用后 CLI 再查 `/models?kind=image`，只有 21/21 个唯一 key 都在 registry 才成功退出。
+`--enable` 会校验 catalog 版本、21 个唯一精确 ID 的 SHA-256、渠道、审核人和外部计费标志；非 localhost 环境还会实时要求 `/auth/config` 返回 `hualong_billing_enabled=true`。新建或仍为 pending 的模型使用 `external_billing:true + per_call + unit=0` 的内部报价，真实费用由华龙外部计费承担。
+
+已有非 pending 定价必须已经是 `external_billing:true + per_call + unit=0`，且不能带内部 tiers/cost。任何非 pending、未标记外部计费或价格形态不符的已有模型都会在 21 个目标全部预读后、首次保存前明确拒绝；CLI 不会把原 `unit` 改成 0 后继续启用，也不会擅自替换已有计价。
+
+启用顺序固定为：只读预读全部目标并完成定价/审核预检 → 保存全部草稿并检查校验问题 → 逐个启用原本未启用的模型 → 核验 registry 21/21。保存阶段任一失败时不会发出 `enabled=true`；启用阶段或最终 registry 核验失败时，CLI 会逆序尝试把本次启用的模型恢复到原 `enabled=false`，原本已启用的模型不会被回滚操作关闭。
+
+管理 API 没有跨 21 个模型的原子事务，这里的回退是申请间补偿：已保存的草稿可能保留；如果某个回退请求也失败，CLI 会以非零状态明确列出回退失败的目标和原因，不能把这种情况当成已原子恢复。
 
 可用 `--base-url` 或 `VIDEO_CANVAS_ADMIN_BASE_URL` 指向本地测试实例。loopback 地址允许用审核文件完成本地集成，不必伪造生产认证接口。管理员 JWT 只放环境变量，不会写进工件或输出。同步完成后仍需逐模型确认渠道 Key、价卡和真实请求；目录和 registry 可见不等于收费生成验收。
 

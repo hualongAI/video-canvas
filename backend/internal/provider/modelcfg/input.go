@@ -56,7 +56,7 @@ func validateInput(kind string, c Capabilities, in map[string]any) (map[string]a
 	errs = append(errs, inputPrompt(c, in, out)...)
 	op, opErrs := inputOp(kind, c, in, out)
 	errs = append(errs, opErrs...)
-	errs = append(errs, inputParams(c, in, out)...)
+	errs = append(errs, inputParams(c, op, in, out)...)
 	errs = append(errs, inputRefs(c, op, in, out)...)
 
 	if len(errs) > 0 {
@@ -97,20 +97,17 @@ func inputOp(kind string, c Capabilities, in, out map[string]any) (string, []Fie
 }
 
 // inputParams 校验生成参数：只接受开放的，没传或空白取默认值。
-func inputParams(c Capabilities, in, out map[string]any) []FieldError {
+// 可见条件使用已规范化的 op 与全部参数候选值计算，因此与 ParamSet 顺序无关；
+// 不满足 visible_when 的字段连同默认值一起丢弃，不进入插件输入。
+func inputParams(c Capabilities, op string, in, out map[string]any) []FieldError {
+	conditionValues := normalizedParamConditionValues(c, op, in)
 	var errs []FieldError
 	for _, e := range c.Params {
-		var raw any
-		if e.Open {
-			raw = in[e.Name]
+		if !conditionMatches(conditionValues, e.VisibleWhen) {
+			continue
 		}
-		if raw == nil || isBlank(raw) {
-			raw = e.Default
-		}
+		raw := rawParamValue(e, in)
 		if raw == nil {
-			if e.Type == ParamBoolean {
-				out[e.Name] = false
-			}
 			continue
 		}
 		v, msg := normalizeParam(e.ParamField, raw)
@@ -120,11 +117,42 @@ func inputParams(c Capabilities, in, out map[string]any) []FieldError {
 		}
 		out[e.Name] = v
 	}
-	errs = append(errs, inputParamConstraints(c.Params, out)...)
+	errs = append(errs, inputParamConstraints(c.Params, out, conditionValues)...)
 	return errs
 }
 
-func inputParamConstraints(params ParamSet, out map[string]any) []FieldError {
+func normalizedParamConditionValues(c Capabilities, op string, in map[string]any) map[string]any {
+	out := make(map[string]any, len(c.Params)+1)
+	if op != "" {
+		out["op"] = op
+	}
+	for _, e := range c.Params {
+		raw := rawParamValue(e, in)
+		if raw == nil {
+			continue
+		}
+		if value, msg := normalizeParam(e.ParamField, raw); msg == "" {
+			out[e.Name] = value
+		}
+	}
+	return out
+}
+
+func rawParamValue(e ParamEntry, in map[string]any) any {
+	var raw any
+	if e.Open {
+		raw = in[e.Name]
+	}
+	if raw == nil || isBlank(raw) {
+		raw = e.Default
+	}
+	if raw == nil && e.Type == ParamBoolean {
+		return false
+	}
+	return raw
+}
+
+func inputParamConstraints(params ParamSet, out, conditionValues map[string]any) []FieldError {
 	var errs []FieldError
 	for _, e := range params {
 		f := e.ParamField
@@ -144,7 +172,7 @@ func inputParamConstraints(params ParamSet, out map[string]any) []FieldError {
 			}
 		}
 		for _, rule := range f.AllowedWhen {
-			if conditionMatches(out, rule.When) && !valueIn(rule.Allowed, value) {
+			if conditionMatches(conditionValues, rule.When) && !valueIn(rule.Allowed, value) {
 				errs = append(errs, FieldError{Field: e.Name, Message: e.label(e.Name) + " " + rule.Message})
 			}
 		}

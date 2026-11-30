@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TAP } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import { useBillingStore } from "@/store/billing";
 import { priceLabel } from "@/utils/pricing/quote";
 
 /** 工具条按钮的公共样式 */
@@ -43,6 +44,10 @@ export function ModelMenu({
   onChange: (key: string) => void;
   side?: "top" | "bottom";
 }) {
+  const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
+  const visiblePrice = (model: ModelInfo) =>
+    hualongBillingEnabled ? "" : priceLabel(model.pricing);
+
   if (!value) {
     const label =
       status === "ready"
@@ -78,7 +83,7 @@ export function ModelMenu({
                   <span className="grid min-w-0 gap-0.5">
                     <span className="truncate text-[13.5px] font-medium">{model.label}</span>
                     <span className="text-muted-foreground text-xs leading-snug">
-                      {[model.hint, priceLabel(model.pricing)].filter(Boolean).join(" · ")}
+                      {[model.hint, visiblePrice(model)].filter(Boolean).join(" · ")}
                     </span>
                   </span>
                 </DropdownMenuRadioItem>
@@ -131,7 +136,7 @@ export function ModelMenu({
               <span className="grid min-w-0 gap-0.5">
                 <span className="truncate text-[13.5px] font-medium">{model.label}</span>
                 <span className="text-muted-foreground text-xs leading-snug">
-                  {[model.hint, priceLabel(model.pricing)].filter(Boolean).join(" · ")}
+                  {[model.hint, visiblePrice(model)].filter(Boolean).join(" · ")}
                 </span>
               </span>
             </DropdownMenuRadioItem>
