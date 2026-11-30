@@ -26,7 +26,7 @@ describe("个人中心华龙计费卡", () => {
 
     expect(html).toContain("由华龙账户计费");
     expect(html).toContain("绑定华龙账号");
-    expect(post).toHaveBeenCalledWith("/me/hualong/bind");
+    expect(post).toHaveBeenCalledWith("/me/hualong/bind", { usage: "video" });
     expect(result.authorize_url).toBe("https://hualong.example/authorize?state=x");
     post.mockRestore();
   });

@@ -411,7 +411,7 @@ export function TopRightBar({
           <DropdownMenuContent align="end" sideOffset={10} className="w-56">
             <DropdownMenuItem onClick={onOpenSettings}>
               <Settings />
-              画布设置
+              设置
             </DropdownMenuItem>
             <DropdownMenuItem onClick={onOpenShortcuts}>
               <Keyboard />

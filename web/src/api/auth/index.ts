@@ -1,4 +1,5 @@
 import service from "@/utils/requests/service";
+import type { CredentialUsage } from "@/api/credentials/type";
 import type {
   BackendHualongLoginDto,
   BackendHualongSelectionDto,
@@ -88,10 +89,12 @@ export const getAuthConfig = async () =>
   mapAuthConfig(await service.get<AuthConfig>("/auth/config"));
 
 /**
- * 华龙账号登录：取网关授权页地址（浏览器整页跳转）
+ * 华龙账号登录或更换某用途 Key：取网关授权页地址（浏览器整页跳转）
+ * @param usage 本次要配置的创作用途；普通登录默认沿用视频用途
  * @returns 华龙授权页地址
  */
-export const hualongStart = () => service.get<{ authorize_url: string }>("/auth/hualong/start");
+export const hualongStart = (usage: CredentialUsage = "video") =>
+  service.get<{ authorize_url: string }>("/auth/hualong/start", { usage });
 
 /**
  * 华龙待选数据映射：后端 snake_case 与数字 id 只在 API 层转换
@@ -106,6 +109,7 @@ export const mapHualongSelection = (raw: BackendHualongSelectionDto): HualongSel
     role: raw.user.role,
   },
   linkMode: raw.link_mode === true,
+  usage: raw.usage ?? "video",
   keyOptions: {
     apiKeys: (raw.key_options.api_keys ?? []).map((item) => ({
       id: String(item.id),
@@ -150,19 +154,26 @@ export const getHualongSelection = async () =>
   mapHualongSelection(await service.get<BackendHualongSelectionDto>("/auth/hualong/selection"));
 
 /**
- * 使用已有 Key 或自动创建分组完成华龙登录/绑定
- * @param choice 已有 Key id 或自动创建分组 id
+ * 使用已有 Key、自动创建分组或稍后配置完成华龙登录/绑定。
+ * @param choice 已有 Key id、自动创建分组 id；skip 为 true 时可为 null
+ * @param usage 本次授权对应的创作用途
+ * @param skip 是否暂不配置 Key；仅普通登录允许
  * @returns 画布会话；绑定模式下调用方保留旧会话
  */
 export const completeHualongSelection = async (
-  choice: HualongKeyChoice,
+  choice: HualongKeyChoice | null,
+  usage: CredentialUsage,
+  skip = false,
 ): Promise<HualongLoginSession> => {
-  const raw = await service.post<BackendHualongLoginDto>(
-    "/auth/hualong/selection/complete",
-    "apiKeyId" in choice
-      ? { api_key_id: Number(choice.apiKeyId) }
-      : { group_id: Number(choice.groupId) },
-  );
+  const raw = await service.post<BackendHualongLoginDto>("/auth/hualong/selection/complete", {
+    ...(choice && !skip
+      ? "apiKeyId" in choice
+        ? { api_key_id: Number(choice.apiKeyId) }
+        : { group_id: Number(choice.groupId) }
+      : {}),
+    usage,
+    skip,
+  });
   return {
     token: raw.token,
     expireAt: raw.expire_at,

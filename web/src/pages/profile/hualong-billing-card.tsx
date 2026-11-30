@@ -80,7 +80,7 @@ function HualongBillingCardView({
     if (binding) return;
     setBinding(true);
     try {
-      const { authorize_url: url } = await bindHualong();
+      const { authorize_url: url } = await bindHualong("video");
       onAuthorize(url);
     } finally {
       setBinding(false);

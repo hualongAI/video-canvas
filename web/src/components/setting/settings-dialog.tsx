@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Cpu, Frame, Plug, SlidersHorizontal } from "lucide-react";
+import { Cpu, Frame, KeyRound, Plug, SlidersHorizontal } from "lucide-react";
 import { cn } from "cn";
 
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,7 @@ import { useSettingsStore } from "@/store";
 import { CanvasPanel } from "./canvas-panel";
 import { CustomModelPanel } from "./custom-model-panel";
 import { GeneralPanel } from "./general-panel";
+import { HualongCredentialsPanel } from "./hualong-credentials-panel";
 import { ModelPanel, type SettingModelGroup } from "./model-panel";
 
 const SECTIONS = [
@@ -31,6 +32,12 @@ const SECTIONS = [
     label: "通用设置",
     description: "外观与界面上的常驻提示。",
     icon: SlidersHorizontal,
+  },
+  {
+    value: "hualong",
+    label: "Key 与模型",
+    description: "图片、视频和文字分别选择默认 Key。",
+    icon: KeyRound,
   },
   {
     value: "model",
@@ -103,6 +110,7 @@ export function SettingsDialog({ open, onOpenChange, modelGroups }: SettingsDial
               <div className="flex flex-col gap-5 py-1 pr-4 pl-1">
                 {section === "canvas" && <CanvasPanel />}
                 {section === "general" && <GeneralPanel />}
+                {section === "hualong" && <HualongCredentialsPanel />}
                 {section === "model" && <ModelPanel groups={modelGroups} />}
                 {section === "custom" && <CustomModelPanel kinds={customKinds} />}
               </div>

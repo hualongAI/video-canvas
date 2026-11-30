@@ -43,7 +43,9 @@ import PayReturn from "@/pages/pay/return";
 import Profile from "@/pages/profile";
 import RegisterPage from "@/pages/register";
 import { useBillingStore } from "@/store/billing";
+import { useHualongCredentialsStore } from "@/store/credentials";
 import { useMeStore } from "@/store/me";
+import { useModelsStore } from "@/store/models";
 import { getToken } from "@/utils/storage/token";
 import CLIPage from "@/pages/cli";
 import CLIDocsPage from "@/pages/cli/docs";
@@ -67,6 +69,17 @@ function RequireAuth() {
     if (loggedIn) {
       void useBillingStore.getState().refreshConfig();
       void useMeStore.getState().fetchMe();
+      void useHualongCredentialsStore
+        .getState()
+        .fetch()
+        .then((ready) => {
+          if (!ready) return;
+          void Promise.all([
+            useModelsStore.getState().reloadUsage("image"),
+            useModelsStore.getState().reloadUsage("video"),
+            useModelsStore.getState().reloadUsage("text"),
+          ]);
+        });
     }
   }, [loggedIn]);
 

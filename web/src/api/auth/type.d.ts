@@ -1,3 +1,5 @@
+import type { CredentialUsage } from "@/api/credentials/type";
+
 /** 华龙主站返回的身份信息 */
 export interface BackendHualongIdentityDto {
   /** 华龙用户数字 id */
@@ -52,6 +54,8 @@ export interface BackendHualongSelectionDto {
   link_mode: boolean;
   /** 用户可选择的 Key 与分组 */
   key_options: BackendHualongKeyOptionsDto;
+  /** 本次授权对应的创作用途 */
+  usage: CredentialUsage;
   /** 本次选择的 UNIX 秒级过期时间 */
   expires_at: number;
 }
@@ -106,6 +110,8 @@ export interface HualongSelection {
   linkMode: boolean;
   /** 用户可选择的 Key 与分组 */
   keyOptions: HualongKeyOptions;
+  /** 本次授权对应的创作用途 */
+  usage: CredentialUsage;
   /** 本次选择的 UNIX 秒级过期时间 */
   expiresAt: number;
 }

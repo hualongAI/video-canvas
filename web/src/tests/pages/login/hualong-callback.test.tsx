@@ -39,6 +39,7 @@ const rawSelection = (
     username: "华龙用户",
     role: "admin",
   },
+  usage: "image",
   link_mode: false,
   key_options: {
     api_keys: [
@@ -166,6 +167,8 @@ describe("华龙 Key 选择回调", () => {
 
     expect(post).toHaveBeenCalledWith("/auth/hualong/selection/complete", {
       api_key_id: 7,
+      usage: "image",
+      skip: false,
     });
     expect(get).toHaveBeenCalledWith("/models", { kind: "image" });
     expect(dom.win.localStorage.getItem("video_design_token")).toBe("canvas-session");
@@ -187,9 +190,10 @@ describe("华龙 Key 选择回调", () => {
           },
           linkMode: false,
           keyOptions: { apiKeys: [], groups: [{ id: "5", name: "视频分组" }] },
+          usage: "video",
           expiresAt: Math.floor(Date.now() / 1000) + 300,
         }}
-        onConfirm={(choice) => completed.push(choice)}
+        onConfirm={(choice, skip) => completed.push({ choice, skip })}
       />,
     );
 
@@ -197,7 +201,7 @@ describe("华龙 Key 选择回调", () => {
     expect(createTab?.textContent).toContain("自动创建");
     await dom.click(buttonWithText(mounted.container, "确认使用"));
 
-    expect(completed).toEqual([{ groupId: "5" }]);
+    expect(completed).toEqual([{ choice: { groupId: "5" }, skip: false }]);
     await mounted.unmount();
   });
 
@@ -231,7 +235,8 @@ describe("华龙 Key 选择回调", () => {
 
     expect(dom.win.localStorage.getItem("video_design_token")).toBe("existing-session");
     expect(dom.win.localStorage.getItem("video_design_role")).toBe("user");
-    expect(get).toHaveBeenCalledWith("/models", { kind: "video" });
+    expect(get).toHaveBeenCalledWith("/me/hualong/credentials");
+    expect(get).toHaveBeenCalledWith("/models", { kind: "image" });
     expect(mounted.container.textContent).toContain("首页");
 
     await mounted.unmount();
@@ -377,6 +382,13 @@ describe("华龙 Key 选择回调", () => {
   test("完成选择失败后保留选择页并可用同一按钮重试", async () => {
     let completes = 0;
     fetchMe = spyOn(useMeStore.getState(), "fetchMe").mockResolvedValue(true);
+    get = spyOn(service, "get").mockImplementation((async (url: string) => {
+      if (url === "/me/hualong/credentials") {
+        return { credentials: [], defaults: { image: null, video: null, text: null } };
+      }
+      if (url === "/models") return [];
+      throw new Error(`unexpected GET ${url}`);
+    }) as never);
     post = spyOn(service, "post").mockImplementation((async (url: string) => {
       if (url === "/auth/hualong/callback") return rawSelection();
       if (url === "/auth/hualong/selection/complete") {
@@ -412,20 +424,26 @@ describe("华龙 Key 选择回调", () => {
     let meCalls = 0;
     useMeStore.setState({ me: null, status: "idle" });
     get = spyOn(service, "get").mockImplementation((async (url: string) => {
-      if (url !== "/me") throw new Error(`unexpected GET ${url}`);
-      meCalls += 1;
-      if (meCalls === 1) throw new Error("refresh failed");
-      return {
-        id: 42,
-        username: "华龙用户",
-        nickname: "",
-        email: "owner@example.com",
-        role: "admin",
-        avatar_url: "",
-        created_at: "2026-01-01T00:00:00Z",
-        email_verified_at: null,
-        hualong_bound: true,
-      };
+      if (url === "/me") {
+        meCalls += 1;
+        if (meCalls === 1) throw new Error("refresh failed");
+        return {
+          id: 42,
+          username: "华龙用户",
+          nickname: "",
+          email: "owner@example.com",
+          role: "admin",
+          avatar_url: "",
+          created_at: "2026-01-01T00:00:00Z",
+          email_verified_at: null,
+          hualong_bound: true,
+        };
+      }
+      if (url === "/me/hualong/credentials") {
+        return { credentials: [], defaults: { image: null, video: null, text: null } };
+      }
+      if (url === "/models") return [];
+      throw new Error(`unexpected GET ${url}`);
     }) as never);
     post = spyOn(service, "post").mockImplementation((async (url: string) => {
       if (url === "/auth/hualong/callback") return rawSelection();
@@ -518,17 +536,76 @@ describe("华龙 Key 选择回调", () => {
           },
           linkMode: false,
           keyOptions: { apiKeys: [], groups: [] },
+          usage: "text",
           expiresAt: Math.floor(Date.now() / 1000) + 300,
         }}
         onConfirm={() => {}}
       />,
     );
 
-    expect(mounted.container.textContent).toContain("没有可用的华龙 Key");
-    expect(buttonWithText(mounted.container, "返回登录")).toBeTruthy();
+    expect(mounted.container.textContent).toContain("暂不配置 Key");
+    expect(buttonWithText(mounted.container, "稍后配置")).toBeTruthy();
     expect(buttonWithText(mounted.container, "确认使用")).toBeUndefined();
 
     await mounted.unmount();
+  });
+
+  test("普通登录可跳过 Key，绑定模式不能跳过", async () => {
+    const completed: unknown[] = [];
+    const normal = await dom.mount(
+      <HualongSelectionPanel
+        selection={{
+          user: { id: "42", email: "owner@example.com", username: "华龙用户", role: "admin" },
+          linkMode: false,
+          keyOptions: {
+            apiKeys: [
+              {
+                id: "7",
+                name: "画布专用",
+                maskedKey: "sk-hualong••••••••1234",
+                groupIds: ["3"],
+                groupNames: ["画布分组"],
+              },
+            ],
+            groups: [],
+          },
+          usage: "image",
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        }}
+        onConfirm={(choice, skip) => completed.push({ choice, skip })}
+      />,
+    );
+
+    await dom.click(buttonWithText(normal.container, "稍后配置"));
+    expect(completed).toEqual([{ choice: null, skip: true }]);
+    await normal.unmount();
+
+    const linked = await dom.mount(
+      <HualongSelectionPanel
+        selection={{
+          user: { id: "42", email: "owner@example.com", username: "华龙用户", role: "admin" },
+          linkMode: true,
+          keyOptions: {
+            apiKeys: [
+              {
+                id: "7",
+                name: "画布专用",
+                maskedKey: "sk-hualong••••••••1234",
+                groupIds: ["3"],
+                groupNames: ["画布分组"],
+              },
+            ],
+            groups: [],
+          },
+          usage: "image",
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        }}
+        onConfirm={() => {}}
+      />,
+    );
+
+    expect(buttonWithText(linked.container, "稍后配置")).toBeUndefined();
+    await linked.unmount();
   });
 
   test("过期待选状态禁止确认并提示重新登录", async () => {

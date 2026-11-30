@@ -1,4 +1,5 @@
 import type { LoginResponse } from "@/api/auth";
+import type { CredentialUsage } from "@/api/credentials/type";
 import service from "@/utils/requests/service";
 import type {
   ActivityDto,
@@ -183,7 +184,9 @@ export const getHualongBalance = () =>
   service.get<{ balance: number }>("/me/hualong/balance", undefined, { silent: true });
 
 /**
- * 为当前已登录的画布账号发起华龙绑定
+ * 为当前已登录的画布账号发起某用途的华龙绑定。
+ * @param usage 本次要配置的创作用途
  * @returns 华龙授权页地址
  */
-export const bindHualong = () => service.post<{ authorize_url: string }>("/me/hualong/bind");
+export const bindHualong = (usage: CredentialUsage = "video") =>
+  service.post<{ authorize_url: string }>("/me/hualong/bind", { usage });

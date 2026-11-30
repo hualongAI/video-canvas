@@ -149,7 +149,7 @@ export default function Login() {
     setLoading(true);
     setLoginError("");
     try {
-      const { authorize_url: url } = await hualongStart();
+      const { authorize_url: url } = await hualongStart("video");
       window.location.assign(url);
     } catch (error) {
       setLoginError(error instanceof Error ? error.message : "无法发起华龙账号登录，请稍后再试");
