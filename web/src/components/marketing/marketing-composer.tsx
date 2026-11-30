@@ -184,6 +184,7 @@ export function MarketingComposer({ project }: { project?: Project }) {
           side={side}
         />
         <ModelMenu
+          kind="video"
           models={composer.videoModels}
           loading={composer.videoStatus === "loading" || composer.videoStatus === "idle"}
           model={model}

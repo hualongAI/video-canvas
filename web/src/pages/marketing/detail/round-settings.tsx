@@ -126,6 +126,7 @@ export function RoundSettingsMenus({
         </span>
       ) : (
         <ModelMenu
+          kind="video"
           models={video.models}
           loading={video.status === "loading" || video.status === "idle"}
           model={current}

@@ -79,7 +79,7 @@ export function Composer({
   const refreshCredits = useCreditsStore((state) => state.refresh);
   const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
 
-  const { models, status } = useRemoteModels(mode);
+  const { models, status, reload } = useRemoteModels(mode);
   /** 只有没记过模型时才取清单第一个；记住的模型失效时保持为空并提示 */
   const model = selectModelByKey(models, modelKey, (item) => item.key);
   const modelUnavailable = status === "ready" && !!modelKey && !model;
@@ -261,6 +261,7 @@ export function Composer({
           unavailableLabel={modelUnavailable ? "原模型已不可用" : undefined}
           onChange={(key) => setModel(mode, key)}
           side={menuSide}
+          onOpen={() => void reload()}
         />
         {mode !== "audio" && <GenerationCredentialBadge usage={mode} />}
         {model && (

@@ -644,6 +644,7 @@ export function StartBody({
               {IMAGE_MODEL_SLOTS.map(({ key, prefix }) => (
                 <div key={key} className="flex flex-wrap gap-2">
                   <ModelMenu
+                    kind="image"
                     variant="field"
                     prefix={prefix}
                     kindName="图片"

@@ -1,6 +1,7 @@
 import type { ModelInfo } from "@/api/model/type";
 import { ModelLogo } from "@/components/model-logo";
 import { OptionRow } from "@/components/option-menu";
+import { useModelsStore } from "@/store/models";
 import { modelSummary, videoModelSupport } from "@/utils/drama/video-models";
 
 import { ChipPopover } from "./pickers";
@@ -29,6 +30,7 @@ export function ModelMenu({
   defaultLabel,
   fallback,
   title,
+  kind,
 }: {
   models: readonly ModelInfo[];
   loading: boolean;
@@ -49,7 +51,10 @@ export function ModelMenu({
   /** 没选时胶囊上显示的模型（如「跟随默认」实际会用的那个）；下拉里仍是「跟随默认」打勾 */
   fallback?: ModelInfo;
   title?: string;
+  /** 当前用途对应的模型种类；打开时按当前 Key 刷新服务端清单 */
+  kind: string;
 }) {
+  const reloadKind = useModelsStore((state) => state.reloadKind);
   const shown = model ?? fallback;
   const name =
     shown?.label ??
@@ -67,6 +72,7 @@ export function ModelMenu({
       title={title}
       width="w-80"
       contentClassName="max-h-80 overflow-y-auto"
+      onOpen={() => void reloadKind(kind)}
     >
       {(close) => (
         <>
@@ -155,6 +161,7 @@ export function VideoModelMenu({
       size={variant === "bar" ? "lg" : undefined}
       defaultLabel={defaultLabel}
       fallback={fallback}
+      kind="video"
       title={variant === "bar" ? "生成片段视频用的模型" : undefined}
     />
   );

@@ -81,18 +81,25 @@ const model = (key: string, window: number) =>
   }) as never;
 
 let get: ReturnType<typeof spyOn>;
+let modelCatalog: Record<string, unknown[]>;
 beforeEach(() => {
-  get = spyOn(service, "get").mockResolvedValue({
-    items: [],
-    genres: [{ key: "xianxia", name: "玄幻修仙" }],
-    styles: [{ key: "real_city_film", name: "都市电影", prompt: "" }],
-  } as never);
+  modelCatalog = {
+    agent: [model("big", 200_000), model("small", 64_000)],
+  };
+  get = spyOn(service, "get").mockImplementation((async (_path, params: { kind?: string }) =>
+    params?.kind
+      ? (modelCatalog[params.kind] ?? [])
+      : {
+          items: [],
+          genres: [{ key: "xianxia", name: "玄幻修仙" }],
+          styles: [{ key: "real_city_film", name: "都市电影", prompt: "" }],
+        }) as never);
   useModelsStore.setState({
     byKind: {
       agent: {
         status: "ready",
         loadedAt: Date.now(),
-        models: [model("big", 200_000), model("small", 64_000)],
+        models: modelCatalog.agent,
       },
     },
   });
@@ -315,9 +322,12 @@ describe("开拍设置：侧滑到提示词编辑器", () => {
     const templates = new Promise<{ items: PromptTemplate[] }>((resolve) => {
       finish = resolve;
     });
-    get.mockImplementation(async (path) =>
-      path === "/drama-prompt-templates" ? templates : { items: [] },
-    );
+    get.mockImplementation(async (path, params: { kind?: string }) => {
+      if (path === "/models") {
+        return (useModelsStore.getState().byKind[params.kind ?? ""]?.models ?? []) as never;
+      }
+      return (path === "/drama-prompt-templates" ? templates : { items: [] }) as never;
+    });
     const mounted = await dom.mount(
       <StartDialog open pre={pre()} onOpenChange={() => {}} onSubmit={async () => {}} />,
     );
@@ -469,18 +479,20 @@ describe("开拍设置：视频 / 图片模型", () => {
 
   beforeEach(() => {
     const byKind = useModelsStore.getState().byKind;
+    modelCatalog.video = [videoModel("vid-a", true), videoModel("vid-text", false)];
+    modelCatalog.image = [imageModel("img-a"), imageModel("img-b")];
     useModelsStore.setState({
       byKind: {
         ...byKind,
         video: {
           status: "ready",
           loadedAt: Date.now(),
-          models: [videoModel("vid-a", true), videoModel("vid-text", false)],
+          models: modelCatalog.video,
         },
         image: {
           status: "ready",
           loadedAt: Date.now(),
-          models: [imageModel("img-a"), imageModel("img-b")],
+          models: modelCatalog.image,
         },
       },
     });
@@ -510,13 +522,14 @@ describe("开拍设置：视频 / 图片模型", () => {
 
   test("视频模型跟随默认：胶囊显示第一个支持参考图的模型，下拉里仍是「跟随默认」打勾", async () => {
     const byKind = useModelsStore.getState().byKind;
+    modelCatalog.video = [videoModel("vid-text", false), videoModel("vid-a", true)];
     useModelsStore.setState({
       byKind: {
         ...byKind,
         video: {
           status: "ready",
           loadedAt: Date.now(),
-          models: [videoModel("vid-text", false), videoModel("vid-a", true)],
+          models: modelCatalog.video,
         },
       },
     });
@@ -625,16 +638,17 @@ describe("开拍设置：资产图片的比例与分辨率", () => {
 
   beforeEach(() => {
     const byKind = useModelsStore.getState().byKind;
+    modelCatalog.image = [
+      imageModel("wide", ["1:1", "16:9", "21:9"], ["1K", "2K", "4K"]),
+      imageModel("narrow", ["1:1", "3:2", "2:3"]),
+    ];
     useModelsStore.setState({
       byKind: {
         ...byKind,
         image: {
           status: "ready",
           loadedAt: Date.now(),
-          models: [
-            imageModel("wide", ["1:1", "16:9", "21:9"], ["1K", "2K", "4K"]),
-            imageModel("narrow", ["1:1", "3:2", "2:3"]),
-          ],
+          models: modelCatalog.image,
         },
       },
     });

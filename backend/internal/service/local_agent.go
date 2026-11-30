@@ -38,6 +38,10 @@ type LocalAgentModelStreamer interface {
 	Stream(ctx context.Context, target llmgateway.Target, req llmgateway.Request, emit func(llmgateway.Event)) (*llmgateway.Result, error)
 }
 
+type localAgentUserModelLister interface {
+	ListModelsForUser(ctx context.Context, userID uint64, kind string, registry provider.Registry, credentialID ...string) ([]provider.ModelInfo, error)
+}
+
 // LocalAgentDeps 是本地 Agent 计算服务的显式依赖。
 // Identity 与 LocalRuntimeService 共用，强制只使用请求用户的华龙 Key，不回落渠道 Key。
 type LocalAgentDeps struct {
@@ -250,7 +254,15 @@ func (s *LocalAgentService) resolveModel(ctx context.Context, userID uint64, req
 		}
 		return snap, nil
 	}
-	list, err := s.models.ListModels(ctx, modelcfg.KindAgent)
+	var (
+		list []provider.ModelInfo
+		err  error
+	)
+	if lister, ok := s.identity.(localAgentUserModelLister); ok {
+		list, err = lister.ListModelsForUser(ctx, userID, modelcfg.KindAgent, s.models, credentialRef)
+	} else {
+		list, err = s.models.ListModels(ctx, modelcfg.KindAgent)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -268,7 +280,7 @@ func (s *LocalAgentService) resolveModel(ctx context.Context, userID uint64, req
 }
 
 func (s *LocalAgentService) authorizedSnapshot(ctx context.Context, userID uint64, key, credentialRef string) (*provider.Snapshot, error) {
-	snap, err := s.models.Snapshot(ctx, key)
+	snap, err := resolveLocalModelSnapshot(ctx, s.identity, userID, key, credentialRef, s.models)
 	if errors.Is(err, provider.ErrModelUnavailable) {
 		return nil, errcode.ErrAgentModelNA
 	}
@@ -278,15 +290,22 @@ func (s *LocalAgentService) authorizedSnapshot(ctx context.Context, userID uint6
 	if snap == nil || snap.Model.Kind != modelcfg.KindAgent {
 		return nil, errcode.ErrAgentModelNA
 	}
-	snap.UserID = userID
-	secretName, err := s.identity.SnapshotCredential(ctx, userID, model.HualongUsageText, credentialRef)
-	if err != nil {
-		return nil, err
+	if snap.UserID == 0 {
+		snap.UserID = userID
+	} else if snap.UserID != userID {
+		return nil, errcode.ErrAgentModelNA
 	}
-	if strings.TrimSpace(secretName) == "" {
-		return nil, errcode.ErrInternal.WithMsg("本地 Agent 计费凭据格式异常")
+	if strings.TrimSpace(snap.UserSecretName) == "" {
+		secretName, err := s.identity.SnapshotCredential(ctx, userID, model.HualongUsageText, credentialRef)
+		if err != nil {
+			return nil, err
+		}
+		secretName = strings.TrimSpace(secretName)
+		if secretName == "" {
+			return nil, errcode.ErrInternal.WithMsg("本地 Agent 计费凭据格式异常")
+		}
+		snap.UserSecretName = secretName
 	}
-	snap.UserSecretName = secretName
 	if err := s.identity.ValidateUserModel(ctx, userID, snap); err != nil {
 		return nil, errcode.ErrAgentModelNA
 	}

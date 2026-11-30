@@ -136,6 +136,7 @@ type localRuntimeIdentityFake struct {
 	credentialUse  string
 	secretName     string
 	resolvedSecret string
+	validateErr    error
 }
 
 func (i *localRuntimeIdentityFake) SnapshotCredential(_ context.Context, userID uint64, usage, credentialRef string) (string, error) {
@@ -154,7 +155,45 @@ func (i *localRuntimeIdentityFake) ResolveCredentialSecret(_ context.Context, _ 
 
 func (i *localRuntimeIdentityFake) ValidateUserModel(context.Context, uint64, *provider.Snapshot) error {
 	i.validateCalls++
-	return nil
+	return i.validateErr
+}
+
+type localRuntimeDynamicIdentityFake struct {
+	*localRuntimeIdentityFake
+	snapshot     *provider.Snapshot
+	resolveCalls int
+}
+
+func (i *localRuntimeDynamicIdentityFake) ResolveModelSnapshot(ctx context.Context, userID uint64, modelKey, credentialRef string, registry provider.Registry) (*provider.Snapshot, error) {
+	i.resolveCalls++
+	if _, err := registry.Snapshot(ctx, modelKey); err != nil && !errors.Is(err, provider.ErrModelUnavailable) {
+		return nil, err
+	}
+	copied := *i.snapshot
+	copied.UserID = userID
+	usage, ok := localRuntimeTestUsage(copied.Model.Kind)
+	if !ok {
+		return nil, provider.ErrModelUnavailable
+	}
+	secretName, err := i.SnapshotCredential(ctx, userID, usage, credentialRef)
+	if err != nil {
+		return nil, err
+	}
+	copied.UserSecretName = secretName
+	return &copied, nil
+}
+
+func localRuntimeTestUsage(kind string) (string, bool) {
+	switch kind {
+	case model.KindImage:
+		return model.HualongUsageImage, true
+	case model.KindVideo:
+		return model.HualongUsageVideo, true
+	case model.KindText, model.KindAudio:
+		return model.HualongUsageText, true
+	default:
+		return "", false
+	}
 }
 
 type localRuntimeExecutorFake struct {
@@ -223,9 +262,14 @@ type localRuntimeEnv struct {
 
 func newLocalRuntimeEnv(t *testing.T, opts service.LocalRuntimeOptions, submitFn func(context.Context, *provider.Snapshot, provider.SubmitInput) (*provider.SubmitResult, error)) *localRuntimeEnv {
 	t.Helper()
+	identity := &localRuntimeIdentityFake{}
+	return newLocalRuntimeEnvWithIdentity(t, opts, submitFn, identity, identity)
+}
+
+func newLocalRuntimeEnvWithIdentity(t *testing.T, opts service.LocalRuntimeOptions, submitFn func(context.Context, *provider.Snapshot, provider.SubmitInput) (*provider.SubmitResult, error), identity service.LocalRuntimeIdentity, counters *localRuntimeIdentityFake) *localRuntimeEnv {
+	t.Helper()
 	repo := newLocalRuntimeRepoFake()
 	registry := &localRuntimeRegistryFake{snap: localRuntimeSnapshot()}
-	identity := &localRuntimeIdentityFake{}
 	executor := &localRuntimeExecutorFake{submitFn: submitFn}
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = time.Hour
@@ -243,7 +287,7 @@ func newLocalRuntimeEnv(t *testing.T, opts service.LocalRuntimeOptions, submitFn
 		t.Fatalf("创建服务失败：%v", err)
 	}
 	t.Cleanup(svc.Close)
-	return &localRuntimeEnv{svc: svc, repo: repo, registry: registry, identity: identity, executor: executor}
+	return &localRuntimeEnv{svc: svc, repo: repo, registry: registry, identity: counters, executor: executor}
 }
 
 func localRuntimeSnapshot() *provider.Snapshot {
@@ -306,6 +350,73 @@ func TestLocalRuntimeSubmitIdempotencyAndMinimalReceipt(t *testing.T) {
 	}
 	if rows[0].ProviderTaskID != "upstream-1" {
 		t.Fatalf("回执未保存上游任务编号：%+v", rows[0])
+	}
+}
+
+func TestLocalRuntimeDynamicIdentityUsesFrozenSnapshotAndFullUpstreamModel(t *testing.T) {
+	const shortKey = "model-short-hash"
+	upstream := "provider/full-upstream-" + strings.Repeat("x", 240)
+	dynamicSnapshot := localRuntimeSnapshot()
+	dynamicSnapshot.Model.Key = shortKey
+	dynamicSnapshot.Model.UpstreamModel = upstream
+	identity := &localRuntimeDynamicIdentityFake{
+		localRuntimeIdentityFake: &localRuntimeIdentityFake{},
+		snapshot:                 dynamicSnapshot,
+	}
+	var submitted *provider.Snapshot
+	env := newLocalRuntimeEnvWithIdentity(t, service.LocalRuntimeOptions{}, func(_ context.Context, snap *provider.Snapshot, _ provider.SubmitInput) (*provider.SubmitResult, error) {
+		submitted = snap
+		return &provider.SubmitResult{ProviderTaskID: "dynamic-upstream"}, nil
+	}, identity, identity.localRuntimeIdentityFake)
+	env.registry.err = provider.ErrModelUnavailable
+
+	_, err := env.svc.SubmitTask(context.Background(), 7, "dynamic-model", &model.LocalRuntimeSubmitReq{
+		ModelKey: shortKey, CredentialRef: "cred-image", Input: map[string]any{"prompt": "draw"},
+	})
+	if err != nil {
+		t.Fatalf("动态模型提交失败：%v", err)
+	}
+	if submitted == nil || submitted.Model.UpstreamModel != upstream || len(submitted.Model.UpstreamModel) <= 128 {
+		t.Fatalf("执行器未收到完整上游模型名：%+v", submitted)
+	}
+	if submitted.UserID != 7 || submitted.UserSecretName == "" {
+		t.Fatalf("动态快照没有保持冻结身份：%+v", submitted)
+	}
+	if identity.resolveCalls != 1 || env.identity.snapshotCalls != 1 || env.identity.validateCalls != 1 {
+		t.Fatalf("解析、冻结、校验次数错误：resolve=%d freeze=%d validate=%d",
+			identity.resolveCalls, env.identity.snapshotCalls, env.identity.validateCalls)
+	}
+	if submit, _, _ := env.executor.counts(); submit != 1 {
+		t.Fatalf("动态模型应提交执行器一次：%d", submit)
+	}
+}
+
+func TestLocalRuntimeDynamicIdentityPermissionFailureSkipsExecutor(t *testing.T) {
+	const shortKey = "denied-model-hash"
+	dynamicSnapshot := localRuntimeSnapshot()
+	dynamicSnapshot.Model.Key = shortKey
+	dynamicSnapshot.Model.UpstreamModel = "provider/denied-upstream"
+	identity := &localRuntimeDynamicIdentityFake{
+		localRuntimeIdentityFake: &localRuntimeIdentityFake{validateErr: provider.ErrModelUnavailable},
+		snapshot:                 dynamicSnapshot,
+	}
+	env := newLocalRuntimeEnvWithIdentity(t, service.LocalRuntimeOptions{}, nil, identity, identity.localRuntimeIdentityFake)
+	env.registry.err = provider.ErrModelUnavailable
+
+	_, err := env.svc.SubmitTask(context.Background(), 7, "dynamic-denied", &model.LocalRuntimeSubmitReq{
+		ModelKey: shortKey, CredentialRef: "cred-image", Input: map[string]any{"prompt": "draw"},
+	})
+	if !errors.Is(err, provider.ErrModelUnavailable) {
+		t.Fatalf("无权限动态模型必须拒绝：%v", err)
+	}
+	if env.identity.snapshotCalls != 1 || env.identity.validateCalls != 1 {
+		t.Fatalf("失败前应只冻结和校验一次：freeze=%d validate=%d", env.identity.snapshotCalls, env.identity.validateCalls)
+	}
+	if submit, _, _ := env.executor.counts(); submit != 0 {
+		t.Fatalf("无权限模型不得调用执行器：%d", submit)
+	}
+	if rows := env.repo.snapshot(); len(rows) != 0 {
+		t.Fatalf("鉴权失败不应创建任务回执：%+v", rows)
 	}
 }
 

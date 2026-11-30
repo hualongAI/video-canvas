@@ -84,6 +84,10 @@ func (s *LocalAgentService) runLocalAgentChat(ctx context.Context, input map[str
 		return nil, err
 	}
 	images := localStringSlice(input["images"])
+	// 未知动态模型只声明纯提示词能力；不能绕过目录限制直接付费提交图片。
+	if len(images) > 0 && !call.snapshot.Model.Capabilities.Vision {
+		return nil, errcode.ErrInvalidParams.WithMsg("当前模型未声明图片理解能力，请移除图片或选择支持图片的模型")
+	}
 	for _, image := range images {
 		if !strings.HasPrefix(image, "data:image/") {
 			return nil, errcode.ErrInvalidParams.WithMsg("本地图片必须以 data URL 发送")

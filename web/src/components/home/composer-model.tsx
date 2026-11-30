@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { motion } from "motion/react";
 import { ChevronDown } from "lucide-react";
 
@@ -28,6 +29,7 @@ const BAR_BUTTON =
  * @param unavailableLabel 已保存的模型失效时给用户的明确提示
  * @param onChange 选择模型
  * @param side 菜单弹出方向
+ * @param onOpen 用户打开菜单时刷新当前用途模型
  */
 export function ModelMenu({
   models,
@@ -36,6 +38,7 @@ export function ModelMenu({
   unavailableLabel,
   onChange,
   side = "bottom",
+  onOpen,
 }: {
   models: ModelInfo[];
   status: "idle" | "loading" | "ready" | "error";
@@ -43,76 +46,45 @@ export function ModelMenu({
   unavailableLabel?: string;
   onChange: (key: string) => void;
   side?: "top" | "bottom";
+  onOpen?: () => void;
 }) {
+  const [open, setOpen] = useState(false);
   const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
   const visiblePrice = (model: ModelInfo) =>
     hualongBillingEnabled ? "" : priceLabel(model.pricing);
 
-  if (!value) {
-    const label =
-      status === "ready"
-        ? (unavailableLabel ?? "暂无可用模型")
-        : status === "error"
-          ? "模型加载失败"
-          : "加载模型…";
-    if (status === "ready" && unavailableLabel && models.length > 0) {
-      return (
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger
-            render={<motion.button type="button" whileTap={TAP} />}
-            aria-label={`选择模型，${label}`}
-            className={cn(BAR_BUTTON, "text-destructive")}
-          >
-            <span className="truncate">{label}</span>
-            <ChevronDown className="size-3.5 shrink-0" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent side={side} sideOffset={6} className="max-h-80 w-80 overflow-y-auto">
-            <DropdownMenuRadioGroup onValueChange={onChange}>
-              {models.map((model) => (
-                <DropdownMenuRadioItem
-                  key={model.key}
-                  value={model.key}
-                  className="items-start gap-2.5 rounded-[10px] py-2 pr-8 pl-2.5"
-                >
-                  <VendorAvatar
-                    vendor={model.vendor}
-                    name={model.label}
-                    seed={model.key}
-                    className="mt-0.5 size-6 rounded-md text-[11px]"
-                  />
-                  <span className="grid min-w-0 gap-0.5">
-                    <span className="truncate text-[13.5px] font-medium">{model.label}</span>
-                    <span className="text-muted-foreground text-xs leading-snug">
-                      {[model.hint, visiblePrice(model)].filter(Boolean).join(" · ")}
-                    </span>
-                  </span>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      );
-    }
-    return (
-      <button type="button" disabled className={BAR_BUTTON}>
-        <span className="truncate">{label}</span>
-      </button>
-    );
-  }
+  const label = value
+    ? value.label
+    : status === "ready"
+      ? (unavailableLabel ?? "暂无可用模型")
+      : status === "error"
+        ? "模型加载失败"
+        : "加载模型…";
+  const invalid = !value && status === "ready" && !!unavailableLabel && models.length > 0;
   return (
-    <DropdownMenu modal={false}>
+    <DropdownMenu
+      modal={false}
+      open={open}
+      onOpenChange={(open) => {
+        setOpen(open);
+        if (open) onOpen?.();
+      }}
+    >
       <DropdownMenuTrigger
         render={<motion.button type="button" whileTap={TAP} />}
-        aria-label={`选择模型，当前 ${value.label}`}
-        className={cn(BAR_BUTTON, "group/model")}
+        disabled={!value && (status === "idle" || status === "loading") && !open}
+        aria-label={`选择模型，${value ? `当前 ${value.label}` : label}`}
+        className={cn(BAR_BUTTON, "group/model", invalid && "text-destructive")}
       >
-        <VendorAvatar
-          vendor={value.vendor}
-          name={value.label}
-          seed={value.key}
-          className="size-5 rounded-md text-[10px]"
-        />
-        <span className="truncate max-md:hidden">{value.label}</span>
+        {value && (
+          <VendorAvatar
+            vendor={value.vendor}
+            name={value.label}
+            seed={value.key}
+            className="size-5 rounded-md text-[10px]"
+          />
+        )}
+        <span className="truncate max-md:hidden">{label}</span>
         <ChevronDown className="size-3.5 shrink-0 transition-transform duration-120 group-data-popup-open/model:rotate-180" />
       </DropdownMenuTrigger>
       <DropdownMenuContent
@@ -120,28 +92,38 @@ export function ModelMenu({
         sideOffset={6}
         className="max-h-[min(20rem,var(--available-height))] w-80 overflow-y-auto"
       >
-        <DropdownMenuRadioGroup value={value.key} onValueChange={onChange}>
-          {models.map((model) => (
-            <DropdownMenuRadioItem
-              key={model.key}
-              value={model.key}
-              className="items-start gap-2.5 rounded-[10px] py-2 pr-8 pl-2.5"
-            >
-              <VendorAvatar
-                vendor={model.vendor}
-                name={model.label}
-                seed={model.key}
-                className="mt-0.5 size-6 rounded-md text-[11px]"
-              />
-              <span className="grid min-w-0 gap-0.5">
-                <span className="truncate text-[13.5px] font-medium">{model.label}</span>
-                <span className="text-muted-foreground text-xs leading-snug">
-                  {[model.hint, visiblePrice(model)].filter(Boolean).join(" · ")}
+        {status === "idle" || status === "loading" ? (
+          <div className="text-muted-foreground px-2.5 py-3 text-sm">正在刷新可用模型…</div>
+        ) : status === "error" ? (
+          <div className="text-destructive px-2.5 py-3 text-sm">模型加载失败，请重新打开重试</div>
+        ) : models.length === 0 ? (
+          <div className="text-muted-foreground px-2.5 py-3 text-sm">
+            {unavailableLabel ?? "暂无可用模型"}
+          </div>
+        ) : (
+          <DropdownMenuRadioGroup value={value?.key ?? ""} onValueChange={onChange}>
+            {models.map((model) => (
+              <DropdownMenuRadioItem
+                key={model.key}
+                value={model.key}
+                className="items-start gap-2.5 rounded-[10px] py-2 pr-8 pl-2.5"
+              >
+                <VendorAvatar
+                  vendor={model.vendor}
+                  name={model.label}
+                  seed={model.key}
+                  className="mt-0.5 size-6 rounded-md text-[11px]"
+                />
+                <span className="grid min-w-0 gap-0.5">
+                  <span className="truncate text-[13.5px] font-medium">{model.label}</span>
+                  <span className="text-muted-foreground text-xs leading-snug">
+                    {[model.hint, visiblePrice(model)].filter(Boolean).join(" · ")}
+                  </span>
                 </span>
-              </span>
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

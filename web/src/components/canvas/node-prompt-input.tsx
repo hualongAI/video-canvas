@@ -96,6 +96,8 @@ type NodePromptInputProps = {
   modelLabel?: string;
   /** 当前模型有问题（已下线等），触发器用警示色 */
   modelInvalid?: boolean;
+  /** 用户打开模型菜单时按当前用途 Key 刷新服务端清单 */
+  onModelMenuOpen?: () => void;
   /** 覆盖发送键上显示的积分：本次提交合计要冻结的积分（所有任务之和） */
   credits?: number;
   /** credits 是预估上限（按 Token 计费，完成后按实际用量多退少补） */
@@ -146,6 +148,8 @@ type PromptFooterProps = {
   modelLabel?: string;
   /** 当前模型有问题，触发器用警示色 */
   modelInvalid?: boolean;
+  /** 用户打开模型菜单时按当前用途 Key 刷新服务端清单 */
+  onModelMenuOpen?: () => void;
   /** 模型选择后面的插槽，放参数摘要、批量 */
   toolbarExtra?: ReactNode;
   /** 本次提交要冻结的积分；没有价格时显示「—」 */
@@ -178,6 +182,7 @@ function PromptFooter({
   credentialUsage,
   modelLabel,
   modelInvalid,
+  onModelMenuOpen,
   toolbarExtra,
   credits,
   creditsIsMax,
@@ -214,6 +219,7 @@ function PromptFooter({
           onModelChange={onModelChange}
           label={modelLabel}
           invalid={modelInvalid}
+          onOpen={onModelMenuOpen}
           className={PANEL_CHIP_CLASS}
         />
 
@@ -359,6 +365,7 @@ export function NodePromptInput({
   submitting,
   modelLabel,
   modelInvalid,
+  onModelMenuOpen,
   credits: creditsOverride,
   creditsIsMax,
   creditsDetail,
@@ -440,6 +447,7 @@ export function NodePromptInput({
     credentialUsage,
     modelLabel,
     modelInvalid,
+    onModelMenuOpen,
     toolbarExtra,
     credits,
     creditsIsMax,

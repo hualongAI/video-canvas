@@ -257,6 +257,7 @@ export function TaskPromptPanel({
         credentialUsage={credentialUsage}
         modelLabel={modelLabel}
         modelInvalid={vm.offline || modelsStatus === "error"}
+        onModelMenuOpen={() => void reloadModels()}
         credits={vm.price?.total}
         creditsIsMax={vm.price?.isMax}
         creditsDetail={vm.price?.detail}

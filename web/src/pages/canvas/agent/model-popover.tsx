@@ -9,6 +9,7 @@ import { useRemoteModels } from "@/hooks/use-models";
 import { SPRING } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { useBillingStore } from "@/store/billing";
+import { useModelsStore } from "@/store/models";
 import type { Chip } from "@/utils/agent/chips";
 
 import { AGENT_ICON_BTN, AGENT_POP } from "./styles";
@@ -80,8 +81,19 @@ export function ModelPopover({
   disabled?: boolean;
 }) {
   const [kind, setKind] = useState<(typeof KINDS)[number]["value"]>("image");
+  const [open, setOpen] = useState(false);
+  const reloadModels = useModelsStore((state) => state.reloadKind);
+  const openChanged = (next: boolean) => {
+    setOpen(next);
+    if (next) void reloadModels(kind);
+  };
+  const pickKind = (next: (typeof KINDS)[number]["value"]) => {
+    if (next === kind) return;
+    setKind(next);
+    if (open) void reloadModels(next);
+  };
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={openChanged}>
       <ChromeTooltip label="插入模型" side="top">
         <PopoverTrigger
           aria-label="插入模型"
@@ -109,7 +121,7 @@ export function ModelPopover({
                 type="button"
                 role="radio"
                 aria-checked={kind === k.value}
-                onClick={() => setKind(k.value)}
+                onClick={() => pickKind(k.value)}
                 className={cn(
                   "relative flex-1 rounded-md py-1 text-xs outline-none",
                   kind === k.value ? "text-foreground" : "text-muted-foreground",

@@ -17,6 +17,7 @@ export function useAgentModel(value: string): {
   label: string;
   stale: boolean;
   loading: boolean;
+  reload: () => Promise<boolean>;
 } {
   const remote = useRemoteModels("agent");
   const first = remote.models[0];
@@ -31,6 +32,7 @@ export function useAgentModel(value: string): {
     label,
     stale,
     loading: remote.status === "idle" || remote.status === "loading",
+    reload: remote.reload,
   };
 }
 
@@ -50,7 +52,7 @@ export function AgentModelPicker({
   /** 某个模型不能选的原因（返回非空即禁用，悬停显示原因）；不传全部可选 */
   disabledReason?: (model: ModelInfo) => string | null;
 }) {
-  const { models, model, label, stale, loading } = useAgentModel(value);
+  const { models, model, label, stale, loading, reload } = useAgentModel(value);
   return (
     <ChipPopover
       variant={variant}
@@ -61,6 +63,7 @@ export function AgentModelPicker({
       label={label}
       width="w-72"
       contentClassName="max-h-80 overflow-y-auto"
+      onOpen={() => void reload()}
     >
       {(close) => (
         <>

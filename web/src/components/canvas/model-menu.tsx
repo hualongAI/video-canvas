@@ -29,6 +29,7 @@ import type { NodeModelOption } from "./node-prompt-input";
  * @param placeholder 还没有模型时按钮上的字
  * @param disabled 不能换模型（比如正在生成）
  * @param className 按钮样式（生成面板传 PANEL_CHIP_CLASS）
+ * @param onOpen 用户打开菜单时刷新当前用途模型
  */
 export function ModelMenu({
   models,
@@ -39,6 +40,7 @@ export function ModelMenu({
   placeholder = "加载模型…",
   disabled,
   className,
+  onOpen,
 }: {
   models: readonly NodeModelOption[];
   model: NodeModelOption | undefined;
@@ -48,11 +50,17 @@ export function ModelMenu({
   placeholder?: string;
   disabled?: boolean;
   className?: string;
+  onOpen?: () => void;
 }) {
   const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
 
   return (
-    <DropdownMenu modal={false}>
+    <DropdownMenu
+      modal={false}
+      onOpenChange={(open) => {
+        if (open) onOpen?.();
+      }}
+    >
       <DropdownMenuTrigger
         disabled={disabled}
         className={cn(className, invalid && "text-destructive")}

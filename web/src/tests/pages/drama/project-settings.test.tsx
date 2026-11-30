@@ -15,6 +15,7 @@ import type { DramaWorkspaceContext as DramaWorkspaceContextType } from "@/pages
 import type { Dialog as DialogType } from "@/components/ui/dialog";
 import type { useModelsStore as useModelsStoreType } from "@/store/models";
 import type { useModelSwitchStore as useModelSwitchStoreType } from "@/store/drama-model-switch";
+import service from "@/utils/requests/service";
 
 /**
  * 工作台「项目设置」：资产图片模型三行 + 提示词四行（同开拍设置）、提示「修改只影响之后发起的任务」、
@@ -32,6 +33,16 @@ let CommandPalette: typeof CommandPaletteType;
 let DramaWorkspaceContext: typeof DramaWorkspaceContextType;
 let Dialog: typeof DialogType;
 let styleCatalog: ReturnType<typeof spyOn>;
+let get: ReturnType<typeof spyOn>;
+const imageModels = [
+  { key: "img-a", label: "img-a", capabilities: {} },
+  { key: "img-b", label: "img-b", capabilities: {} },
+];
+const agentModels = [
+  { key: "agent-a", label: "agent-a", capabilities: { context: { window: 200000 } } },
+  { key: "agent-b", label: "agent-b", capabilities: { context: { window: 1000000 } } },
+  { key: "agent-s", label: "agent-s", capabilities: { context: { window: 32000 } } },
+];
 beforeAll(async () => {
   dom = await installDom();
   styleCatalog = spyOn(await import("@/hooks/use-drama-styles"), "useDramaStyles").mockReturnValue({
@@ -45,27 +56,23 @@ beforeAll(async () => {
   changedImageModels = sheet.changedImageModels;
   useModelsStore = (await import("@/store/models")).useModelsStore;
   useModelSwitchStore = (await import("@/store/drama-model-switch")).useModelSwitchStore;
+  useModelsStore.getState().clear();
   useModelsStore.setState({
     byKind: {
       image: {
         status: "ready",
         loadedAt: Date.now(),
-        models: [
-          { key: "img-a", label: "img-a", capabilities: {} },
-          { key: "img-b", label: "img-b", capabilities: {} },
-        ],
+        models: imageModels,
       },
       agent: {
         status: "ready",
         loadedAt: Date.now(),
-        models: [
-          { key: "agent-a", label: "agent-a", capabilities: { context: { window: 200000 } } },
-          { key: "agent-b", label: "agent-b", capabilities: { context: { window: 1000000 } } },
-          { key: "agent-s", label: "agent-s", capabilities: { context: { window: 32000 } } },
-        ],
+        models: agentModels,
       },
     } as never,
   });
+  get = spyOn(service, "get").mockImplementation((async (_path, params: { kind?: string }) =>
+    params?.kind === "image" ? imageModels : params?.kind === "agent" ? agentModels : []) as never);
   settingsToPrompts = sheet.settingsToPrompts;
   CommandPalette = (await import("@/pages/drama/workspace/command-palette")).CommandPalette;
   DramaWorkspaceContext = (await import("@/pages/drama/workspace/context")).DramaWorkspaceContext;
@@ -73,6 +80,7 @@ beforeAll(async () => {
 });
 afterAll(() => {
   styleCatalog.mockRestore();
+  get.mockRestore();
   // models store 是全局单例：清掉本文件灌进去的模型，免得影响后面的测试
   useModelsStore.setState({ byKind: {} });
   dom.restore();

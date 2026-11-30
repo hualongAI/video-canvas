@@ -29,6 +29,18 @@ const (
 	localRuntimePersistFallbackTimeout = 5 * time.Second
 )
 
+type localModelSnapshotResolver interface {
+	ResolveModelSnapshot(ctx context.Context, userID uint64, modelKey, credentialRef string, registry provider.Registry) (*provider.Snapshot, error)
+}
+
+func resolveLocalModelSnapshot(ctx context.Context, identity LocalRuntimeIdentity, userID uint64, modelKey, credentialRef string, registry provider.Registry) (*provider.Snapshot, error) {
+	modelKey = strings.TrimSpace(modelKey)
+	if resolver, ok := identity.(localModelSnapshotResolver); ok {
+		return resolver.ResolveModelSnapshot(ctx, userID, modelKey, credentialRef, registry)
+	}
+	return registry.Snapshot(ctx, modelKey)
+}
+
 type localRuntimeTask struct {
 	mu            sync.Mutex
 	materializeMu sync.Mutex
@@ -116,7 +128,7 @@ func (s *LocalRuntimeService) prepareLocalRuntimeSubmit(ctx context.Context, use
 	if err != nil {
 		return nil, nil, err
 	}
-	snap, err := s.registry.Snapshot(ctx, strings.TrimSpace(req.ModelKey))
+	snap, err := resolveLocalModelSnapshot(ctx, s.identity, userID, req.ModelKey, credentialRef, s.registry)
 	if errors.Is(err, provider.ErrModelUnavailable) {
 		return nil, nil, errcode.ErrModelUnavailable
 	}
@@ -145,20 +157,27 @@ func (s *LocalRuntimeService) prepareLocalRuntimeSubmit(ctx context.Context, use
 		return nil, nil, err
 	}
 
-	// 用户身份必须写入快照，并按模型用途冻结不可变 Key 版本；后续提交与轮询使用同一凭据。
-	snap.UserID = userID
+	// 用户身份必须写入快照；identity 解析器可以直接返回已冻结凭据，普通 Registry 路径则在这里冻结一次。
+	if snap.UserID == 0 {
+		snap.UserID = userID
+	} else if snap.UserID != userID {
+		return nil, nil, errcode.ErrModelUnavailable
+	}
 	usage, ok := localRuntimeHualongUsage(snap.Model.Kind)
 	if !ok {
 		return nil, nil, errcode.ErrHualongUsageInvalid
 	}
-	secretName, err := s.identity.SnapshotCredential(ctx, userID, usage, credentialRef)
-	if err != nil {
-		return nil, nil, err
+	if strings.TrimSpace(snap.UserSecretName) == "" {
+		secretName, err := s.identity.SnapshotCredential(ctx, userID, usage, credentialRef)
+		if err != nil {
+			return nil, nil, err
+		}
+		secretName = strings.TrimSpace(secretName)
+		if secretName == "" {
+			return nil, nil, errcode.ErrInternal.WithMsg("本地任务计费凭据格式异常")
+		}
+		snap.UserSecretName = secretName
 	}
-	if strings.TrimSpace(secretName) == "" {
-		return nil, nil, errcode.ErrInternal.WithMsg("本地任务计费凭据格式异常")
-	}
-	snap.UserSecretName = secretName
 	if err := s.identity.ValidateUserModel(ctx, userID, snap); err != nil {
 		return nil, nil, err
 	}

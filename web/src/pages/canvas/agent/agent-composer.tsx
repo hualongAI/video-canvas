@@ -11,6 +11,7 @@ import { vendorOf } from "@/constants/vendors";
 import { TAP } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { useAgentSettings } from "@/store/agent-settings";
+import { useModelsStore } from "@/store/models";
 import type { AgentAttachments } from "@/hooks/use-agent-attachments";
 import { attachmentBlockReason } from "@/utils/agent/attachments";
 import type { RefNode } from "@/utils/agent/selection-refs";
@@ -37,9 +38,14 @@ function AgentModelMenu({
   issue: string | null;
 }) {
   const patch = useAgentSettings((s) => s.patch);
+  const reloadModels = useModelsStore((state) => state.reloadKind);
   const current = models.find((m) => m.key === modelKey);
   return (
-    <Popover>
+    <Popover
+      onOpenChange={(open) => {
+        if (open) void reloadModels("agent");
+      }}
+    >
       <ChromeTooltip label={busy ? "运行中不能换模型" : (issue ?? "Agent 模型")}>
         <PopoverTrigger
           disabled={busy || models.length === 0}

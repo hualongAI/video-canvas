@@ -232,6 +232,7 @@ export function ProjectSettingsBody({
             {IMAGE_MODEL_SLOTS.map(({ key, prefix }) => (
               <ModelMenu
                 key={key}
+                kind="image"
                 variant="field"
                 prefix={prefix}
                 kindName="图片"
@@ -248,6 +249,7 @@ export function ProjectSettingsBody({
         <Section label="故事板">
           <div className="grid px-3">
             <ModelMenu
+              kind="image"
               variant="field"
               prefix="故事板"
               kindName="图片"

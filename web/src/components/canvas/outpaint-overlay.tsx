@@ -207,6 +207,7 @@ export function OutpaintOverlay({ id, data }: { id: string; data: CanvasNodeData
             models={usable.map(toModelOption)}
             modelId={model?.key ?? ""}
             onModelChange={setModelKey}
+            onModelMenuOpen={() => void remote.reload()}
             modelLabel={remote.status === "ready" && !model ? "暂无支持图生图的模型" : undefined}
             credits={price?.total}
             creditsIsMax={price?.isMax}

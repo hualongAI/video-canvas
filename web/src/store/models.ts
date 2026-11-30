@@ -32,6 +32,8 @@ type ModelsState = {
   replaceUsageCredential: (usage: CredentialUsage, credentialId: string | null) => Promise<boolean>;
   /** 凭据刷新完成后，按当前默认值重新加载该用途的模型清单 */
   reloadUsage: (usage: CredentialUsage) => Promise<boolean>;
+  /** 按当前用途 Key 强制刷新单个模型种类；失败时清空旧清单 */
+  reloadKind: (kind: string) => Promise<boolean>;
   /** 读取当前模型缓存实际绑定的凭据；未加载时回落到该用途默认值 */
   credentialForKind: (kind: string) => string | null;
   /** 清空所有模型缓存和请求代际 */
@@ -207,6 +209,7 @@ export const useModelsStore = create<ModelsState>((set, get) => {
       const credentialId = useHualongCredentialsStore.getState().view?.defaults[usage] ?? null;
       return get().replaceUsageCredential(usage, credentialId);
     },
+    reloadKind: (kind) => startLoad(kind, true, true),
     credentialForKind: (kind) => {
       if (activeCredentialIds.has(kind)) return activeCredentialIds.get(kind) ?? null;
       const usage = usageForModelKind(kind);

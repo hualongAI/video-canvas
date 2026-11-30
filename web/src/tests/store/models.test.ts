@@ -344,6 +344,88 @@ describe("模型清单缓存", () => {
     setToken("", 0);
   });
 
+  test("选择器打开时按当前用途 Key 强制刷新并替换该用途缓存", async () => {
+    useHualongCredentialsStore.setState({
+      status: "ready",
+      view: {
+        credentials: [
+          {
+            id: "current-image",
+            name: "当前图片",
+            maskedKey: "sk-****mage",
+            groupIds: ["25"],
+            groupNames: ["生图"],
+            usages: ["image"],
+            defaultFor: ["image"],
+          },
+        ],
+        defaults: { image: "current-image", video: null, text: null },
+      },
+    });
+    useModelsStore.setState({
+      byKind: {
+        image: {
+          status: "ready",
+          models: [model("cached-model")],
+          loadedAt: Date.now(),
+        },
+      },
+    });
+    const request = deferred<ModelInfo[]>();
+    get.mockImplementationOnce(() => request.promise as never);
+
+    const reloading = useModelsStore.getState().reloadKind("image");
+
+    expect(get).toHaveBeenCalledWith("/models", {
+      kind: "image",
+      credential_id: "current-image",
+    });
+    expect(useModelsStore.getState().byKind.image).toEqual({
+      status: "loading",
+      models: [],
+      loadedAt: 0,
+    });
+
+    request.resolve([model("server-model")]);
+    expect(await reloading).toBe(true);
+    expect(useModelsStore.getState().byKind.image.models.map((item) => item.key)).toEqual([
+      "server-model",
+    ]);
+  });
+
+  test("选择器打开时刷新失败清空该用途旧列表", async () => {
+    useModelsStore.setState({
+      byKind: {
+        image: {
+          status: "ready",
+          models: [model("old-key-model")],
+          loadedAt: Date.now(),
+        },
+      },
+    });
+    get.mockRejectedValueOnce(new Error("models unavailable"));
+
+    expect(await useModelsStore.getState().reloadKind("image")).toBe(false);
+    expect(useModelsStore.getState().byKind.image).toEqual({
+      status: "error",
+      models: [],
+      loadedAt: 0,
+    });
+  });
+
+  test("连续打开同一用途选择器时共用在途刷新请求", async () => {
+    const request = deferred<ModelInfo[]>();
+    get.mockImplementationOnce(() => request.promise as never);
+
+    const first = useModelsStore.getState().reloadKind("image");
+    const second = useModelsStore.getState().reloadKind("image");
+
+    expect(get).toHaveBeenCalledTimes(1);
+    request.resolve([model("shared-model")]);
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
   test("显式清空模型单例后，在途旧用户请求也不能回填", async () => {
     setToken(userToken(9), 2_000_000_000);
     const pending = deferred<ModelInfo[]>();

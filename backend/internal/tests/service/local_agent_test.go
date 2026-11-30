@@ -26,9 +26,13 @@ type localAgentIdentityFake struct {
 	secrets       *localAgentSecretsFake
 	credentialUse string
 	credentialRef string
+	snapshotCalls int
+	validateCalls int
+	validateErr   error
 }
 
 func (f *localAgentIdentityFake) SnapshotCredential(_ context.Context, _ uint64, usage, credentialRef string) (string, error) {
+	f.snapshotCalls++
 	f.credentialUse, f.credentialRef = usage, credentialRef
 	return f.secretName, nil
 }
@@ -41,6 +45,10 @@ func (f *localAgentIdentityFake) ResolveCredentialSecret(ctx context.Context, _ 
 }
 
 func (f *localAgentIdentityFake) ValidateUserModel(context.Context, uint64, *provider.Snapshot) error {
+	f.validateCalls++
+	if f.validateErr != nil {
+		return f.validateErr
+	}
 	if f.valid {
 		return nil
 	}
@@ -48,7 +56,9 @@ func (f *localAgentIdentityFake) ValidateUserModel(context.Context, uint64, *pro
 }
 
 type localAgentRegistryFake struct {
-	snapshot *provider.Snapshot
+	snapshot      *provider.Snapshot
+	snapshotErr   error
+	snapshotCalls int
 }
 
 func (f *localAgentRegistryFake) ListModels(context.Context, string) ([]provider.ModelInfo, error) {
@@ -56,7 +66,42 @@ func (f *localAgentRegistryFake) ListModels(context.Context, string) ([]provider
 }
 
 func (f *localAgentRegistryFake) Snapshot(context.Context, string) (*provider.Snapshot, error) {
+	f.snapshotCalls++
 	copied := *f.snapshot
+	return &copied, f.snapshotErr
+}
+
+type localAgentDynamicIdentityFake struct {
+	*localAgentIdentityFake
+	snapshot          *provider.Snapshot
+	models            []provider.ModelInfo
+	listCalls         int
+	resolveCalls      int
+	listKind          string
+	listCredentialRef string
+}
+
+func (f *localAgentDynamicIdentityFake) ListModelsForUser(_ context.Context, _ uint64, kind string, _ provider.Registry, credentialID ...string) ([]provider.ModelInfo, error) {
+	f.listCalls++
+	f.listKind = kind
+	if len(credentialID) > 0 {
+		f.listCredentialRef = credentialID[0]
+	}
+	return append([]provider.ModelInfo(nil), f.models...), nil
+}
+
+func (f *localAgentDynamicIdentityFake) ResolveModelSnapshot(ctx context.Context, userID uint64, modelKey, credentialRef string, registry provider.Registry) (*provider.Snapshot, error) {
+	f.resolveCalls++
+	if _, err := registry.Snapshot(ctx, modelKey); err != nil && !errors.Is(err, provider.ErrModelUnavailable) {
+		return nil, err
+	}
+	copied := *f.snapshot
+	copied.UserID = userID
+	secretName, err := f.SnapshotCredential(ctx, userID, model.HualongUsageText, credentialRef)
+	if err != nil {
+		return nil, err
+	}
+	copied.UserSecretName = secretName
 	return &copied, nil
 }
 
@@ -199,8 +244,14 @@ func newLocalAgentServiceForTest(t *testing.T, repo *localRuntimeRepoFake, strea
 	}
 	secrets := &localAgentSecretsFake{}
 	identity.secrets = secrets
+	svc := newLocalAgentServiceWithModelsForTest(t, repo, streamer, &localAgentRegistryFake{snapshot: snap}, identity, mutate)
+	return svc, secrets
+}
+
+func newLocalAgentServiceWithModelsForTest(t *testing.T, repo *localRuntimeRepoFake, streamer *localAgentStreamerFake, models provider.Registry, identity service.LocalRuntimeIdentity, mutate func(*service.LocalAgentDeps)) *service.LocalAgentService {
+	t.Helper()
 	deps := service.LocalAgentDeps{
-		Models: &localAgentRegistryFake{snapshot: snap}, Identity: identity,
+		Models: models, Identity: identity,
 		Streamer: streamer, Repo: repo,
 		CleanupInterval: 5 * time.Millisecond,
 	}
@@ -212,7 +263,7 @@ func newLocalAgentServiceForTest(t *testing.T, repo *localRuntimeRepoFake, strea
 		t.Fatal(err)
 	}
 	t.Cleanup(svc.Close)
-	return svc, secrets
+	return svc
 }
 
 func localAgentChatReq(message string) *model.LocalAgentExecuteReq {
@@ -260,6 +311,102 @@ func TestLocalAgentChatUsesUserKeyAndIdempotency(t *testing.T) {
 	raw, _ := json.Marshal(repo.snapshot())
 	if strings.Contains(string(raw), "上一轮") || strings.Contains(string(raw), "真实回复") {
 		t.Fatalf("最小回执不能保存隐私上下文或输出：%s", raw)
+	}
+}
+
+func TestLocalAgentDynamicIdentityAutoSelectsFirstAndPreservesFullUpstreamModel(t *testing.T) {
+	upstream := "provider/full-agent-upstream-" + strings.Repeat("y", 260)
+	shortKey := "agent-short-hash"
+	base := &localAgentIdentityFake{
+		valid:      true,
+		secretName: provider.UserGatewayVersionedSecretName(7, "sk-user"),
+	}
+	dynamic := &localAgentDynamicIdentityFake{
+		localAgentIdentityFake: base,
+		models: []provider.ModelInfo{{
+			Key: shortKey, Kind: modelcfg.KindAgent, Label: upstream,
+		}},
+		snapshot: &provider.Snapshot{
+			Model: provider.ModelSnapshot{
+				Key: shortKey, Kind: modelcfg.KindAgent, UpstreamModel: upstream,
+				Capabilities: modelcfg.Capabilities{Vision: true},
+			},
+			Channel: provider.ChannelSnapshot{Key: "channel-1", BaseURL: "https://gateway.example"},
+		},
+	}
+	registry := &localAgentRegistryFake{
+		snapshot:    dynamic.snapshot,
+		snapshotErr: provider.ErrModelUnavailable,
+	}
+	repo := newLocalRuntimeRepoFake()
+	streamer := &localAgentStreamerFake{replies: []string{"动态模型回复"}}
+	svc := newLocalAgentServiceWithModelsForTest(t, repo, streamer, registry, dynamic, nil)
+
+	req := localAgentChatReq("使用动态模型")
+	req.CredentialRef = "cred-text-dynamic"
+	response, err := svc.Execute(context.Background(), 7, "dynamic-agent", req)
+	if err != nil {
+		t.Fatalf("动态 Agent 执行失败：%v", err)
+	}
+	if response.Model != shortKey {
+		t.Fatalf("响应应保留短模型引用：%q", response.Model)
+	}
+	if streamer.calls() != 1 {
+		t.Fatalf("动态 Agent 应调用 streamer 一次：%d", streamer.calls())
+	}
+	streamer.mu.Lock()
+	targets := append([]llmgateway.Target(nil), streamer.targets...)
+	streamer.mu.Unlock()
+	if len(targets) != 1 || targets[0].UpstreamModel != upstream || len(targets[0].UpstreamModel) <= 128 {
+		t.Fatalf("streamer 未收到完整上游模型名：%+v", targets)
+	}
+	if dynamic.listCalls != 1 || dynamic.listKind != modelcfg.KindAgent || dynamic.listCredentialRef != "cred-text-dynamic" {
+		t.Fatalf("空模型请求未使用用户模型目录：calls=%d kind=%q ref=%q",
+			dynamic.listCalls, dynamic.listKind, dynamic.listCredentialRef)
+	}
+	if dynamic.resolveCalls != 1 || base.snapshotCalls != 1 || base.validateCalls != 1 {
+		t.Fatalf("解析、冻结、校验次数错误：resolve=%d freeze=%d validate=%d",
+			dynamic.resolveCalls, base.snapshotCalls, base.validateCalls)
+	}
+	if registry.snapshotCalls != 1 {
+		t.Fatalf("动态解析内部应只尝试一次 Registry 快照：%d", registry.snapshotCalls)
+	}
+}
+
+func TestLocalAgentDynamicIdentityPermissionFailureSkipsStreamer(t *testing.T) {
+	const shortKey = "denied-agent-hash"
+	base := &localAgentIdentityFake{
+		valid:       true,
+		validateErr: provider.ErrModelUnavailable,
+		secretName:  provider.UserGatewayVersionedSecretName(7, "sk-user"),
+	}
+	dynamic := &localAgentDynamicIdentityFake{
+		localAgentIdentityFake: base,
+		snapshot: &provider.Snapshot{
+			Model: provider.ModelSnapshot{
+				Key: shortKey, Kind: modelcfg.KindAgent, UpstreamModel: "provider/denied-agent",
+			},
+			Channel: provider.ChannelSnapshot{Key: "channel-1", BaseURL: "https://gateway.example"},
+		},
+	}
+	registry := &localAgentRegistryFake{
+		snapshot:    dynamic.snapshot,
+		snapshotErr: provider.ErrModelUnavailable,
+	}
+	streamer := &localAgentStreamerFake{}
+	svc := newLocalAgentServiceWithModelsForTest(t, newLocalRuntimeRepoFake(), streamer, registry, dynamic, nil)
+	req := localAgentChatReq("无权执行")
+	req.ModelKey = shortKey
+
+	_, err := svc.Execute(context.Background(), 7, "dynamic-agent-denied", req)
+	if localAgentBusinessCode(err) != errcode.ErrAgentModelNA.Code {
+		t.Fatalf("无权限动态 Agent 必须拒绝：%v", err)
+	}
+	if streamer.calls() != 0 {
+		t.Fatalf("无权限模型不得调用 streamer：%d", streamer.calls())
+	}
+	if base.snapshotCalls != 1 || base.validateCalls != 1 {
+		t.Fatalf("失败前应只冻结和校验一次：freeze=%d validate=%d", base.snapshotCalls, base.validateCalls)
 	}
 }
 

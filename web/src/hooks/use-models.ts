@@ -26,12 +26,13 @@ export const toModelOption = (info: ModelInfo): ModelOption => ({
 export function useRemoteModels(kind: string, enabled = true) {
   const entry = useModelsStore((state) => state.byKind[kind]) ?? EMPTY_ENTRY;
   const load = useModelsStore((state) => state.load);
+  const reloadKind = useModelsStore((state) => state.reloadKind);
 
   useEffect(() => {
     if (enabled) void load(kind);
   }, [enabled, kind, load]);
 
-  const reload = useCallback(() => load(kind, true), [kind, load]);
+  const reload = useCallback(() => reloadKind(kind), [kind, reloadKind]);
   const options = useMemo(() => entry.models.map(toModelOption), [entry.models]);
 
   return {

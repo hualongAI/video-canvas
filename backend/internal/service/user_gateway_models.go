@@ -25,6 +25,20 @@ type userModelValidator interface {
 
 var _ userModelValidator = (*UserGatewayService)(nil)
 
+// userGatewayDynamicSnapshotter 由 AIConfigService 实现：用固定 hualong-gateway 与
+// 受审查的精确协议版本，为 /v1/models 动态发现但未在画布登记的模型构造安全快照。
+type userGatewayDynamicSnapshotter interface {
+	// DynamicSnapshot 校验 kind / upstream 并使用固定渠道的当前插件版本与协议设置。
+	DynamicSnapshot(ctx context.Context, kind, upstream string) (*provider.Snapshot, error)
+}
+
+// userGatewayDynamicProtocolReadiness 由 AIConfigService 实现，供目录在添加未知项前做一次 kind 级
+// 固定渠道与精确插件版本可用性检查，避免显示无法执行的动态模型。
+type userGatewayDynamicProtocolReadiness interface {
+	// DynamicProtocolReady 返回该用途是否能使用固定动态协议接单；渠道 / 插件停用或版本缺失时返回 false。
+	DynamicProtocolReady(ctx context.Context, kind string) (bool, error)
+}
+
 // ListModelsForUser 返回当前登录用户实际可用的画布模型目录。
 // 华龙用户 Key 模式开启时，先用 current alias 的真实 Key 查询主站 /v1/models，
 // 再与画布已上架、渠道和协议均可用目录中的 Model.UpstreamModel 求交；不使用本地 model.Key 匹配，
@@ -39,7 +53,36 @@ func (s *UserGatewayService) ListModelsForUser(ctx context.Context, userID uint6
 		return registry.ListModels(ctx, kind)
 	}
 
-	// 2. 用户 Key 模式必须绑定当前画布用户；目录按用途读取默认凭据，agent 目录归入 text。
+	// 2. 用户 Key 模式按用途读取 Key，并一次取得该 Key 的网关模型目录。
+	gatewayModels, err := s.userGatewayModelCatalog(ctx, userID, kind, credentialID)
+	if err != nil {
+		return nil, err
+	}
+
+	// 3. 已登记模型按上游 ID 与个人 Key 求交，保持 Registry 的渠道和 sort 顺序。
+	candidates, err := registry.ListModels(ctx, kind)
+	if err != nil {
+		return nil, err
+	}
+	registered, registeredUpstreams, err := userGatewayRegisteredModels(ctx, registry, candidates, gatewayModels.allowed)
+	if err != nil {
+		return nil, err
+	}
+
+	// 4. 已配置但不可用的同 upstream 也占用该 ID；完全未知项只执行一次 kind 级协议检查。
+	configuredUpstreams, err := userGatewayConfiguredUpstreams(ctx, registry, kind, registeredUpstreams)
+	if err != nil {
+		return nil, err
+	}
+	dynamic, err := userGatewayDynamicModels(ctx, registry, kind, gatewayModels.ids, configuredUpstreams)
+	if err != nil {
+		return nil, err
+	}
+	return append(registered, dynamic...), nil
+}
+
+// userGatewayModelCatalog 按用途解析用户 Key，并读取该 Key 的一次性网关模型目录。
+func (s *UserGatewayService) userGatewayModelCatalog(ctx context.Context, userID uint64, kind string, credentialID []string) (*gatewayModelCatalog, error) {
 	selectedCredential, err := modelCredentialID(credentialID)
 	if err != nil {
 		return nil, err
@@ -48,34 +91,94 @@ func (s *UserGatewayService) ListModelsForUser(ctx context.Context, userID uint6
 	if err != nil {
 		return nil, err
 	}
-	allowed, err := s.gatewayModelIDs(ctx, key)
-	if err != nil {
-		return nil, err
-	}
+	return s.gatewayModelCatalog(ctx, key)
+}
 
-	// 3. 先取画布已上架、渠道与协议可用的目录，保持 Registry 的渠道和 sort 顺序。
-	candidates, err := registry.ListModels(ctx, kind)
-	if err != nil {
-		return nil, err
-	}
+// userGatewayRegisteredModels 返回与个人 Key 相交的已登记模型，并记录对应 upstream 以阻止动态重复项。
+func userGatewayRegisteredModels(ctx context.Context, registry provider.Registry, candidates []provider.ModelInfo, allowed map[string]bool) ([]provider.ModelInfo, map[string]bool, error) {
 	out := make([]provider.ModelInfo, 0, len(candidates))
+	registeredUpstreams := make(map[string]bool, len(candidates))
 	for _, info := range candidates {
-		// 4. 每个模型都必须按其冻结快照里的实际上游模型名与用户 Key 清单求交；
-		//    本地 model.Key 只用于取配置和对外展示，不能代表主站实际授权模型。
-		snap, snapErr := registry.Snapshot(ctx, info.Key)
-		if errors.Is(snapErr, provider.ErrModelUnavailable) {
+		// 本地 model.Key 只负责定位配置，授权判断必须使用冻结快照里的真实上游模型名。
+		snap, err := registry.Snapshot(ctx, info.Key)
+		if errors.Is(err, provider.ErrModelUnavailable) {
 			continue
 		}
-		if snapErr != nil {
-			return nil, snapErr
+		if err != nil {
+			return nil, nil, err
 		}
 		if snap == nil {
-			return nil, errcode.ErrInternal.WithMsg("模型快照不可用")
+			return nil, nil, errcode.ErrInternal.WithMsg("模型快照不可用")
 		}
 		upstream := strings.TrimSpace(snap.Model.UpstreamModel)
-		if upstream != "" && allowed[upstream] {
-			out = append(out, info)
+		if upstream == "" || !allowed[upstream] {
+			continue
 		}
+		out = append(out, userGatewayRegisteredModelInfo(info, upstream))
+		registeredUpstreams[upstream] = true
+	}
+	return out, registeredUpstreams, nil
+}
+
+// userGatewayRegisteredModelInfo 保留内部稳定 key，只把用户可见名称改为华龙真实 ID，并清理旧名称描述。
+func userGatewayRegisteredModelInfo(info provider.ModelInfo, upstream string) provider.ModelInfo {
+	if info.Label != upstream || (info.Key != "" && info.Key != upstream && strings.Contains(info.Hint, info.Key)) {
+		info.Hint = "费用从华龙账户扣除。"
+	}
+	info.Label = upstream
+	return info
+}
+
+// userGatewayConfiguredUpstreams 合并可用与不可用的已配置 upstream，保证停用模型不会被同 ID 动态项绕过。
+func userGatewayConfiguredUpstreams(ctx context.Context, registry provider.Registry, kind string, registered map[string]bool) (map[string]bool, error) {
+	configured, ok := registry.(userGatewayConfiguredModelCatalog)
+	if !ok {
+		return registered, nil
+	}
+	states, err := configured.ConfiguredUserGatewayModels(ctx, kind)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(registered)+len(states))
+	for upstream := range registered {
+		out[upstream] = true
+	}
+	for _, state := range states {
+		out[state.UpstreamModel] = true
+	}
+	return out, nil
+}
+
+// userGatewayDynamicModels 为完全未登记的 upstream 构造保守目录项；协议未就绪时整批返回空。
+func userGatewayDynamicModels(ctx context.Context, registry provider.Registry, kind string, ids []string, configured map[string]bool) ([]provider.ModelInfo, error) {
+	unknown := make([]string, 0, len(ids))
+	for _, upstream := range ids {
+		if !configured[upstream] {
+			unknown = append(unknown, upstream)
+		}
+	}
+	if len(unknown) == 0 {
+		return []provider.ModelInfo{}, nil
+	}
+	if readiness, ok := registry.(userGatewayDynamicProtocolReadiness); ok {
+		ready, err := readiness.DynamicProtocolReady(ctx, kind)
+		if err != nil {
+			return nil, err
+		}
+		if !ready {
+			return []provider.ModelInfo{}, nil
+		}
+	}
+	out := make([]provider.ModelInfo, 0, len(unknown))
+	for _, upstream := range unknown {
+		info, err := userGatewayDynamicModelInfo(kind, upstream)
+		if errors.Is(err, errcode.ErrInvalidParams) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, info)
 	}
 	return out, nil
 }
@@ -140,19 +243,34 @@ func (s *UserGatewayService) ValidateUserModel(ctx context.Context, userID uint6
 	}
 
 	// 4. 真实查询同一 Key 的模型清单，只在快照上游模型名命中时放行。
-	allowed, err := s.gatewayModelIDs(ctx, key)
+	catalog, err := s.gatewayModelCatalog(ctx, key)
 	if err != nil {
 		return err
 	}
-	if !allowed[upstream] {
+	if !catalog.allowed[upstream] {
 		return errcode.ErrModelUnavailable
 	}
 	return nil
 }
 
-// gatewayModelIDs 用真实用户 Key 查询固定 Gateway BaseURL 的 /v1/models。
-// 只读取 OpenAI 形状的 data[].id；错误信息不包含 Key 或上游响应正文。
+// gatewayModelCatalog 是 /v1/models 的一次查询结果：ids 保留上游顺序，allowed 供权限校验。
+type gatewayModelCatalog struct {
+	ids     []string
+	allowed map[string]bool
+}
+
+// gatewayModelIDs 用真实用户 Key 查询固定 Gateway BaseURL 的 /v1/models，并返回集合视图。
 func (s *UserGatewayService) gatewayModelIDs(ctx context.Context, key string) (map[string]bool, error) {
+	catalog, err := s.gatewayModelCatalog(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return catalog.allowed, nil
+}
+
+// gatewayModelCatalog 用真实用户 Key 查询固定 Gateway BaseURL 的 /v1/models。
+// 只读取 OpenAI 形状的 data[].id；错误信息不包含 Key 或上游响应正文。
+func (s *UserGatewayService) gatewayModelCatalog(ctx context.Context, key string) (*gatewayModelCatalog, error) {
 	// 1. 网关地址是部署配置，缺失或格式错误属于服务配置问题。
 	target, err := gatewayModelsURL(s.cfg)
 	if err != nil {
@@ -194,10 +312,14 @@ func (s *UserGatewayService) gatewayModelIDs(ctx context.Context, key string) (m
 	if len(doc.Data) > provider.MaxPullModels {
 		return nil, errcode.ErrChannelPullFailed.WithMsg("华龙网关返回的模型数量超过限制")
 	}
-	out := make(map[string]bool, len(doc.Data))
+	out := &gatewayModelCatalog{
+		ids:     make([]string, 0, len(doc.Data)),
+		allowed: make(map[string]bool, len(doc.Data)),
+	}
 	for _, item := range doc.Data {
-		if id := strings.TrimSpace(item.ID); id != "" {
-			out[id] = true
+		if id := strings.TrimSpace(item.ID); id != "" && !out.allowed[id] {
+			out.ids = append(out.ids, id)
+			out.allowed[id] = true
 		}
 	}
 	return out, nil

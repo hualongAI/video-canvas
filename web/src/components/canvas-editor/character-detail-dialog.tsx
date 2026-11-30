@@ -557,6 +557,7 @@ export function CharacterDetailDialog({
                       models={voiceGen.options}
                       model={voiceGen.options.find((item) => item.id === voiceGen.model?.key)}
                       onModelChange={voiceGen.selectModel}
+                      onOpen={() => void voiceGen.reloadModels()}
                       placeholder={voiceGen.modelsStatus === "loading" ? "加载中…" : "没有音频模型"}
                       disabled={generating || voiceGen.options.length === 0}
                       className={cn(PANEL_CHIP_CLASS, "mr-auto")}

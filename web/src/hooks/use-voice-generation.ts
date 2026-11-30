@@ -106,6 +106,7 @@ export function useVoiceGeneration(id: string, data: CanvasNodeData) {
     /** 同一份清单转成下拉选项（带价格文案、厂商），给 ModelMenu 用 */
     options: remote.options,
     modelsStatus: remote.status,
+    reloadModels: remote.reload,
     model,
     selectModel,
     task,
