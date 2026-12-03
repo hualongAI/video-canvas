@@ -4,6 +4,7 @@ import { motion, MotionConfig } from "motion/react";
 
 import { AppSidebar } from "@/components/home/app-sidebar";
 import { SiteHeader } from "@/components/home/site-header";
+import { KeyDrawer } from "@/components/credentials/key-drawer";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { usePageTitle } from "@/hooks/use-page-title";
 import { DURATION, EASE_OUT } from "@/lib/motion";
@@ -76,6 +77,9 @@ export default function HomeLayout() {
           <SiteHeader />
           <PageTransition />
         </SidebarInset>
+        {/* 「Key 与模型」抽屉挂在外壳上：顶栏胶囊、侧栏计费卡、输入卡内联状态都开同一个抽屉，
+            放在这里就不用每个页面各挂一份，切页时它也不会被卸掉 */}
+        <KeyDrawer />
       </SidebarProvider>
     </MotionConfig>
   );

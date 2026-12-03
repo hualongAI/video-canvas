@@ -1,5 +1,7 @@
 import {
+  useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -10,29 +12,24 @@ import {
   type KeyboardEvent,
 } from "react";
 import { motion } from "motion/react";
-import { ArrowUp, AtSign, ChevronDown, Loader2, Sparkle } from "lucide-react";
+import { ArrowUp, AtSign, ChevronDown, Loader2, SlidersHorizontal, Sparkle } from "lucide-react";
+import { toast } from "sonner";
 
 import type { SubmitTarget } from "@/api/conversation/type";
+import { KeyInline } from "@/components/credentials/key-inline";
 import { ComposerRefs } from "@/components/home/composer-refs";
 import { ModelMenu } from "@/components/home/composer-model";
-import { ParamsPopover } from "@/components/home/composer-params";
+import { composerParamPlan, MoreParams, ParamChips } from "@/components/home/composer-params";
+import { Segmented } from "@/components/home/segmented";
 import { SoonTip } from "@/components/home/soon";
-import { GenerationCredentialBadge } from "@/components/credentials/generation-credential-badge";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { CREATION_MODES } from "@/constants/creation";
-import { useComposerRefs } from "@/hooks/use-composer-refs";
+import { CREATION_MODES, composerPlaceholder, type CreationModeInfo } from "@/constants/creation";
+import { addReferenceFiles, useComposerRefs } from "@/hooks/use-composer-refs";
 import { useConversationSubmit } from "@/hooks/use-conversation-submit";
 import { useRemoteModels } from "@/hooks/use-models";
 import { TAP } from "@/lib/motion";
 import { cn } from "@/lib/utils";
-import { useComposerStore } from "@/store/composer";
 import { useBillingStore } from "@/store/billing";
+import { useComposerStore } from "@/store/composer";
 import { useCreditsStore } from "@/store/credits";
 import { evaluateSend } from "@/utils/conversation/submission";
 import { selectModelByKey } from "@/utils/models/selection";
@@ -43,16 +40,42 @@ const MAX_HEIGHT = 240;
 /** 外部填充输入框后，描边闪一下的时长（毫秒） */
 const FLASH_MS = 600;
 
-/** 工具条按钮的公共样式：窄屏只留图标 */
+/** 工具条按钮的公共样式 */
 const BAR_BUTTON =
-  "text-foreground hover:bg-muted focus-visible:ring-ring/50 inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[13px] outline-none focus-visible:ring-3 disabled:opacity-60";
+  "text-foreground hover:bg-muted focus-visible:ring-ring/50 inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-xs outline-none focus-visible:ring-3 disabled:opacity-60";
+
+/** 创作模式现在只有图片和视频：音频不再是主模式，音频参考作为槽位出现在视频里 */
+const MODE_TABS = CREATION_MODES.filter(
+  (item): item is CreationModeInfo & { id: "image" | "video" } => item.id !== "audio",
+);
+
+/** 模式切换只显示短名，完整名字留给读屏 */
+const MODE_SHORT = { image: "图片", video: "视频" } as const;
 
 /**
- * 创作页和对话页共用的输入卡片：左侧参考图，中间输入框，底部依次是模式、模型、参数、引用、积分和发送。
- * 模式、模型、参数、草稿和参考图都在 useComposerStore 里，两个页面各渲一份也不会丢。
+ * 把某张参考图挪到图片队列最前面：网关按 images[0] 当首帧，而 store 只有追加没有重排接口，
+ * 这里用 zustand 的 setState 直接改顺序（只动顺序，不动内容）。
+ * @param id 要挪到最前的那张参考图
+ */
+function putFirstImage(id: string) {
+  useComposerStore.setState((state) => {
+    const index = state.refs.findIndex((ref) => ref.id === id);
+    if (index <= 0) return state;
+    const [chosen] = state.refs.slice(index, index + 1);
+    return { refs: [chosen, ...state.refs.slice(0, index), ...state.refs.slice(index + 1)] };
+  });
+}
+
+/**
+ * 创作页和对话页共用的输入卡片（简单工作台）：自上而下是素材槽位、输入框、底栏和「更多参数」。
+ * - 槽位：参考图（多张）/ 首帧 / 尾帧 / 参考音频，能不能放由模型能力决定，放不了就置灰并写明原因；
+ *   尾帧是预留位（等网关支持）。首帧只看图生视频：选中后把这张图放到图片队列最前，生成方式切到 i2v。
+ * - 底栏：模式（图片 / 视频）、模型（必选，不自动）、最常用的参数 chip（比例 / 时长 / 分辨率 / 数量）、
+ *   「更多参数」（生成方式 + 其余参数）、Key 状态、预估积分、发送。
+ * - 参数全部按 capabilities.params 里 open 为真、visible_when 命中的字段渲染，没开放的不出现。
+ * 模式、模型、参数、草稿和参考素材都在 useComposerStore 里，两个页面各渲一份也不会丢。
  * 发送一次提交一条生成记录（见 hooks/use-conversation-submit.ts）：
- * 发送键旁显示预估积分，余额不足、参考图没传完、提示词不合法时禁用并写明原因。
- * 创作页上的大卡片（page）静止时边框有一段光慢慢转圈，聚焦输入后淡出；对话页的 dock 不带。
+ * 余额不足、参考素材没传完、提示词不合法时禁用并写明原因。
  * 引用资产（@）要等素材列表接口，先禁用；Agent 只在画布里，这里没有。
  * @param placement page 是创作页里的大卡片；dock 是对话页贴在底部的那一份，菜单向上弹、输入框矮一点
  * @param target 记录提交到哪里：首页是 new（新建一段对话），对话页是当前对话
@@ -87,14 +110,23 @@ export function Composer({
     () => (model ? (paramsByModel[model.key] ?? {}) : {}),
     [model, paramsByModel],
   );
+  const plan = useMemo(() => composerParamPlan(model, params, refs), [model, params, refs]);
   const refTools = useComposerRefs(model);
   const { submit } = useConversationSubmit(target);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [flash, setFlash] = useState(false);
+  /** 「更多参数」默认收起：底栏只留最常用的几项 */
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreId = useId();
   /** 挂载时已有的填充次数：之前的填充不该让新挂上的输入卡片再聚焦、闪一次 */
   const seenFill = useRef(fillSeq);
-  const current = CREATION_MODES.find((item) => item.id === mode) ?? CREATION_MODES[0];
+  /** 现在只有图片和视频两种模式，Audio 是以前记住的：回到图片 */
+  const usage = mode === "video" ? "video" : "image";
+
+  useEffect(() => {
+    if (mode !== "image" && mode !== "video") setMode("image");
+  }, [mode, setMode]);
 
   const state = useMemo(
     () =>
@@ -137,6 +169,39 @@ export function Composer({
     return () => window.clearTimeout(timer);
   }, [fillSeq]);
 
+  const handleParamChange = useCallback(
+    (name: string, value: unknown) => {
+      if (!model) return;
+      setParam(model.key, name, value);
+    },
+    [model, setParam],
+  );
+
+  /**
+   * 选中首帧：先按参考图那套规则校验并上传（会按种类自动切生成方式），
+   * 再把这张图挪到图片队列最前（网关按 images[0] 当首帧），最后把生成方式切到图生视频。
+   * @param file 选中的图片
+   */
+  const handleFirstFrame = useCallback(
+    (file: File) => {
+      if (!model) return;
+      if (!file.type.startsWith("image/")) {
+        toast.error("首帧只收图片");
+        return;
+      }
+      const before = new Set(useComposerStore.getState().refs.map((ref) => ref.id));
+      addReferenceFiles(model, [file]);
+      /** 被校验拦下时不会有新素材，原因已由请求层提示 */
+      const added = useComposerStore
+        .getState()
+        .refs.find((ref) => !before.has(ref.id) && ref.kind === "image");
+      if (!added) return;
+      putFirstImage(added.id);
+      if (model.capabilities.ops?.includes("i2v")) setParam(model.key, "op", "i2v");
+    },
+    [model, setParam],
+  );
+
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!state.canSend || !model) return;
@@ -175,25 +240,35 @@ export function Composer({
       onDragOver={(event) => event.dataTransfer.types.includes("Files") && event.preventDefault()}
       onDrop={handleDrop}
       className={cn(
-        "group/composer bg-card border-border relative grid grid-cols-[auto_1fr] gap-x-4 gap-y-2.5 rounded-3xl border p-3 pt-4 pl-4 shadow-[0_1px_2px_oklch(0_0_0/0.04),0_18px_40px_-28px_oklch(0_0_0/0.35)] transition-[border-color,box-shadow] duration-180 md:p-3 md:pt-4.5 md:pl-4.5",
+        "group/composer bg-card border-border relative grid gap-3 rounded-xl border p-3 shadow-[0_1px_2px_oklch(0_0_0/0.04),0_18px_40px_-28px_oklch(0_0_0/0.35)] transition-[border-color,box-shadow] duration-180 md:p-3.5",
         "focus-within:border-foreground/25",
-        flash && "ring-beam/30 ring-4",
+        flash && "ring-primary/25 ring-4",
       )}
     >
-      {placement === "page" && (
-        <div
-          aria-hidden
-          className="home-ring transition-opacity duration-240 group-focus-within/composer:opacity-0"
+      {/* 顶行：模式与模型决定「能生成什么」，放在输入框上面；
+          参数、参考、Key 决定「怎么生成」，留在下面一行 */}
+      <div className="flex flex-wrap items-center gap-1">
+        <Segmented
+          options={MODE_TABS.map((item) => ({
+            value: item.id,
+            label: <span title={item.desc}>{MODE_SHORT[item.id]}</span>,
+            ariaLabel: item.label,
+          }))}
+          value={usage}
+          onChange={setMode}
+          label="创作模式"
         />
-      )}
-      <ComposerRefs
-        refs={refs}
-        caps={model?.capabilities}
-        modelReady={!!model}
-        onFiles={refTools.addFiles}
-        onRetry={refTools.retry}
-        onRemove={refTools.remove}
-      />
+
+        <ModelMenu
+          models={models}
+          status={status}
+          value={model}
+          unavailableLabel={modelUnavailable ? "原模型已不可用" : undefined}
+          onChange={(key) => setModel(mode, key)}
+          side={menuSide}
+          onOpen={() => void reload()}
+        />
+      </div>
 
       <div className="relative min-w-0">
         <textarea
@@ -216,64 +291,51 @@ export function Composer({
             aria-hidden
             className="text-muted-foreground pointer-events-none absolute inset-x-0 top-0 text-[15px] leading-[1.65]"
           >
-            描述你想生成的画面、镜头或声音，也可以上传、粘贴参考图
+            {composerPlaceholder(mode)}
           </div>
         )}
       </div>
 
-      <div className="col-span-full flex flex-wrap items-center gap-0.5">
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger
-            render={<motion.button type="button" whileTap={TAP} />}
-            aria-label="创作模式"
-            className={cn(BAR_BUTTON, "group/mode text-beam font-medium")}
-          >
-            <current.icon className="size-4" />
-            <span>{current.label}</span>
-            <ChevronDown className="size-3.5 transition-transform duration-120 group-data-popup-open/mode:rotate-180" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent side={menuSide} sideOffset={6} className="w-72">
-            <DropdownMenuRadioGroup
-              value={mode}
-              onValueChange={(value) => setMode(value as typeof mode)}
-            >
-              {CREATION_MODES.map((item) => (
-                <DropdownMenuRadioItem
-                  key={item.id}
-                  value={item.id}
-                  className="items-start gap-2.5 rounded-[10px] py-2 pr-8 pl-2.5"
-                >
-                  <item.icon className="mt-0.5" />
-                  <span className="grid gap-0.5">
-                    <span className="text-[13.5px] font-medium">{item.label}</span>
-                    <span className="text-muted-foreground text-xs leading-snug">{item.desc}</span>
-                  </span>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
+      <ComposerRefs
+        mode={usage}
+        refs={refs}
+        caps={model?.capabilities}
+        status={status}
+        op={plan.op}
+        onFiles={refTools.addFiles}
+        onFirstFrame={handleFirstFrame}
+        onRetry={refTools.retry}
+        onRemove={refTools.remove}
+      />
 
-        <ModelMenu
-          models={models}
-          status={status}
-          value={model}
-          unavailableLabel={modelUnavailable ? "原模型已不可用" : undefined}
-          onChange={(key) => setModel(mode, key)}
+      <div className="flex flex-wrap items-center gap-1">
+        <ParamChips
+          caps={model?.capabilities}
+          chips={plan.chips}
+          params={params}
+          onChange={handleParamChange}
           side={menuSide}
-          onOpen={() => void reload()}
         />
-        {mode !== "audio" && <GenerationCredentialBadge usage={mode} />}
-        {model && (
-          <ParamsPopover
-            model={model}
-            params={params}
-            refs={refs}
-            onChange={(name, value) => setParam(model.key, name, value)}
-            side={menuSide}
-          />
+
+        {plan.hasMore && (
+          <button
+            type="button"
+            aria-expanded={moreOpen}
+            aria-controls={moreId}
+            aria-label={moreOpen ? "收起更多参数" : "展开更多参数"}
+            onClick={() => setMoreOpen((open) => !open)}
+            className={cn(BAR_BUTTON, "text-muted-foreground hover:text-foreground")}
+          >
+            <SlidersHorizontal className="size-4" aria-hidden />
+            <span>更多参数</span>
+            <ChevronDown
+              className={cn("size-3.5 transition-transform duration-150", moreOpen && "rotate-180")}
+              aria-hidden
+            />
+          </button>
         )}
-        <SoonTip>
+
+        <SoonTip side={menuSide}>
           <button
             type="button"
             disabled
@@ -285,17 +347,18 @@ export function Composer({
         </SoonTip>
 
         <div className="flex-1" />
+        <KeyInline usage={usage} />
         {showCredits && (
           <span
             title={`预估积分，以实际扣费为准${available === null ? "" : `；可用 ${available}`}`}
             className={cn(
-              "mr-1 inline-flex items-center gap-1 text-[13px] tabular-nums",
+              "mr-1 inline-flex items-center gap-1 text-xs tabular-nums",
               state.tone === "bad" && state.hint?.startsWith("余额")
                 ? "text-destructive font-medium"
                 : "text-muted-foreground",
             )}
           >
-            <Sparkle className="size-3.5" />
+            <Sparkle className="size-3.5" aria-hidden />
             {state.creditsTotal}
           </span>
         )}
@@ -305,21 +368,48 @@ export function Composer({
           disabled={!state.canSend}
           aria-label="开始创作"
           title={state.hint ?? "开始创作（Enter，Shift+Enter 换行）"}
-          className="bg-foreground text-background focus-visible:ring-ring/50 disabled:bg-muted disabled:text-muted-foreground grid size-9 shrink-0 place-items-center rounded-full outline-none transition-colors duration-120 hover:opacity-90 focus-visible:ring-3 disabled:opacity-100"
+          className="bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:ring-ring/50 disabled:bg-muted disabled:text-muted-foreground inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-sm font-medium outline-none transition-colors duration-120 focus-visible:ring-3 disabled:opacity-100"
         >
           {sending ? (
-            <Loader2 className="size-4.5 animate-spin" />
+            <>
+              <Loader2 className="size-4 animate-spin" />
+              <span>生成中</span>
+            </>
           ) : (
-            <ArrowUp className="size-4.5" />
+            <>
+              <span>生成</span>
+              <ArrowUp className="size-4" />
+            </>
           )}
         </motion.button>
       </div>
+
+      {moreOpen && plan.hasMore && (
+        <div
+          id={moreId}
+          data-slot="composer-more-params"
+          className="border-border bg-muted/30 grid gap-3 rounded-xl border p-3"
+          /** 参数控件里的 Enter 不该把整张卡片提交出去（提示词框有自己的 Enter 处理） */
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !(event.target instanceof HTMLTextAreaElement))
+              event.preventDefault();
+          }}
+        >
+          <MoreParams
+            caps={model?.capabilities}
+            plan={plan}
+            params={params}
+            hasRefs={refs.length > 0}
+            onChange={handleParamChange}
+          />
+        </div>
+      )}
 
       <p
         role="status"
         aria-live="polite"
         className={cn(
-          "col-span-full -mt-1 min-h-4 px-1 text-xs",
+          "min-h-4 px-1 text-xs",
           state.hint
             ? state.tone === "bad"
               ? "text-destructive"

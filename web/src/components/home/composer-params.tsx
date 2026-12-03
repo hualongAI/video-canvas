@@ -1,111 +1,235 @@
 import { motion } from "motion/react";
-import { SlidersHorizontal } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 
-import type { GenerationOp, ModelInfo } from "@/api/model/type";
+import type { Capabilities, GenerationOp, ModelInfo } from "@/api/model/type";
 import { OpTabs } from "@/components/canvas/op-tabs";
-import { VideoParamPanel } from "@/components/canvas/video-param-panel";
+import { ParamRow } from "@/components/canvas/video-param-panel";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { TAP } from "@/lib/motion";
 import type { ComposerRef } from "@/utils/conversation/submission";
 import {
   currentOp,
-  emptyBindings,
+  effectiveValue,
   isAutoOp,
-  OP_LABEL,
   openParams,
+  OP_LABEL,
   opDisabledHint,
-  paramSummary,
+  paramVisible,
+  type ParamEntry,
 } from "@/utils/tasks/capabilities";
 
-/** 参数面板用不到上游连线，素材口为空 */
-const NO_BINDINGS = emptyBindings();
+/** 底栏快捷参数的四种语义，顺序即 chip 的排列顺序 */
+type ChipRole = "ratio" | "duration" | "resolution" | "count";
 
-/** 参考素材由输入卡片自己管，参数面板里不会触发这些 */
-const NOOP = () => undefined;
-const NO_ASSETS = () => [];
+/** 比例类的取值：16:9、4:3，或「自动」 */
+const RATIO_VALUE = /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/;
+/** 分辨率 / 尺寸类的取值：1080P、4K、1024x1024、auto */
+const SIZE_VALUE = /^(\d{3,4}p|\d+k|\d+x\d+|auto)$/i;
+
+const optionsOf = (field: ParamEntry) => (field.options ?? []).map(String);
 
 /**
- * 输入卡片里的参数按钮：显示参数摘要（如「16:9 · 5秒 · 1080P · 2个」），点开按模型能力画出
- * 比例、时长、清晰度、生成数量等开放给用户的参数，与画布节点的参数面板是同一套控件。
- * 顶上是生成方式（文生 / 图生 / 全能参考）：和画布节点同一个选择器、同一套置灰规则，
- * 有参考素材时不引用素材的方式灰掉，没有参考素材时要引用素材的方式灰掉；
- * 加参考素材时生成方式会自动切到收它的方式（见 use-composer-refs）。
- * 模型既没有开放参数、也没有可选的生成方式时不显示。
- * @param model 当前模型
- * @param params 已设置的参数取值，没设的取模型默认值
- * @param refs 输入卡片里的参考素材：生成方式的置灰规则要用
- * @param onChange 改一个参数
- * @param side 弹层方向
+ * 底栏 chip 的归类规则。capabilities 里没有「这是比例 / 时长 / 分辨率 / 数量」的语义标记，
+ * 只能按参数名与取值形态认：比例看取值是不是全是 `16:9` 这种（与画布参数面板画比例网格的判断一致），
+ * 时长看名字或单位「秒」，分辨率看名字与 `1080P` / `1024x1024` 这类取值，
+ * 数量认 fanout 标记（后台勾了「一次提交拆成 N 个任务」的那个参数）或常见的 n / count。
+ * 认不出来的参数不丢，进「更多参数」。
  */
-export function ParamsPopover({
-  model,
+const ROLE_MATCH: Record<ChipRole, (field: ParamEntry) => boolean> = {
+  ratio: (field) =>
+    field.type === "enum" &&
+    optionsOf(field).length > 0 &&
+    optionsOf(field).every((option) => RATIO_VALUE.test(option) || /^auto$/i.test(option)),
+  duration: (field) =>
+    /^(duration|length|seconds?)$/i.test(field.name) ||
+    (field.type === "number" && /^(秒|s|sec)$/i.test(field.unit ?? "")),
+  resolution: (field) =>
+    /^(resolution|quality|size)$/i.test(field.name) ||
+    (field.type === "enum" &&
+      optionsOf(field).length > 0 &&
+      optionsOf(field).every((option) => SIZE_VALUE.test(option))),
+  count: (field) => Boolean(field.fanout) || /^(count|n|num|quantity)$/i.test(field.name),
+};
+
+/** chip 的归类顺序：比例 → 时长 → 分辨率 → 数量 */
+const ROLE_ORDER: ChipRole[] = ["ratio", "duration", "resolution", "count"];
+
+/** 参数区的分组结果：底栏放哪几个 chip、其余进「更多参数」、生成方式要不要让用户选 */
+export type ComposerParamPlan = {
+  /** 当前模型开放且此刻可见的参数，按 capabilities.params 的书写顺序 */
+  visible: ParamEntry[];
+  /** 放进底栏 chip 的参数（最多四个，按书写顺序） */
+  chips: ParamEntry[];
+  /** 进「更多参数」展开区的参数 */
+  more: ParamEntry[];
+  /** 模型支持的生成方式 */
+  ops: GenerationOp[];
+  /** 当前生成方式 */
+  op: GenerationOp | undefined;
+  /** 生成方式要不要让用户选：模型同时支持文生图与图生图时不选，由有没有参考图决定 */
+  showOps: boolean;
+  /** 有没有「更多参数」可展开 */
+  hasMore: boolean;
+};
+
+/**
+ * 把当前模型的参数分成「底栏 chip」和「更多参数」两拨，全是能力驱动：
+ * 只认 capabilities.params 里 open 为真、此刻 visible_when 命中的字段，写死的只有上面那套归类规则。
+ * 高级参数（advanced）一律进「更多参数」，不占底栏。
+ * @param model 当前模型；没有可用模型时为空
+ * @param params 已设置的参数取值，没设的取模型默认值
+ * @param refs 输入卡片里的参考素材：图生图的自动判定要用有没有图片
+ */
+export function composerParamPlan(
+  model: ModelInfo | undefined,
+  params: Record<string, unknown>,
+  refs: ComposerRef[],
+): ComposerParamPlan {
+  const caps = model?.capabilities;
+  const ops = caps?.ops ?? [];
+  const op = currentOp(caps, params, refs.some((ref) => ref.kind === "image"));
+  const visible = caps
+    ? openParams(caps).filter((field) => paramVisible(caps, field, params, op))
+    : [];
+
+  const picked = new Set<string>();
+  for (const role of ROLE_ORDER) {
+    const field = visible.find(
+      (item) => !item.advanced && !picked.has(item.name) && ROLE_MATCH[role](item),
+    );
+    if (field) picked.add(field.name);
+  }
+
+  const showOps = ops.length > 1 && !isAutoOp(caps);
+  const more = visible.filter((field) => !picked.has(field.name));
+  return {
+    visible,
+    chips: visible.filter((field) => picked.has(field.name)),
+    more,
+    ops,
+    op,
+    showOps,
+    hasMore: showOps || more.length > 0,
+  };
+}
+
+/**
+ * chip 上显示的值：布尔写开 / 关，其余带单位（比例没有单位，时长写「5秒」，数量写「2个」）。
+ * @param field 参数定义
+ * @param value 当前取值（已取过默认值）
+ */
+export function paramChipValue(field: ParamEntry, value: unknown): string {
+  if (field.type === "boolean") return value === true ? "开" : "关";
+  if (value === undefined || value === null || value === "") return "未设";
+  const text = String(value);
+  const unit = field.unit ?? "";
+  return unit && !text.endsWith(unit) ? `${text}${unit}` : text;
+}
+
+/** chip 的按钮样式：比工具条按钮更紧凑，值加粗，右边一个小箭头表示可以展开 */
+const CHIP_BUTTON =
+  "text-foreground hover:bg-muted focus-visible:ring-ring/50 inline-flex h-8 max-w-40 items-center gap-1 rounded-[10px] px-2.5 text-xs outline-none focus-visible:ring-3";
+
+/**
+ * 底栏的快捷参数 chip：显示当前值，点开是这一个参数的完整控件（与画布参数面板同一个 ParamRow，
+ * 所以比例画网格、数量画分段、时长画滑块，allowed_when 之类的条件限制也一样生效）。
+ * 只画传进来的这些字段，参数清单为空时整块不占位。
+ * @param caps 当前模型能力，控件要用
+ * @param chips 要画成 chip 的参数
+ * @param params 参数取值
+ * @param onChange 改一个参数
+ * @param side 弹出方向：首页向下，对话页底部的输入卡向上
+ */
+export function ParamChips({
+  caps,
+  chips,
   params,
-  refs,
   onChange,
   side = "bottom",
 }: {
-  model: ModelInfo;
+  caps: Capabilities | undefined;
+  chips: ParamEntry[];
   params: Record<string, unknown>;
-  refs: ComposerRef[];
   onChange: (name: string, value: unknown) => void;
   side?: "top" | "bottom";
 }) {
-  const caps = model.capabilities;
-  const ops = caps.ops ?? [];
-  const hasRefs = refs.length > 0;
-  const op = currentOp(
-    caps,
-    params,
-    refs.some((ref) => ref.kind === "image"),
-  );
-  const showOps = ops.length > 1 && !isAutoOp(caps);
-  if (openParams(caps).length === 0 && !showOps) return null;
+  if (chips.length === 0) return null;
   return (
-    <Popover>
-      <PopoverTrigger
-        render={<motion.button type="button" whileTap={TAP} />}
-        aria-label="生成参数"
-        className="text-foreground hover:bg-muted focus-visible:ring-ring/50 inline-flex h-8 max-w-56 items-center gap-1.5 rounded-[10px] px-2.5 text-[13px] outline-none focus-visible:ring-3"
-      >
-        <SlidersHorizontal className="size-4 shrink-0" />
-        <span className="truncate">
-          {[showOps && op ? OP_LABEL[op] : "", paramSummary(caps, params)]
-            .filter(Boolean)
-            .join(" · ")}
-        </span>
-      </PopoverTrigger>
-      {/* 高度不超过触发器下方的剩余空间，放不下时参数区在弹层内滚动，不把页面撑出滚动条 */}
-      <PopoverContent
-        side={side}
-        align="start"
-        sideOffset={6}
-        className="max-h-(--available-height) w-80"
-      >
-        {showOps && (
+    <>
+      {chips.map((field) => {
+        const value = paramChipValue(field, effectiveValue(field, params, field.name));
+        return (
+          <Popover key={field.name}>
+            <PopoverTrigger
+              render={<motion.button type="button" whileTap={TAP} />}
+              aria-label={`${field.label}：${value}`}
+              title={`${field.label}：${value}`}
+              className={CHIP_BUTTON}
+            >
+              <span className="text-muted-foreground shrink-0">{field.label}</span>
+              <span className="truncate font-medium tabular-nums">{value}</span>
+              <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
+            </PopoverTrigger>
+            <PopoverContent side={side} align="start" sideOffset={6}>
+              <ParamRow caps={caps} field={field} params={params} onChange={onChange} />
+            </PopoverContent>
+          </Popover>
+        );
+      })}
+    </>
+  );
+}
+
+/**
+ * 「更多参数」展开区的内容：生成方式（文生 / 图生 / 全能参考，和画布节点同一个选择器与置灰规则）
+ * 加上没进底栏的其余参数。每行仍是 ParamRow，字段顺序就是 capabilities.params 的书写顺序。
+ * 什么都没有时返回 null，调用方据此不画展开按钮。
+ * @param caps 当前模型能力
+ * @param plan composerParamPlan 的分组结果
+ * @param params 参数取值
+ * @param hasRefs 有没有参考素材：生成方式的置灰规则要用
+ * @param onChange 改一个参数
+ */
+export function MoreParams({
+  caps,
+  plan,
+  params,
+  hasRefs,
+  onChange,
+}: {
+  caps: Capabilities | undefined;
+  plan: ComposerParamPlan;
+  params: Record<string, unknown>;
+  hasRefs: boolean;
+  onChange: (name: string, value: unknown) => void;
+}) {
+  if (!plan.hasMore) return null;
+  return (
+    <div className="grid gap-3">
+      {plan.showOps && (
+        <div className="grid gap-1.5">
+          <span className="text-muted-foreground text-xs">生成方式</span>
           <OpTabs
             id="composer"
-            value={op}
-            options={ops.map((item) => ({
+            value={plan.op}
+            options={plan.ops.map((item) => ({
               value: item,
               label: OP_LABEL[item],
               disabledHint: opDisabledHint(caps, item, hasRefs),
             }))}
             onValueChange={(next: GenerationOp) => onChange("op", next)}
           />
-        )}
-        <VideoParamPanel
-          section="params"
+        </div>
+      )}
+      {plan.more.map((field) => (
+        <ParamRow
+          key={field.name}
           caps={caps}
+          field={field}
           params={params}
-          bindings={NO_BINDINGS}
-          errors={{}}
-          showErrors={false}
           onChange={onChange}
-          onAddRef={NOOP}
-          onRemoveRef={NOOP}
-          listAssets={NO_ASSETS}
         />
-      </PopoverContent>
-    </Popover>
+      ))}
+    </div>
   );
 }

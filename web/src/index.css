@@ -252,7 +252,7 @@
   --heat-4: var(--primary);
 }
 
-/* 后台管理的配色：中性色（底、卡片、描边、侧栏、清透胶囊）跟前台一致——深色沿用 .dark，浅色和首页外壳共用下面那组米色。
+/* 后台管理的配色：中性色（底、卡片、描边、侧栏、清透胶囊）浅色用下面那条米色，深色沿用 .dark。
    这里只覆盖图表的类别色：前台沿用灰阶的 --chart-*，后台的图表要分得出类别，所以换成蓝 / 紫 / 青 / 琥珀 / 粉。
    只在进入后台时由布局给 <html> 加上 admin-theme，画布页不受影响；弹窗挂在 body 上也能拿到。 */
 .admin-theme {
@@ -274,11 +274,11 @@
 }
 
 /*
- * 首页外壳（创作、资产、短剧工作室入口等）与后台管理的日间色：和短剧工作台同一套米色。
+ * 后台管理（浅色）的日间色：和短剧工作台同一套米色。
  * 只换中性色（底、卡片、弹层、描边、半透明胶囊），强调色和主按钮不变；深色模式不受影响。
  * 侧栏比内容页深一档，浮起的内容页在米色里仍有层次。
+ * 首页外壳原本和它共用这条规则，现在换成主站面板的 teal + 白卡（见下面 .home-theme），两边分开。
  */
-:root:not(.dark) .home-theme,
 :root.admin-theme:not(.dark) {
   --background: oklch(0.95 0.007 85);
   --card: oklch(0.985 0.004 85);
@@ -295,6 +295,101 @@
   --chrome: oklch(0.97 0.006 85 / 0.8);
   --chrome-border: oklch(0.22 0.02 85 / 0.1);
   --chrome-hover: oklch(0.22 0.02 85 / 0.06);
+}
+
+/*
+ * 首页外壳（创作、作品、短剧 / 营销入口）换成主站 api.hualong-ai.com 那套面板色：teal + 白卡。
+ * 底是一层极浅的青灰，卡片和弹层纯白，画面里唯一的重色是 teal 的主按钮——原来那套米色和近黑主色收回到后台。
+ * 只覆盖中性色和主色：图表、封面遮罩、画布不动，短剧工作台也不受影响（它挂的是 .drama-theme，不在这个作用域里）。
+ */
+/*
+ * .home-theme-portal 是同一套令牌的第二个挂载点：抽屉、弹窗这些走 portal 挂到 body 上的浮层
+ * 不在 .home-theme 子树里，拿不到外壳的 teal。给它们的根节点加这个类即可，不用把令牌复制一份。
+ */
+:is(.home-theme, .home-theme-portal) {
+  /* 圆角与明暗无关：外壳统一 12px，各档 rounded-* 由 @theme 里的 calc 从这里派生 */
+  --radius: 0.75rem;
+  /*
+   * 标题从宋体改回无衬线：浅青灰底上宋体太薄，和主站面板也不搭。
+   * 顶部 @theme 里的 --font-sans 在 inline 模式下不会输出成 CSS 变量（字体栈被直接内联进 .font-sans 工具类），
+   * 没法用 var(--font-sans) 引用，所以这里把同一份字体栈再写一遍；换字体时和 index.css 顶部那行一起改。
+   */
+  --font-display:
+    "Geist Variable", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+}
+
+/* @theme inline 同样把宋体直接内联进了 .font-display 工具类，改变量管不到它，得再压一条。
+   这条规则不在任何 @layer 里，优先级高于 @layer utilities，外壳里的标题才真的跟着 --font-display 走。 */
+:is(.home-theme, .home-theme-portal) .font-display {
+  font-family: var(--font-display);
+}
+
+/* 亮色：底 #f6f8f9、卡片 #ffffff、描边 #e4e9ec、主色 teal-600 #0d9488；每行末尾就是该 token 对应的面板色 */
+:root:not(.dark) :is(.home-theme, .home-theme-portal) {
+  --background: oklch(0.978 0.003 229); /* #f6f8f9 */
+  --foreground: oklch(0.208 0.04 266); /* #0f172a */
+  --card: oklch(1 0 0); /* #ffffff */
+  --card-foreground: oklch(0.208 0.04 266);
+  --popover: oklch(1 0 0); /* #ffffff */
+  --popover-foreground: oklch(0.208 0.04 266);
+  /* teal-700 #0f766e：白字对比 5.47:1。teal-600（#0d9488）只有 3.74:1，
+     按钮上是 13px 正文，达不到 4.5:1，所以主色取深一档，观感仍是同一个青 */
+  --primary: oklch(0.511 0.0861 186.4); /* #0f766e */
+  --primary-foreground: oklch(1 0 0); /* #ffffff */
+  --secondary: oklch(0.967 0.004 214.3); /* #f1f5f6 */
+  --secondary-foreground: oklch(0.208 0.04 266);
+  --muted: oklch(0.967 0.004 214.3); /* #f1f5f6 */
+  --muted-foreground: oklch(0.466 0.026 250.5); /* #4f5b68 */
+  --accent: oklch(0.967 0.004 214.3); /* #f1f5f6 */
+  --accent-foreground: oklch(0.208 0.04 266);
+  --border: oklch(0.931 0.007 233.6); /* #e4e9ec */
+  --input: oklch(0.931 0.007 233.6); /* #e4e9ec */
+  /* 聚焦圈用主色 35%：看得见，又不跟主按钮抢眼 */
+  --ring: oklch(0.511 0.0861 186.4 / 0.4);
+  /* 侧栏和内容区都是白，靠描边分界；选中项用浅灰 */
+  --sidebar: oklch(1 0 0); /* #ffffff */
+  --sidebar-foreground: oklch(0.208 0.04 266);
+  --sidebar-accent: oklch(0.967 0.004 214.3); /* #f1f5f6 */
+  --sidebar-accent-foreground: oklch(0.208 0.04 266);
+  --sidebar-border: oklch(0.931 0.007 233.6); /* #e4e9ec */
+  --sidebar-ring: oklch(0.511 0.0861 186.4 / 0.4);
+  /* 顶栏胶囊：白 82%，压在浅青灰页面上刚好比页面亮一档 */
+  --chrome: oklch(1 0 0 / 0.82);
+  --chrome-border: oklch(0.931 0.007 233.6); /* #e4e9ec */
+  --chrome-hover: oklch(0.208 0.04 266 / 0.06); /* 悬停叠一层主文字的淡色 */
+}
+
+/*
+ * 深色：把面板压到近黑的一层青——底比卡更暗，卡和底只差一档，描边用低透明度的青灰把边缘提出来。
+ * 主色换成 teal-400：teal-600 在深底上发闷，按钮里的字也要反过来用深色。
+ */
+.dark :is(.home-theme, .home-theme-portal) {
+  --background: oklch(0.168 0.011 229.9); /* #0a1013 */
+  --foreground: oklch(0.95 0.009 214.3); /* #e8f0f2 */
+  --card: oklch(0.21 0.017 224.6); /* #101a1e */
+  --card-foreground: oklch(0.95 0.009 214.3);
+  --popover: oklch(0.21 0.017 224.6); /* #101a1e */
+  --popover-foreground: oklch(0.95 0.009 214.3);
+  --primary: oklch(0.785 0.133 181.9); /* #2dd4bf */
+  --primary-foreground: oklch(0.222 0.032 184.8); /* #06201d */
+  --secondary: oklch(0.25 0.022 226.6); /* #16242a */
+  --secondary-foreground: oklch(0.95 0.009 214.3);
+  --muted: oklch(0.25 0.022 226.6); /* #16242a */
+  --muted-foreground: oklch(0.713 0.024 221.9); /* #93a6ad */
+  --accent: oklch(0.25 0.022 226.6); /* #16242a */
+  --accent-foreground: oklch(0.95 0.009 214.3);
+  --border: oklch(0.799 0.055 207.9 / 0.14); /* rgba(148 200 208 / 0.14) */
+  --input: oklch(0.799 0.055 207.9 / 0.2); /* 输入框比分隔线实一点，才看得出可以输入 */
+  --ring: oklch(0.785 0.133 181.9 / 0.4);
+  --sidebar: oklch(0.189 0.013 223); /* #0d1518，比内容区亮一档 */
+  --sidebar-foreground: oklch(0.95 0.009 214.3);
+  --sidebar-accent: oklch(0.25 0.022 226.6); /* #16242a */
+  --sidebar-accent-foreground: oklch(0.95 0.009 214.3);
+  --sidebar-border: oklch(0.799 0.055 207.9 / 0.14);
+  --sidebar-ring: oklch(0.785 0.133 181.9 / 0.4);
+  --chrome: oklch(0.21 0.017 224.6 / 0.78); /* 卡片色 78%，浮在深底上 */
+  --chrome-border: oklch(0.799 0.055 207.9 / 0.14);
+  --chrome-hover: oklch(1 0 0 / 0.07);
 }
 
 /*
@@ -854,146 +949,6 @@ html:has([data-shell="home"]) {
 @keyframes showcase-caret {
   50% {
     opacity: 0;
-  }
-}
-
-/* ========== 创作页首屏的常驻氛围（设计稿 docs/design/首页 第 11 节） ==========
-   三处都在「减少动态效果」下关掉：标题「创作」二字的流光、标题后方的光晕、输入卡片边缘的流光。
-   光晕与边缘流光只动 transform / opacity，不做 blur 动画；流光只作用于两个字，开销可以忽略。 */
-@keyframes home-sweep {
-  from {
-    background-position: 100% 0;
-  }
-  to {
-    background-position: 50% 0;
-  }
-}
-@keyframes home-flow {
-  from {
-    background-position: 50% 0;
-  }
-  to {
-    background-position: 0% 0;
-  }
-}
-@keyframes home-drift-a {
-  0% {
-    transform: translate(-12%, 6%) scale(0.9);
-    opacity: 0.5;
-  }
-  50% {
-    transform: translate(2%, -6%) scale(1.12);
-    opacity: 1;
-  }
-  100% {
-    transform: translate(12%, 2%) scale(0.98);
-    opacity: 0.7;
-  }
-}
-@keyframes home-drift-b {
-  0% {
-    transform: translate(14%, -4%) scale(1.1);
-    opacity: 1;
-  }
-  50% {
-    transform: translate(-4%, 8%) scale(0.92);
-    opacity: 0.45;
-  }
-  100% {
-    transform: translate(-14%, -2%) scale(1.04);
-    opacity: 0.85;
-  }
-}
-@keyframes home-ring-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-/* 标题里的「创作」：入场后扫一遍光（0.5s 起、0.9s），再在 foreground / beam 之间来回缓慢流动 */
-@utility home-glow-text {
-  background: linear-gradient(
-      90deg,
-      var(--foreground) 0%,
-      var(--beam) 25%,
-      var(--beam-bright) 50%,
-      var(--beam) 75%,
-      var(--foreground) 100%
-    )
-    100% 0 / 200% 100%;
-  background-clip: text;
-  -webkit-background-clip: text;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  animation:
-    home-sweep 0.9s cubic-bezier(0.2, 0, 0, 1) 0.5s forwards,
-    home-flow 6s ease-in-out 1.4s infinite alternate;
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
-    background: none;
-    color: var(--beam);
-    -webkit-text-fill-color: var(--beam);
-  }
-}
-
-/* 标题后方的两团柔光：浓度由 --glow 给（浅色淡一点），周期不同所以不会同步 */
-@utility home-aura-blob {
-  position: absolute;
-  inset: 0;
-  border-radius: 9999px;
-  background: radial-gradient(
-    closest-side,
-    color-mix(in oklch, var(--beam) var(--glow, 14%), transparent),
-    transparent
-  );
-  animation: home-drift-a 7s ease-in-out infinite alternate;
-  &[data-tone="bright"] {
-    inset: 10% 20%;
-    background: radial-gradient(
-      closest-side,
-      color-mix(in oklch, var(--beam-bright) var(--glow, 14%), transparent),
-      transparent
-    );
-    animation: home-drift-b 9s ease-in-out infinite alternate;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
-  }
-}
-
-/* 输入卡片的 1px 边框上有一段光沿边缘慢慢转圈：遮罩只留下边框那一圈，里面的锥形渐变元素在转 */
-@utility home-ring {
-  position: absolute;
-  inset: -1px;
-  padding: 1px;
-  border-radius: inherit;
-  overflow: hidden;
-  pointer-events: none;
-  -webkit-mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask:
-    linear-gradient(#000 0 0) content-box exclude,
-    linear-gradient(#000 0 0);
-  &::before {
-    content: "";
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: 150%;
-    aspect-ratio: 1;
-    translate: -50% -50%;
-    background: conic-gradient(
-      from 0deg,
-      transparent 0 80%,
-      color-mix(in oklch, var(--beam) 70%, transparent) 90%,
-      transparent 100%
-    );
-    animation: home-ring-spin 8s linear infinite;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    display: none;
   }
 }
 

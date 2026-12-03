@@ -41,11 +41,13 @@ describe("后台面板统一用清透外观", () => {
   });
 });
 
-describe("后台配色跟前台一致", () => {
+describe("后台与前台外壳各用一套配色", () => {
   const css = readFileSync(join(import.meta.dir, "../../../index.css"), "utf8");
 
-  test("浅色下后台和首页外壳共用同一组米色变量", () => {
-    expect(css).toMatch(/:root:not\(\.dark\) \.home-theme,\s*:root\.admin-theme:not\(\.dark\) \{/);
+  test("浅色下后台仍是米色、首页外壳是面板配色，两条规则分开写", () => {
+    expect(css).toMatch(/:root\.admin-theme:not\(\.dark\) \{/);
+    // 首页外壳的令牌同时挂在页面子树和 portal 根节点上（抽屉、弹窗拿得到同一套 teal）
+    expect(css).toMatch(/:root:not\(\.dark\) :is\(\.home-theme, \.home-theme-portal\) \{/);
   });
 
   test("后台不再自己覆盖底色、卡片、描边这些中性色", () => {

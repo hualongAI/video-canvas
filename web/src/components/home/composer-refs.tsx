@@ -1,287 +1,377 @@
-import { useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
-import { Loader2, Music, Play, Plus, RotateCw, X } from "lucide-react";
+import { useId, useRef } from "react";
+import { Loader2, Lock, Music, Play, Plus, RotateCw, X } from "lucide-react";
 
-import type { Capabilities, RefKind } from "@/api/model/type";
-import { RefPeekCard } from "@/components/ref-peek";
-import { useIsMobile } from "@/hooks/use-mobile";
+import type { Capabilities, GenerationOp, RefKind } from "@/api/model/type";
 import { cn } from "@/lib/utils";
 import type { ComposerRef } from "@/utils/conversation/submission";
-import {
-  addSlot,
-  collapsedWidth,
-  expandedWidth,
-  refSlot,
-  type RefSize,
-} from "@/utils/conversation/ref-layout";
-import { canPeek } from "@/utils/canvas/ref-peek";
-import { acceptableRefKinds, refMax } from "@/utils/tasks/capabilities";
+import { refMax } from "@/utils/tasks/capabilities";
 
-/** 各种参考素材在提示里的叫法 */
-const KIND_NAME: Record<RefKind, string> = { image: "图片", video: "视频", audio: "音频" };
+/** 模型清单的加载状态：决定槽位置灰时写「加载中」还是「暂无可用模型」 */
+type ModelsStatus = "idle" | "loading" | "ready" | "error";
 
-/** 桌面 / 手机上单张参考图的尺寸（px） */
-const SIZE_DESKTOP: RefSize = { w: 56, h: 72 };
-const SIZE_MOBILE: RefSize = { w: 44, h: 56 };
+/** 输入卡片里的一个素材槽位 */
+type Slot = {
+  /** 槽位标识，用于 data-slot 与无障碍 id */
+  key: "image" | "first" | "last" | "audio" | "video";
+  /** 槽位名 */
+  label: string;
+  /** 这个槽收哪类素材 */
+  kind: RefKind;
+  /** 已经放进来的素材：多张的槽可能有多个 */
+  items: ComposerRef[];
+  /** 能不能放多个 */
+  multiple: boolean;
+  /** 放不了 / 放不下的原因；null 表示可以放 */
+  reason: string | null;
+  /** 可以放时的一句说明（数量上限、单个大小） */
+  hint: string | null;
+  /** 空槽里画什么图标：加号是还能加，锁是暂时不开放 */
+  icon: "plus" | "lock";
+};
 
-/** 摆放变化（叠放 ↔ 展开、加号块 ↔ 小圆钮）的过渡：阻尼偏大的弹簧，到位干脆，不来回晃 */
-const LAYOUT_SPRING = { type: "spring", stiffness: 380, damping: 32, mass: 0.9 } as const;
+/** 取第一条成立的原因 */
+const firstReason = (...reasons: Array<string | null>) => reasons.find(Boolean) ?? null;
 
-/** 上传块（没有参考图或展开时）悬停 / 聚焦：摆正并轻微放大 */
-const TILE_ACTIVE = { rotate: 0, scale: 1.06 } as const;
+/** 槽位里素材文件的接受类型 */
+const ACCEPT: Record<RefKind, string> = { image: "image/*", video: "video/*", audio: "audio/*" };
+
+/** 单个素材缩略图的边长（px） */
+const TILE = "size-14";
 
 /**
- * 输入卡片左侧的参考图区：
- * - 没有参考图：一个歪着的上传块，悬停摆正并轻微放大。
- * - 有参考图：上传块缩成压在右下角的小加号；多张参考图叠成一摞。
- * - 鼠标悬停（或键盘聚焦）：这一摞向右一字展开，小加号变回上传块排在最后；
- *   展开的内容浮在输入框文字上方，不会把文字挤开。
- * - 悬停某一张：它的大图从下往上放大弹出，并出现移除按钮。
- * 上传中显示转圈，失败显示重试；超出当前模型上限的标黄；模型不支持参考图时上传块禁用并写明原因。
- * 点上传块选文件；粘贴和拖入由输入卡片处理。
- * @param refs 参考图
- * @param max 当前模型最多几张，0 表示不支持
- * @param modelReady 有没有可用模型：没有时上传块禁用
- * @param onFiles 选了文件
- * @param onRetry 重试某张上传失败的
- * @param onRemove 移除某张
+ * 输入卡片的参考素材槽位：参考图（多张）、首帧、尾帧、参考音频；
+ * 模型开了参考视频时再多一格参考视频（对话里「用作参考」带进来的视频要有地方看得见）。
+ * 能不能放完全由模型能力决定（caps.refs 的 on / max / max_mb），放不下的槽置灰，原因写在槽位下方。
+ * 首帧只在图生视频时生效：网关按 images[0] 当首帧，选中首帧时由输入卡片把生成方式切到 i2v。
+ * 尾帧是预留位，网关还不支持，一律置灰。
+ * 上传中显示转圈，失败显示重试，每张都能单独移除；点空槽选文件，粘贴和拖入仍由输入卡片处理。
+ * @param mode 当前创作模式：首帧、参考音频、参考视频只在视频下可用
+ * @param refs 已经放进输入卡片的参考素材
+ * @param caps 当前模型能力；没有可用模型时为空
+ * @param status 模型清单的加载状态
+ * @param op 当前生成方式：图生视频时图片队列的第一张就是首帧
+ * @param onFiles 往通用槽里加文件（参考图 / 参考音频 / 参考视频）
+ * @param onFirstFrame 选中首帧
+ * @param onRetry 重试上传失败的素材
+ * @param onRemove 移除某个素材
  */
 export function ComposerRefs({
+  mode,
   refs,
   caps,
-  modelReady,
+  status,
+  op,
   onFiles,
+  onFirstFrame,
   onRetry,
   onRemove,
 }: {
+  mode: "image" | "video";
   refs: ComposerRef[];
-  /** 当前模型能力：各种参考素材收不收、最多几个、单个多大 */
   caps: Capabilities | undefined;
-  modelReady: boolean;
+  status: ModelsStatus;
+  op: GenerationOp | undefined;
   onFiles: (files: File[]) => void;
+  onFirstFrame: (file: File) => void;
   onRetry: (id: string) => void;
   onRemove: (id: string) => void;
 }) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  /** 最近一次指针类型：触屏没有悬停，点按后靠焦点展开；鼠标点击产生的焦点不该让它展开 */
-  const lastPointer = useRef<string>("mouse");
-  const isMobile = useIsMobile();
-  const size = isMobile ? SIZE_MOBILE : SIZE_DESKTOP;
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [peekId, setPeekId] = useState<string | null>(null);
-  /** 鼠标在收起状态下停在右下角小加号上：这时点它直接上传，不展开这一摞 */
-  const [onBadge, setOnBadge] = useState(false);
+  const base = useId();
+  const isVideo = mode === "video";
+  const ops = caps?.ops ?? [];
+  const imageMax = refMax(caps, "image");
+  const audioMax = refMax(caps, "audio");
+  const videoMax = refMax(caps, "video");
+  const imageMb = caps?.refs.image.max_mb ?? 0;
+  const audioMb = caps?.refs.audio.max_mb ?? 0;
+  const videoMb = caps?.refs.video.max_mb ?? 0;
 
-  const expanded = refs.length === 0 || ((hovered || focused) && !onBadge);
-  const add = addSlot(refs.length, expanded, size);
-  const peekIndex = peekId ? refs.findIndex((ref) => ref.id === peekId) : -1;
-  const peek = peekIndex >= 0 && expanded ? refs[peekIndex] : null;
+  const images = refs.filter((ref) => ref.kind === "image");
+  const audios = refs.filter((ref) => ref.kind === "audio");
+  const videos = refs.filter((ref) => ref.kind === "video");
+  /** 图生视频时图片队列的第一张就是首帧，其余仍是参考图 */
+  const firstFrame = isVideo && op === "i2v" ? (images[0] ?? null) : null;
+  const references = firstFrame ? images.slice(1) : images;
 
-  /** 模型收的参考素材种类，以及每种的上限（与画布参考卡同一套规则） */
-  const accepted = acceptableRefKinds(caps);
-  const usedOf = (kind: RefKind) => refs.filter((ref) => ref.kind === kind).length;
-  const allFull =
-    accepted.length > 0 && accepted.every((kind) => usedOf(kind) >= refMax(caps, kind));
-  const limitText = accepted
-    .map((kind) => `${KIND_NAME[kind]}最多 ${refMax(caps, kind)} 个`)
-    .join("、");
-  const disabledReason = !modelReady
-    ? "暂无可用模型"
-    : accepted.length === 0
-      ? "当前模型不支持参考素材"
-      : allFull
-        ? `参考素材已满（${limitText}）`
-        : null;
-  /** 每份参考在自己种类里排第几：超出该种类上限的标黄（上限 0 即模型不收，全部标黄） */
-  const rankInKind = (index: number) =>
-    refs.slice(0, index).filter((ref) => ref.kind === refs[index].kind).length;
-  const addActive =
-    disabledReason === null ? (add.tile ? TILE_ACTIVE : { scale: 1.15 }) : undefined;
+  /** 没有可用模型时四种槽位共用的原因 */
+  const noModel =
+    caps === undefined
+      ? status === "error"
+        ? "模型加载失败，点模型按钮重试"
+        : status === "ready"
+          ? "暂无可用模型"
+          : "模型加载中…"
+      : null;
+
+  const slots: Slot[] = [
+    {
+      key: "image",
+      label: "参考图",
+      kind: "image",
+      items: references,
+      multiple: true,
+      reason: firstReason(
+        noModel,
+        !caps?.refs.image.on ? "当前模型不收参考图" : null,
+        references.length >= imageMax ? `参考图已满（最多 ${imageMax} 张）` : null,
+      ),
+      hint: imageMb > 0 ? `最多 ${imageMax} 张 · 单张 ≤ ${imageMb} MB` : `最多 ${imageMax} 张`,
+      icon: "plus",
+    },
+    {
+      key: "first",
+      label: "首帧",
+      kind: "image",
+      items: firstFrame ? [firstFrame] : [],
+      multiple: false,
+      reason: firstReason(
+        noModel,
+        isVideo ? null : "图片生成没有首帧",
+        !caps?.refs.image.on ? "当前模型不收首帧" : null,
+        ops.includes("i2v") ? null : "当前模型不支持图生视频",
+      ),
+      hint: "选中后生成方式切到图生视频",
+      icon: "plus",
+    },
+    {
+      key: "last",
+      label: "尾帧",
+      kind: "image",
+      items: [],
+      multiple: false,
+      reason: "等网关支持",
+      hint: null,
+      icon: "lock",
+    },
+    {
+      key: "audio",
+      label: "参考音频",
+      kind: "audio",
+      items: audios,
+      multiple: true,
+      reason: firstReason(
+        noModel,
+        isVideo ? null : "图片生成不收参考音频",
+        !caps?.refs.audio.on ? "当前模型不收音频" : null,
+        audios.length >= audioMax ? `参考音频已满（最多 ${audioMax} 个）` : null,
+      ),
+      hint: audioMb > 0 ? `最多 ${audioMax} 个 · 单个 ≤ ${audioMb} MB` : `最多 ${audioMax} 个`,
+      icon: "plus",
+    },
+  ];
+
+  /** 模型开了参考视频才多一格：对话里「用作参考」带进来的视频要看得见，否则会被悄悄提交 */
+  if (caps?.refs.video.on) {
+    slots.push({
+      key: "video",
+      label: "参考视频",
+      kind: "video",
+      items: videos,
+      multiple: true,
+      reason: firstReason(
+        noModel,
+        isVideo ? null : "图片生成不收参考视频",
+        videos.length >= videoMax ? `参考视频已满（最多 ${videoMax} 个）` : null,
+      ),
+      hint:
+        videoMb > 0
+          ? `最多 ${videoMax} 个 · 单个 ≤ ${videoMb} MB`
+          : `最多 ${videoMax} 个`,
+      icon: "plus",
+    });
+  }
+
+  /**
+   * 还没选到模型时只留「参考图」一格：四种槽位一起堆着，用户只会猜哪个能用。
+   * 选到模型后按能力决定显示哪几格、哪几格置灰。
+   */
+  const visible = caps === undefined ? slots.filter((slot) => slot.key === "image") : slots;
 
   return (
-    <motion.div
+    <div
       data-slot="composer-refs"
-      className={cn("relative shrink-0", refs.length > 0 && "z-10")}
-      style={{ height: size.h }}
-      initial={false}
-      animate={{ width: collapsedWidth(refs.length, size) }}
-      transition={LAYOUT_SPRING}
-      onPointerDownCapture={(event) => {
-        lastPointer.current = event.pointerType;
-      }}
-      onPointerEnter={(event) => event.pointerType === "mouse" && setHovered(true)}
-      onPointerLeave={(event) => {
-        if (event.pointerType !== "mouse") return;
-        setHovered(false);
-        setPeekId(null);
-      }}
-      onFocus={(event) => {
-        // 键盘聚焦（:focus-visible）和触屏点按才展开；鼠标点上传按钮后焦点留在里面，不算
-        if (lastPointer.current === "touch" || event.target.matches(":focus-visible"))
-          setFocused(true);
-      }}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
-      }}
+      className="flex flex-wrap items-start gap-x-4 gap-y-3"
     >
-      {/* 展开时铺在整行下面的透明区域：盖住各张之间的间隙，鼠标走向最右边的上传块时不会被当成移出 */}
-      <div
-        aria-hidden
-        className="absolute top-0 left-0"
-        style={{
-          width: expandedWidth(refs.length, size),
-          height: size.h,
-          pointerEvents: expanded && refs.length > 0 ? "auto" : "none",
-        }}
-      />
-
-      <AnimatePresence initial={false}>
-        {refs.map((ref, index) => {
-          const slot = refSlot(index, expanded, size);
-          const overLimit = rankInKind(index) >= refMax(caps, ref.kind);
-          const showRemove = expanded && (isMobile || peekId === ref.id || focused);
-          return (
-            <motion.div
-              key={ref.id}
-              tabIndex={0}
-              title={
-                overLimit
-                  ? refMax(caps, ref.kind) > 0
-                    ? `超出当前模型的${KIND_NAME[ref.kind]}参考数量（最多 ${refMax(caps, ref.kind)} 个）`
-                    : `当前模型不支持${KIND_NAME[ref.kind]}参考`
-                  : ref.name
-              }
-              className={cn(
-                "bg-muted focus-visible:ring-ring absolute top-0 left-0 rounded-[10px] shadow-sm ring-1 ring-black/10 outline-none focus-visible:ring-2",
-                overLimit && "ring-2 ring-amber-500",
-              )}
-              style={{ width: size.w, height: size.h, zIndex: slot.z }}
-              initial={{ opacity: 0, scale: 0.8, x: slot.x, y: slot.y, rotate: slot.rotate }}
-              animate={{
-                opacity: slot.opacity,
-                scale: 1,
-                x: slot.x,
-                y: slot.y,
-                rotate: slot.rotate,
-              }}
-              exit={{ opacity: 0, scale: 0.8 }}
-              transition={LAYOUT_SPRING}
-              onPointerEnter={(event) => event.pointerType === "mouse" && setPeekId(ref.id)}
-              onPointerLeave={(event) => event.pointerType === "mouse" && setPeekId(null)}
+      {visible.map((slot) => {
+        const labelId = `${base}-${slot.key}-label`;
+        const reasonId = `${base}-${slot.key}-reason`;
+        /** 单张的槽已经有内容时不再画加号；多张的槽画不下时加号置灰 */
+        const showAdd = slot.multiple || slot.items.length === 0;
+        return (
+          <div key={slot.key} data-slot={`composer-slot-${slot.key}`} className="grid min-w-0 gap-2">
+            <div
+              role="group"
+              aria-labelledby={labelId}
+              className="flex flex-wrap items-center gap-2"
             >
-              <RefMedia item={ref} />
-              {ref.status === "uploading" && (
-                <span className="absolute inset-0 grid place-items-center rounded-[10px] bg-black/40 text-white">
-                  <Loader2 className="size-4 animate-spin" />
-                </span>
+              {slot.items.map((item) => (
+                <RefTile key={item.id} item={item} onRetry={onRetry} onRemove={onRemove} />
+              ))}
+              {showAdd && (
+                <AddTile
+                  label={slot.label}
+                  accept={ACCEPT[slot.kind]}
+                  multiple={slot.multiple}
+                  reason={slot.reason}
+                  reasonId={reasonId}
+                  icon={slot.icon}
+                  onPick={
+                    slot.key === "first"
+                      ? (files) => files[0] && onFirstFrame(files[0])
+                      : onFiles
+                  }
+                />
               )}
-              {ref.status === "error" && (
-                <button
-                  type="button"
-                  onClick={() => onRetry(ref.id)}
-                  className="absolute inset-0 grid place-items-center rounded-[10px] bg-black/55 text-[11px] text-white"
-                >
-                  <span className="grid justify-items-center gap-0.5">
-                    <RotateCw className="size-3.5" />
-                    重试
-                  </span>
-                </button>
-              )}
-              {showRemove && (
-                <button
-                  type="button"
-                  aria-label={`移除 ${ref.name}`}
-                  onClick={() => onRemove(ref.id)}
-                  className="bg-foreground text-background absolute -top-1.5 -left-1.5 grid size-5 place-items-center rounded-full"
-                >
-                  <X className="size-3" />
-                </button>
-              )}
-            </motion.div>
-          );
-        })}
-      </AnimatePresence>
+            </div>
+            <div className="grid gap-0.5">
+              <span id={labelId} className="text-xs font-medium">
+                {slot.label}
+              </span>
+              <span
+                id={reasonId}
+                className={cn(
+                  "max-w-36 text-xs leading-4",
+                  slot.reason ? "text-muted-foreground" : "text-muted-foreground/70",
+                )}
+              >
+                {slot.reason ?? slot.hint}
+              </span>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
-      <motion.button
+/**
+ * 一个空槽：虚线方块，点开选文件；放不了时置灰，原因由 aria-describedby 指到槽位下方那行字。
+ * @param label 槽位名，用在无障碍名字里
+ * @param accept 接受的文件类型
+ * @param multiple 能不能一次选多个
+ * @param reason 放不了的原因；null 表示能放
+ * @param reasonId 原因那行字的 id
+ * @param icon 空槽里的图标
+ * @param onPick 选好文件
+ */
+function AddTile({
+  label,
+  accept,
+  multiple,
+  reason,
+  reasonId,
+  icon,
+  onPick,
+}: {
+  label: string;
+  accept: string;
+  multiple: boolean;
+  reason: string | null;
+  reasonId: string;
+  icon: "plus" | "lock";
+  onPick: (files: File[]) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const disabled = reason !== null;
+  return (
+    <>
+      <button
         type="button"
-        disabled={disabledReason !== null}
-        aria-label="上传参考图"
-        title={disabledReason ?? `上传参考素材（${limitText}），也可以直接粘贴或拖入`}
+        disabled={disabled}
+        aria-label={`添加${label}`}
+        aria-describedby={disabled ? reasonId : undefined}
+        title={reason ?? `添加${label}`}
         onClick={() => inputRef.current?.click()}
         className={cn(
-          "focus-visible:ring-ring/50 absolute top-0 left-0 grid place-items-center border-dashed outline-none transition-colors duration-200 focus-visible:ring-3 disabled:cursor-not-allowed disabled:opacity-60",
-          add.tile
-            ? "bg-muted text-muted-foreground border-foreground/20 hover:text-foreground"
-            : "bg-foreground/80 text-background ring-card border-transparent ring-2",
+          TILE,
+          "focus-visible:ring-ring/50 grid shrink-0 place-items-center rounded-xl border border-dashed outline-none transition-colors duration-150 focus-visible:ring-3",
+          disabled
+            ? "border-border/70 text-muted-foreground/50 cursor-not-allowed"
+            : "border-foreground/20 text-muted-foreground hover:border-foreground/35 hover:text-foreground hover:bg-muted/60 cursor-pointer",
         )}
-        style={{ zIndex: 20 }}
-        initial={false}
-        animate={{
-          x: add.x,
-          y: add.y,
-          width: add.w,
-          height: add.h,
-          borderRadius: add.radius,
-          rotate: add.rotate,
-          borderWidth: add.tile ? 1 : 0,
-        }}
-        onPointerEnter={(event) => {
-          // 收起时指到小加号上不展开；已经展开（从缩略图移过来）时它是整块上传块，保持展开
-          if (event.pointerType === "mouse" && !expanded) setOnBadge(true);
-        }}
-        onPointerLeave={() => setOnBadge(false)}
-        whileHover={addActive}
-        whileFocus={addActive}
-        whileTap={disabledReason === null ? { scale: 0.95 } : undefined}
-        transition={LAYOUT_SPRING}
       >
-        <Plus className={"size-4.5"} />
-      </motion.button>
-
-      <AnimatePresence>
-        {peek?.url && canPeek({ kind: peek.kind, src: peek.url }) && (
-          <RefPeekCard
-            key={peek.id}
-            kind={peek.kind === "video" ? "video" : "image"}
-            src={peek.url}
-            alt={`${peek.name} 的大图`}
-            className="absolute z-30"
-            style={{ left: refSlot(peekIndex, true, size).x, bottom: size.h + 14 }}
-          />
+        {icon === "lock" ? (
+          <Lock className="size-4" aria-hidden />
+        ) : (
+          <Plus className="size-4.5" aria-hidden />
         )}
-      </AnimatePresence>
-
+      </button>
       <input
         ref={inputRef}
         type="file"
-        accept={accepted.map((kind) => `${kind}/*`).join(",")}
-        multiple
+        accept={accept}
+        multiple={multiple}
         className="sr-only"
         tabIndex={-1}
         aria-hidden
         onChange={(event) => {
           const files = Array.from(event.target.files ?? []);
           event.target.value = "";
-          setOnBadge(false);
-          // 选完文件立刻收起：此时鼠标可能还停在这块区域上，不会再触发「移出」
-          setHovered(false);
-          setFocused(false);
-          setPeekId(null);
-          if (files.length > 0) onFiles(files);
+          if (files.length > 0) onPick(files);
         }}
       />
-    </motion.div>
+    </>
   );
 }
 
-/** 一份参考素材的缩略内容：图片画图，视频取首帧并叠播放标，音频是音符加文件名 */
+/**
+ * 一张已放好的素材：图片画缩略图，视频取首帧叠播放标，音频是音符；
+ * 上传中转圈，失败盖一层「重试」，右上角随时可以移除。
+ * @param item 素材
+ * @param onRetry 重试上传
+ * @param onRemove 移除
+ */
+function RefTile({
+  item,
+  onRetry,
+  onRemove,
+}: {
+  item: ComposerRef;
+  onRetry: (id: string) => void;
+  onRemove: (id: string) => void;
+}) {
+  return (
+    <div className={cn("relative shrink-0", TILE)} title={item.name}>
+      <div className="bg-muted ring-foreground/10 size-full overflow-hidden rounded-xl ring-1">
+        <RefMedia item={item} />
+      </div>
+      {item.status === "uploading" && (
+        <span className="absolute inset-0 grid place-items-center rounded-xl bg-black/45 text-white">
+          <Loader2 className="size-4 animate-spin" aria-label="上传中" />
+        </span>
+      )}
+      {item.status === "error" && (
+        <button
+          type="button"
+          aria-label={`重试上传 ${item.name}`}
+          onClick={() => onRetry(item.id)}
+          className="focus-visible:ring-ring/50 absolute inset-0 grid place-items-center rounded-xl bg-black/55 text-white outline-none focus-visible:ring-3"
+        >
+          <span className="grid justify-items-center gap-0.5 text-xs">
+            <RotateCw className="size-3.5" aria-hidden />
+            重试
+          </span>
+        </button>
+      )}
+      <button
+        type="button"
+        aria-label={`移除 ${item.name}`}
+        onClick={() => onRemove(item.id)}
+        className="bg-foreground text-background focus-visible:ring-ring/50 absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full outline-none focus-visible:ring-3"
+      >
+        <X className="size-3" aria-hidden />
+      </button>
+    </div>
+  );
+}
+
+/** 一份素材的缩略内容：图片画图，视频取首帧并叠播放标，音频是音符（文件名放在 title 里） */
 function RefMedia({ item }: { item: ComposerRef }) {
   if (item.kind === "audio") {
     return (
-      <span className="text-muted-foreground grid size-full place-items-center gap-0.5 rounded-[10px] px-1 text-center">
-        <Music className="size-4" />
-        <span className="line-clamp-2 text-[10px] leading-tight break-all">{item.name}</span>
+      <span className="text-muted-foreground grid size-full place-items-center rounded-xl">
+        <Music className="size-5" aria-hidden />
+        <span className="sr-only">{item.name}</span>
       </span>
     );
   }
@@ -294,10 +384,10 @@ function RefMedia({ item }: { item: ComposerRef }) {
           muted
           preload="metadata"
           playsInline
-          className="size-full rounded-[10px] object-cover"
+          className="size-full rounded-xl object-cover"
         />
         <span className="absolute inset-0 m-auto grid size-6 place-items-center rounded-full bg-black/50 text-white">
-          <Play className="size-3 fill-current" />
+          <Play className="size-3 fill-current" aria-hidden />
         </span>
       </>
     );
@@ -307,7 +397,7 @@ function RefMedia({ item }: { item: ComposerRef }) {
       src={item.url}
       alt={item.name}
       draggable={false}
-      className="size-full rounded-[10px] object-cover"
+      className="size-full rounded-xl object-cover"
     />
   );
 }

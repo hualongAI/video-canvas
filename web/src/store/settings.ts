@@ -60,7 +60,8 @@ export const GRID_SIZE = 20;
 const DEFAULT_SETTINGS: Settings = {
   background: "dots",
   wheelMode: "pan",
-  theme: "dark",
+  /** 没选过的用户跟随系统：工作台是浅色面板，默认锁死深色反而和主站对不上 */
+  theme: "system",
   showHints: true,
   defaultModels: {},
   customModels: [],

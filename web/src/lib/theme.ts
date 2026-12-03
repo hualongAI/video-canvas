@@ -3,7 +3,8 @@ export type ThemeSetting = "system" | "light" | "dark";
 
 const query = window.matchMedia("(prefers-color-scheme: dark)");
 
-let current: ThemeSetting = "dark";
+/** 还没读到存档前按「跟随系统」算：默认值也是 system，别先锁成深色再被存档改回来 */
+let current: ThemeSetting = "system";
 
 function sync() {
   const dark = current === "system" ? query.matches : current === "dark";
