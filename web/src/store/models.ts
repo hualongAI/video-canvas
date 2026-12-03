@@ -9,6 +9,8 @@ import {
   useHualongCredentialsStore,
 } from "@/store/credentials";
 import { currentSessionScope } from "@/utils/storage/user-id";
+import { ApiError } from "@/utils/requests/request";
+import { useBillingStore } from "@/store/billing";
 
 export type ModelsEntry = {
   status: "idle" | "loading" | "ready" | "error";
@@ -24,6 +26,16 @@ export const MODELS_TTL = 5 * 60 * 1000;
 type ModelsState = {
   /** 按模型类型缓存的清单 */
   byKind: Record<string, ModelsEntry>;
+  /** 已被主站确认失效的凭据；不会把临时网络错误标成失效 */
+  invalidCredentials: Record<string, true>;
+  /** 静默预加载指定用途；同一失败不会在后台反复重试 */
+  preloadUsage: (usage: CredentialUsage) => Promise<boolean>;
+  /** 只读校验一把已存凭据；显式选择可强制校验并保留错误提示 */
+  checkCredentialValidity: (
+    usage: CredentialUsage,
+    credentialId: string,
+    options?: { silent?: boolean; force?: boolean },
+  ) => Promise<boolean>;
   /** 加载某种类的模型清单；缓存新鲜时不发请求，force 强制刷新 */
   load: (kind: string, force?: boolean) => Promise<void>;
   /** 强制刷新已经加载过的全部模型类型；返回是否全部成功，切换计费 Key 后使用 */
@@ -41,6 +53,8 @@ type ModelsState = {
 };
 
 type InflightEntry = {
+  /** 后台请求可由用户主动重试取代 */
+  silent: boolean;
   /** 请求所属的缓存代际 */
   generation: number;
   /** 当前代际下该类型的请求 */
@@ -51,6 +65,11 @@ const inflight = new Map<string, InflightEntry>();
 const generations = new Map<string, number>();
 const activeScopes = new Map<string, string>();
 const activeCredentialIds = new Map<string, string | null>();
+const failedLoads = new Map<string, number>();
+const credentialChecks = new Map<string, { checkedAt: number; valid: boolean }>();
+const pendingCredentialChecks = new Map<string, { promise: Promise<boolean>; silent: boolean }>();
+const credentialCheckVersions = new Map<string, number>();
+let credentialCheckGeneration = 0;
 
 /** 凭据用途对应后端模型类型 */
 export const modelKindForUsage = (usage: CredentialUsage) =>
@@ -83,11 +102,22 @@ const scopeOf = (kind: string, credentialId: string | null, sessionKey = current
   `${sessionKey}:${kind}:${credentialId ?? "default"}`;
 
 export const useModelsStore = create<ModelsState>((set, get) => {
+  const markCredential = (id: string, invalid: boolean) => {
+    set((state) => {
+      if (!!state.invalidCredentials[id] === invalid) return state;
+      const invalidCredentials = { ...state.invalidCredentials };
+      if (invalid) invalidCredentials[id] = true;
+      else delete invalidCredentials[id];
+      return { invalidCredentials };
+    });
+  };
+
   const startLoad = (
     kind: string,
     force: boolean,
     replaceOnError: boolean,
     credentialOverride?: string | null,
+    silent = false,
   ): Promise<boolean> => {
     const usage = usageForModelKind(kind);
     const credentialId =
@@ -97,6 +127,19 @@ export const useModelsStore = create<ModelsState>((set, get) => {
           ? (useHualongCredentialsStore.getState().view?.defaults[usage] ?? null)
           : null;
     const requestSessionKey = currentSessionScope();
+    const billing = useBillingStore.getState();
+    const credentials = useHualongCredentialsStore.getState();
+    if (
+      usage &&
+      billing.hualongBillingEnabled &&
+      (credentials.status !== "ready" ||
+        credentials.sessionKey !== requestSessionKey ||
+        !credentials.view)
+    ) {
+      // During login or a session switch, wait until the current account's Key list is known.
+      // Sending /models without that context can turn a cold-start race into a false 409.
+      return Promise.resolve(false);
+    }
     const scope = scopeOf(kind, credentialId, requestSessionKey);
     if (usage) activeCredentialIds.set(kind, credentialId);
     const scopeChanged = (activeScopes.get(kind) ?? scope) !== scope;
@@ -105,11 +148,31 @@ export const useModelsStore = create<ModelsState>((set, get) => {
       inflight.delete(kind);
     }
     activeScopes.set(kind, scope);
+    if (usage && billing.hualongBillingEnabled && !credentialId) {
+      // No default Key is a configuration state, not a model-loading failure. Clear any
+      // models from an older Key and avoid querying the backend with an empty credential.
+      generations.set(kind, generationOf(kind) + 1);
+      inflight.delete(kind);
+      failedLoads.delete(scope);
+      set({
+        byKind: {
+          ...get().byKind,
+          [kind]: { status: "ready", models: [], loadedAt: Date.now() },
+        },
+      });
+      return Promise.resolve(true);
+    }
     const current = get().byKind[kind] ?? EMPTY;
     const fresh = current.status === "ready" && Date.now() - current.loadedAt < MODELS_TTL;
     if (!force && !scopeChanged && fresh) return Promise.resolve(true);
+    const failedAt = failedLoads.get(scope);
+    if (!force && failedAt !== undefined && Date.now() - failedAt < MODELS_TTL)
+      return Promise.resolve(false);
     const pending = inflight.get(kind);
-    if (pending?.generation === generationOf(kind)) return pending.promise;
+    if (pending?.generation === generationOf(kind)) {
+      if (!pending.silent || silent) return pending.promise;
+      generations.set(kind, generationOf(kind) + 1);
+    }
 
     // 已有清单时后台刷新不切回 loading，免得节点闪一下「加载中」
     if (replaceOnError || scopeChanged || current.status !== "ready") {
@@ -121,24 +184,28 @@ export const useModelsStore = create<ModelsState>((set, get) => {
       });
     }
     const requestGeneration = generationOf(kind);
-    const entry = { generation: requestGeneration, promise: Promise.resolve(false) };
+    const entry = { generation: requestGeneration, promise: Promise.resolve(false), silent };
     const currentRequestIsActive = () =>
       requestGeneration === generationOf(kind) &&
       activeScopes.get(kind) === scope &&
       requestSessionKey === currentSessionScope();
-    const task = getModels(kind, credentialId ?? undefined)
-      .then((models) =>
-        currentRequestIsActive()
-          ? set({
-              byKind: {
-                ...get().byKind,
-                [kind]: { status: "ready", models, loadedAt: Date.now() },
-              },
-            })
-          : undefined,
-      )
-      .catch(() => {
+    const task = getModels(kind, credentialId ?? undefined, silent ? { silent: true } : undefined)
+      .then((models) => {
         if (!currentRequestIsActive()) return;
+        failedLoads.delete(scope);
+        if (credentialId) markCredential(credentialId, false);
+        set({
+          byKind: {
+            ...get().byKind,
+            [kind]: { status: "ready", models, loadedAt: Date.now() },
+          },
+        });
+      })
+      .catch((error: unknown) => {
+        if (!currentRequestIsActive()) return;
+        failedLoads.set(scope, Date.now());
+        if (credentialId && error instanceof ApiError && error.code === 53011)
+          markCredential(credentialId, true);
         const latest = get().byKind[kind] ?? EMPTY;
         // 同 Key 的后台刷新失败保留旧清单；切换 Key 的替换刷新失败必须清空，
         // 否则旧 Key 有权限的模型会继续显示。
@@ -164,8 +231,64 @@ export const useModelsStore = create<ModelsState>((set, get) => {
 
   return {
     byKind: {},
+    invalidCredentials: {},
 
-    load: (kind, force = false) => startLoad(kind, force, false).then(() => undefined),
+    preloadUsage: (usage) => {
+      const view = useHualongCredentialsStore.getState().view;
+      const kind = modelKindForUsage(usage);
+      if (useBillingStore.getState().hualongBillingEnabled && view && !view.defaults[usage]) {
+        set((state) => ({
+          byKind: {
+            ...state.byKind,
+            [kind]: { status: "ready", models: [], loadedAt: Date.now() },
+          },
+        }));
+        return Promise.resolve(true);
+      }
+      return startLoad(kind, false, true, undefined, true);
+    },
+
+    checkCredentialValidity: (usage, credentialId, options = {}) => {
+      const session = currentSessionScope();
+      const scope = `${session}:${credentialId}`;
+      const generation = credentialCheckGeneration;
+      const cached = credentialChecks.get(scope);
+      if (!options.force && cached && Date.now() - cached.checkedAt < MODELS_TTL)
+        return Promise.resolve(cached.valid);
+      const pending = pendingCredentialChecks.get(scope);
+      const silent = options.silent ?? true;
+      if (pending && (!pending.silent || silent)) return pending.promise;
+      const version = (credentialCheckVersions.get(scope) ?? 0) + 1;
+      credentialCheckVersions.set(scope, version);
+      const active = () =>
+        generation === credentialCheckGeneration &&
+        session === currentSessionScope() &&
+        credentialCheckVersions.get(scope) === version;
+      const task = getModels(modelKindForUsage(usage), credentialId, {
+        silent,
+      })
+        .then(() => {
+          if (!active()) return false;
+          markCredential(credentialId, false);
+          credentialChecks.set(scope, { checkedAt: Date.now(), valid: true });
+          return true;
+        })
+        .catch((error: unknown) => {
+          if (!active()) return false;
+          if (error instanceof ApiError && error.code === 53011) markCredential(credentialId, true);
+          credentialChecks.set(scope, { checkedAt: Date.now(), valid: false });
+          return false;
+        })
+        .finally(() => {
+          if (pendingCredentialChecks.get(scope)?.promise === task)
+            pendingCredentialChecks.delete(scope);
+        });
+      pendingCredentialChecks.set(scope, { promise: task, silent });
+      return task;
+    },
+
+    load: (kind, force = false) =>
+      startLoad(kind, force, false, undefined, !force).then(() => undefined),
 
     reloadAll: () => {
       const kinds = Object.keys(get().byKind);
@@ -209,7 +332,25 @@ export const useModelsStore = create<ModelsState>((set, get) => {
       const credentialId = useHualongCredentialsStore.getState().view?.defaults[usage] ?? null;
       return get().replaceUsageCredential(usage, credentialId);
     },
-    reloadKind: (kind) => startLoad(kind, true, true),
+    reloadKind: (kind) => {
+      const billing = useBillingStore.getState();
+      const usage = usageForModelKind(kind);
+      if (usage && billing.hualongBillingEnabled) {
+        const credentials = useHualongCredentialsStore.getState();
+        if (
+          billing.configStatus !== "ready" ||
+          credentials.status !== "ready" ||
+          credentials.sessionKey !== currentSessionScope() ||
+          !credentials.view
+        ) {
+          return Promise.resolve(false);
+        }
+        const credentialId = credentials.view.defaults[usage];
+        if (!credentialId) return startLoad(kind, true, true);
+        if (get().invalidCredentials[credentialId]) return Promise.resolve(false);
+      }
+      return startLoad(kind, true, true);
+    },
     credentialForKind: (kind) => {
       if (activeCredentialIds.has(kind)) return activeCredentialIds.get(kind) ?? null;
       const usage = usageForModelKind(kind);
@@ -222,7 +363,12 @@ export const useModelsStore = create<ModelsState>((set, get) => {
       inflight.clear();
       activeScopes.clear();
       activeCredentialIds.clear();
-      set({ byKind: {} });
+      failedLoads.clear();
+      credentialChecks.clear();
+      pendingCredentialChecks.clear();
+      credentialCheckVersions.clear();
+      credentialCheckGeneration += 1;
+      set({ byKind: {}, invalidCredentials: {} });
     },
   };
 });

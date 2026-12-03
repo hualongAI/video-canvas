@@ -45,7 +45,7 @@ import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/store";
 import { openPaymentStore } from "@/components/payment/payment-dialog";
 import { Button } from "@/components/ui/button";
-import { useBillingStore } from "@/store/billing";
+import { useBillingStore, type HualongBalanceErrorKind } from "@/store/billing";
 import { useCreditsStore } from "@/store/credits";
 import { useHasPendingOrder, usePaymentEnabled } from "@/store/payment";
 import { useMeStore } from "@/store/me";
@@ -263,9 +263,11 @@ function HualongBalanceMenu() {
               </Button>
             )}
             {bound && status === "error" && (
-              <Button variant="outline" size="sm" onClick={() => void logout()}>
-                重新用华龙账号登录
-              </Button>
+              <HualongBalanceErrorActions
+                kind={errorKind}
+                onManageKeys={() => navigate("/profile?tab=keys")}
+                onRelogin={() => void logout()}
+              />
             )}
             {siteUrl && (
               <Button
@@ -307,6 +309,38 @@ function HualongBalanceMenu() {
       )}
     </>
   );
+}
+
+/**
+ * 华龙余额错误在弹层中的恢复动作。
+ * @param kind 余额错误分类
+ * @param onManageKeys 打开统一 Key 管理页
+ * @param onRelogin 退出当前会话并重新登录
+ */
+export function HualongBalanceErrorActions({
+  kind,
+  onManageKeys,
+  onRelogin,
+}: {
+  kind: HualongBalanceErrorKind | null;
+  onManageKeys: () => void;
+  onRelogin: () => void;
+}) {
+  if (kind === "revoked") {
+    return (
+      <Button variant="outline" size="sm" onClick={onManageKeys}>
+        管理 Key
+      </Button>
+    );
+  }
+  if (kind === "missing") {
+    return (
+      <Button variant="outline" size="sm" onClick={onRelogin}>
+        重新用华龙账号登录
+      </Button>
+    );
+  }
+  return null;
 }
 
 /**

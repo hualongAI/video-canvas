@@ -3,10 +3,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import type {
   CreditsFaceView as CreditsFaceViewComponent,
+  HualongBalanceErrorActions as HualongBalanceErrorActionsComponent,
   HualongBalanceFaceView as HualongBalanceFaceViewComponent,
 } from "@/pages/canvas/chrome/top-right-bar";
 
 let CreditsFaceView: typeof CreditsFaceViewComponent;
+let HualongBalanceErrorActions: typeof HualongBalanceErrorActionsComponent;
 let HualongBalanceFaceView: typeof HualongBalanceFaceViewComponent;
 
 const savedWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -28,7 +30,7 @@ beforeAll(async () => {
     configurable: true,
     value: browserTarget,
   });
-  ({ CreditsFaceView, HualongBalanceFaceView } =
+  ({ CreditsFaceView, HualongBalanceErrorActions, HualongBalanceFaceView } =
     await import("@/pages/canvas/chrome/top-right-bar"));
 });
 
@@ -54,5 +56,27 @@ describe("右上角计费入口", () => {
     expect(out).toContain("$12.34");
     expect(out).not.toContain("✦");
     expect(out).not.toContain(">50<");
+  });
+
+  test("失效 Key 只提供 Key 管理，未绑定时只提供重新登录", () => {
+    const revoked = renderToStaticMarkup(
+      <HualongBalanceErrorActions
+        kind="revoked"
+        onManageKeys={() => undefined}
+        onRelogin={() => undefined}
+      />,
+    );
+    const missing = renderToStaticMarkup(
+      <HualongBalanceErrorActions
+        kind="missing"
+        onManageKeys={() => undefined}
+        onRelogin={() => undefined}
+      />,
+    );
+
+    expect(revoked).toContain("管理 Key");
+    expect(revoked).not.toContain("重新用华龙账号登录");
+    expect(missing).toContain("重新用华龙账号登录");
+    expect(missing).not.toContain("管理 Key");
   });
 });

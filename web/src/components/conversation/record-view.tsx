@@ -23,7 +23,6 @@ import { ConfirmDialog } from "@/components/admin-ui/confirm-dialog";
 import { MediaLightbox, type LightboxTarget } from "@/components/canvas/media-lightbox";
 import { PreviewDialog } from "@/components/conversation/preview-dialog";
 import { ResultCell, type CellPreviewTarget } from "@/components/conversation/result-cell";
-import { SoonTip } from "@/components/home/soon";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -33,6 +32,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { MODE_NAME } from "@/constants/creation";
 import { isModelOffline, useRecordActions, useRecordTasks } from "@/hooks/use-record-actions";
+import { useSendToCanvas } from "@/hooks/use-send-to-canvas";
 import { useRemoteModels } from "@/hooks/use-models";
 import { TAP } from "@/lib/motion";
 import { cn } from "@/lib/utils";
@@ -42,6 +42,7 @@ import { downloadMedia } from "@/utils/canvas/download";
 import { recordActive, recordCredits } from "@/utils/conversation/cell";
 import { recordPreviewItems } from "@/utils/conversation/preview-items";
 import { restoreComposer } from "@/utils/conversation/restore";
+import { hasSendableOutputs } from "@/utils/conversation/to-canvas";
 import { isCancelableTask } from "@/utils/tasks/status";
 import { useAssetUrls } from "@/hooks/use-asset-urls";
 import { paramSummary } from "@/utils/tasks/capabilities";
@@ -118,7 +119,7 @@ const LONG_PROMPT = 140;
 /**
  * 对话里的一条生成记录：参考图数量 + 「模式 | 模型 | 参数 | 积分」，提示词，结果格子，操作。
  * 操作：重新编辑（填回输入卡片）、再次生成（用同一份快照新提交一条）、取消进行中的任务、
- * 更多（复制提示词、下载全部、发到画布、删除）。发到画布要等阶段 2，先禁用。
+ * 更多（复制提示词、下载全部、发到画布、删除）。发到画布会把成功的结果放进一张新画布。
  * @param record 记录
  * @param conversationId 所在对话 ID
  * @param onUseAsRef 把某个结果用作参考图
@@ -135,6 +136,7 @@ export function RecordView({
   const tasks = useRecordTasks(record);
   const { models, status } = useRemoteModels(record.kind);
   const actions = useRecordActions(conversationId);
+  const sendToCanvas = useSendToCanvas();
   /** 图片、视频的灯箱目标；null 表示关着 */
   const [lightbox, setLightbox] = useState<LightboxTarget | null>(null);
   /** 音频没有画面，放不进灯箱，仍用播放弹窗 */
@@ -156,6 +158,7 @@ export function RecordView({
   const succeeded = tasks.flatMap((task) =>
     task.status === "succeeded" ? (task.outputs ?? []) : [],
   );
+  const canSendToCanvas = hasSendableOutputs(tasks);
   const previewItems = recordPreviewItems(record, tasks);
   const openPreview = ({ id, output, origin }: CellPreviewTarget) => {
     if (output.media_type === "audio") setAudioPreview(output);
@@ -301,12 +304,16 @@ export function RecordView({
               <Download />
               下载全部
             </DropdownMenuItem>
-            <SoonTip side="right" className="block cursor-not-allowed">
-              <DropdownMenuItem disabled>
-                <Workflow />
-                发到画布
-              </DropdownMenuItem>
-            </SoonTip>
+            <DropdownMenuItem
+              disabled={!canSendToCanvas || sendToCanvas.busy}
+              title={canSendToCanvas ? "把成功的结果放进一张新画布" : "没有可发送的生成结果"}
+              onClick={() => {
+                if (canSendToCanvas) void sendToCanvas.send(record);
+              }}
+            >
+              {sendToCanvas.busy ? <Loader2 className="animate-spin" /> : <Workflow />}
+              发到画布
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem variant="destructive" onClick={() => setConfirmDelete(true)}>
               <Trash2 />

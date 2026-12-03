@@ -14,9 +14,11 @@ import type { ModelInfo } from "@/api/model/type";
 import type { ModelMenu as DramaModelMenuType } from "@/components/drama/video-model-menu";
 import type { AgentModelPicker as AgentModelPickerType } from "@/components/drama/agent-model-picker";
 import type { ModelMenu as HomeModelMenuType } from "@/components/home/composer-model";
+import type { useBillingStore as UseBillingStore } from "@/store/billing";
 import type { useHualongCredentialsStore as UseHualongCredentialsStore } from "@/store/credentials";
 import type { useModelsStore as UseModelsStore } from "@/store/models";
 import service from "@/utils/requests/service";
+import { currentSessionScope } from "@/utils/storage/user-id";
 
 import { installDom, type DomEnv } from "../helpers/dom";
 
@@ -43,6 +45,7 @@ describe("模型选择器打开时刷新", () => {
   let AgentModelPicker: typeof AgentModelPickerType;
   let HomeModelMenu: typeof HomeModelMenuType;
   let useState: typeof UseState;
+  let useBillingStore: typeof UseBillingStore;
   let useModelsStore: typeof UseModelsStore;
   let useHualongCredentialsStore: typeof UseHualongCredentialsStore;
   let get: ReturnType<typeof spyOn>;
@@ -53,14 +56,17 @@ describe("模型选择器打开时刷新", () => {
     ({ ModelMenu: DramaModelMenu } = await import("@/components/drama/video-model-menu"));
     ({ AgentModelPicker } = await import("@/components/drama/agent-model-picker"));
     ({ ModelMenu: HomeModelMenu } = await import("@/components/home/composer-model"));
+    ({ useBillingStore } = await import("@/store/billing"));
     ({ useModelsStore } = await import("@/store/models"));
     ({ useHualongCredentialsStore } = await import("@/store/credentials"));
   });
 
   beforeEach(() => {
+    useBillingStore.setState({ configStatus: "ready", hualongBillingEnabled: true });
     useModelsStore.getState().clear();
     useHualongCredentialsStore.setState({
       status: "ready",
+      sessionKey: currentSessionScope(),
       view: {
         credentials: [
           {
@@ -94,6 +100,7 @@ describe("模型选择器打开时刷新", () => {
     get.mockRestore();
     useModelsStore.getState().clear();
     useHualongCredentialsStore.setState({ view: null, status: "idle" });
+    useBillingStore.setState({ configStatus: "idle", hualongBillingEnabled: false });
   });
 
   afterAll(() => env.restore());
@@ -167,6 +174,55 @@ describe("模型选择器打开时刷新", () => {
     await env.click(trigger);
     await env.flush();
     expect(get).toHaveBeenCalledTimes(3);
+    await view.unmount();
+  });
+
+  test("计费配置和当前账号 Key 加载完成前不请求模型", async () => {
+    useBillingStore.setState({ configStatus: "loading", hualongBillingEnabled: true });
+    useHualongCredentialsStore.setState({ view: null, status: "loading", sessionKey: null });
+
+    const view = await env.mount(
+      createElement(AgentModelPicker, {
+        value: "",
+        onChange: () => {},
+      }),
+    );
+    await env.flush();
+
+    expect(get).not.toHaveBeenCalled();
+
+    await env.act(async () => {
+      useBillingStore.setState({ configStatus: "ready", hualongBillingEnabled: true });
+      useHualongCredentialsStore.setState({
+        status: "ready",
+        sessionKey: currentSessionScope(),
+        view: {
+          credentials: [
+            {
+              id: "text-key",
+              name: "文字",
+              maskedKey: "sk-****text",
+              groupIds: ["1"],
+              groupNames: ["文字"],
+              usages: ["text"],
+              defaultFor: ["text"],
+            },
+          ],
+          defaults: { image: null, video: null, text: "text-key" },
+        },
+      });
+    });
+    await env.flush();
+
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith(
+      "/models",
+      {
+        kind: "agent",
+        credential_id: "text-key",
+      },
+      { silent: true },
+    );
     await view.unmount();
   });
 

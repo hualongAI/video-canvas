@@ -52,4 +52,44 @@ describe("个人中心华龙计费卡", () => {
     expect(html).toContain('href="/profile?tab=keys"');
     expect(html).not.toContain("更换 Key");
   });
+
+  test("余额读取遇到失效 Key 时保留 Key 管理入口，不再建议退出登录", () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <HualongBillingCard
+          state={{
+            enabled: true,
+            bound: true,
+            siteUrl: "https://hualong.example",
+            balance: null,
+            balanceStatus: "error",
+            error: "华龙密钥已失效，请重新用华龙账号登录",
+          }}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(html).toContain('href="/profile?tab=keys"');
+    expect(html).toContain("管理 Key");
+    expect(html).not.toContain(">重新用华龙账号登录</button>");
+  });
+
+  test("未绑定华龙账号的错误仍保留重新登录动作", () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <HualongBillingCard
+          state={{
+            enabled: true,
+            bound: true,
+            siteUrl: "https://hualong.example",
+            balance: null,
+            balanceStatus: "error",
+            error: "当前画布账号尚未绑定华龙账号",
+          }}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(html).toContain(">重新用华龙账号登录</button>");
+  });
 });

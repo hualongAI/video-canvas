@@ -95,7 +95,9 @@ export function ModelMenu({
         {status === "idle" || status === "loading" ? (
           <div className="text-muted-foreground px-2.5 py-3 text-sm">正在刷新可用模型…</div>
         ) : status === "error" ? (
-          <div className="text-destructive px-2.5 py-3 text-sm">模型加载失败，请重新打开重试</div>
+          <div className="text-destructive px-2.5 py-3 text-sm">
+            模型清单暂时不可用。请检查生成栏的 Key 状态，或稍后重试。
+          </div>
         ) : models.length === 0 ? (
           <div className="text-muted-foreground px-2.5 py-3 text-sm">
             {unavailableLabel ?? "暂无可用模型"}

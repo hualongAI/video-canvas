@@ -184,11 +184,6 @@ export function TaskPromptPanel({
     REF_KEYS.some((ref) => manualRefs(vm.params, ref.key).length > 0);
   const { modelsStatus, reloadModels } = vm;
 
-  // 上次清单没拉下来的话，选中节点时顺手再试一次
-  useEffect(() => {
-    if (modelsStatus === "error") void reloadModels();
-  }, [modelsStatus, reloadModels]);
-
   const modelLabel = vm.offline
     ? "模型已下线"
     : modelsStatus === "error"

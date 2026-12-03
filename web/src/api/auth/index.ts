@@ -62,10 +62,15 @@ export type RegisterResponse = LoginResponse;
  * @param raw 后端原始登录配置
  * @returns 补齐缺省值后的登录配置
  */
-export const mapAuthConfig = (raw: AuthConfig): AuthConfig => ({
-  ...raw,
-  local_login_enabled: raw.local_login_enabled !== false,
-});
+export const mapAuthConfig = (raw: AuthConfig): AuthConfig => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("登录配置响应无效");
+  }
+  return {
+    ...raw,
+    local_login_enabled: raw.local_login_enabled !== false,
+  };
+};
 
 /**
  * 是否只允许华龙账号登录
@@ -85,8 +90,8 @@ export const login = (data: LoginRequest) => service.post<LoginResponse>("/auth/
  * 注册页配置：决定是否显示注册入口、是否需要验证码
  * @returns 注册开关与是否需要邮箱验证码
  */
-export const getAuthConfig = async () =>
-  mapAuthConfig(await service.get<AuthConfig>("/auth/config"));
+export const getAuthConfig = async (options?: { silent?: boolean; timeout?: number }) =>
+  mapAuthConfig(await service.get<AuthConfig>("/auth/config", undefined, options));
 
 /**
  * 华龙账号登录或更换某用途 Key：取网关授权页地址（浏览器整页跳转）

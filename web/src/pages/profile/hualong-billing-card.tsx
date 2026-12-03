@@ -76,6 +76,7 @@ function HualongBillingCardView({
 }) {
   const [binding, setBinding] = useState(false);
   if (!state.enabled) return null;
+  const missingHualongAccount = state.error?.includes("尚未绑定华龙账号") === true;
 
   const bind = async () => {
     if (binding) return;
@@ -145,7 +146,7 @@ function HualongBillingCardView({
                 <ExternalLink />
               </Button>
             )}
-            {state.balanceStatus === "error" && (
+            {state.balanceStatus === "error" && missingHualongAccount && (
               <Button variant="outline" onClick={() => void logout()}>
                 重新用华龙账号登录
               </Button>

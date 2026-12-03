@@ -1,20 +1,21 @@
 import { useState } from "react";
-import { CircleAlert, Download, ImagePlus, Music, Play, RotateCw } from "lucide-react";
+import { CircleAlert, Download, ImagePlus, Loader2, Music, Play, RotateCw } from "lucide-react";
 
 import type { RecordDto } from "@/api/conversation/type";
 import type { TaskOutput } from "@/api/generation-task/type";
 import { HualongErrorAction } from "@/components/billing/hualong-error-action";
 import { MediaPreview, VideoPoster } from "@/components/canvas/media-preview";
 import { GenerationStatus } from "@/components/generation-status";
-import { SoonTip } from "@/components/home/soon";
 import { cn } from "@/lib/utils";
 import { useBillingStore } from "@/store/billing";
 import { useTask } from "@/store/tasks";
 import { useNow } from "@/hooks/use-now";
+import { useSendToCanvas } from "@/hooks/use-send-to-canvas";
 import { cellNeedsClock, deriveCell } from "@/utils/conversation/cell";
 import { cellAspect, shapeOfAspect } from "@/utils/conversation/shape";
 import { useMediaAspect } from "@/hooks/use-media-aspect";
 import { downloadMedia } from "@/utils/canvas/download";
+import { sendableOutput } from "@/utils/conversation/to-canvas";
 
 /** 各画幅的尺寸：高度固定，宽度由宽高比决定 */
 const SHAPE = {
@@ -73,6 +74,7 @@ export function ResultCell({
   /** 视频封面是否已就绪：就绪后播放按钮才和封面一起淡入 */
   const [posterSettled, setPosterSettled] = useState(false);
   const hualongBillingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
+  const sendToCanvas = useSendToCanvas();
   const doneOutput = cell.kind === "done" ? cell.output : null;
   const mediaType =
     doneOutput?.media_type === "image" || doneOutput?.media_type === "video"
@@ -161,6 +163,8 @@ export function ResultCell({
 
   const { output } = cell;
   const url = output.url ?? "";
+  /** 图片、视频结果才能放进画布继续编排；音频和文本没有对应节点 */
+  const canSendToCanvas = !!task && !!sendableOutput(task, output);
   const download = () =>
     void downloadMedia(url, `${record.prompt.slice(0, 20) || "生成结果"}-${index + 1}`);
   return (
@@ -228,16 +232,22 @@ export function ResultCell({
         >
           <ImagePlus className="size-3.5" />
         </button>
-        <SoonTip className="inline-flex cursor-not-allowed">
+        {canSendToCanvas && (
           <button
             type="button"
-            disabled
-            aria-label="发到画布，即将上线"
-            className={cn(OVERLAY_BUTTON, "opacity-60")}
+            aria-label="发到画布"
+            title="把这张结果放进一张新画布"
+            disabled={sendToCanvas.busy}
+            onClick={() => void sendToCanvas.sendOutput(record, task, output)}
+            className={OVERLAY_BUTTON}
           >
-            <span className="text-[10px] leading-none">画布</span>
+            {sendToCanvas.busy ? (
+              <Loader2 className="size-3 animate-spin" />
+            ) : (
+              <span className="text-[10px] leading-none">画布</span>
+            )}
           </button>
-        </SoonTip>
+        )}
       </div>
     </div>
   );

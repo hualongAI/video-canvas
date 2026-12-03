@@ -61,7 +61,7 @@ type userGatewayConfiguredModelState struct {
 
 // userGatewayConfiguredModelCatalog 由 AIConfigService 实现，读取当前 Registry 中所有已解析配置。
 type userGatewayConfiguredModelCatalog interface {
-	// ConfiguredUserGatewayModels 返回指定用途的全部已发布配置（含不可用项），按 Registry 顺序排列。
+	// ConfiguredUserGatewayModels 返回指定用途的全部已发布配置（含不可用项），空用途返回所有用途。
 	ConfiguredUserGatewayModels(ctx context.Context, kind string) ([]userGatewayConfiguredModelState, error)
 }
 
@@ -146,12 +146,19 @@ func conservativeUserGatewayCapabilities(kind string) modelcfg.Capabilities {
 	return capabilities
 }
 
-// ConfiguredUserGatewayModels 暴露 Registry 中指定用途的全部已解析配置，供用户网关目录识别停用的同 upstream ID。
+// ConfiguredUserGatewayModels 暴露 Registry 中指定用途的全部已解析配置，空用途返回所有用途。
+// 目录用全部配置识别其他用途已登记的 ID，避免将其误当成未知模型重新套用协议。
 func (s *AIConfigService) ConfiguredUserGatewayModels(ctx context.Context, kind string) ([]userGatewayConfiguredModelState, error) {
-	// 1. 空 kind 没有对应用途协议，不能把全部种类混成一个动态目录。
-	kind, ok := normalizedUserGatewayDynamicKind(kind)
-	if !ok || s == nil {
+	// 1. 空 kind 只用于查询配置占用，不构造混合动态目录；非空用途仍严格校验。
+	if s == nil {
 		return []userGatewayConfiguredModelState{}, nil
+	}
+	if kind != "" {
+		var ok bool
+		kind, ok = normalizedUserGatewayDynamicKind(kind)
+		if !ok {
+			return []userGatewayConfiguredModelState{}, nil
+		}
 	}
 	// 2. Registry 同时保留停用和运行时不可用模型；available 只影响状态，不影响该 upstream 的占用。
 	state, err := s.registryState(ctx)
@@ -160,7 +167,7 @@ func (s *AIConfigService) ConfiguredUserGatewayModels(ctx context.Context, kind 
 	}
 	out := make([]userGatewayConfiguredModelState, 0, len(state.ordered))
 	for _, candidate := range state.ordered {
-		if candidate.cfg.Kind != kind {
+		if kind != "" && candidate.cfg.Kind != kind {
 			continue
 		}
 		out = append(out, userGatewayConfiguredModelState{
@@ -356,18 +363,19 @@ func (s *AIConfigService) DynamicSnapshot(ctx context.Context, kind, upstream st
 		return nil, provider.ErrModelUnavailable
 	}
 
-	// 2. 取当前 Registry。已有同 upstream 配置优先于默认模板，避免绕过运营停用或丢失已配置能力。
+	// 2. 取当前 Registry。同 upstream 的任何用途配置都阻止动态重解释；
+	//    仅同用途且可用的配置能提供快照，避免绕过已知模型类型或运营停用。
 	state, err := s.registryState(ctx)
 	if err != nil {
 		return nil, err
 	}
 	configured := false
 	for _, candidate := range state.ordered {
-		if candidate.cfg.Kind != kind || strings.TrimSpace(candidate.cfg.Channels[0].UpstreamModel) != upstream {
+		if strings.TrimSpace(candidate.cfg.Channels[0].UpstreamModel) != upstream {
 			continue
 		}
 		configured = true
-		if !candidate.available() || candidate.rt.Channel.Key != userGatewayDynamicFixedChannel {
+		if candidate.cfg.Kind != kind || !candidate.available() || candidate.rt.Channel.Key != userGatewayDynamicFixedChannel {
 			continue
 		}
 		return provider.NewSnapshot(candidate.cfg, candidate.rt, candidate.revisionID), nil

@@ -102,7 +102,7 @@ func newAPIVideoJSON(body string) func(w http.ResponseWriter, _ *http.Request, _
 
 func TestNewAPIVideoPrecheckAndMeta(t *testing.T) {
 	env := newNewAPIVideoEnv(t, nil)
-	if env.meta.Key != "new-api-video" || env.meta.Version != "2.1.0" || env.meta.Auth.Type != pluginmeta.AuthBearer || env.meta.Vendor != "new-api" {
+	if env.meta.Key != "new-api-video" || env.meta.Version != "2.1.1" || env.meta.Auth.Type != pluginmeta.AuthBearer || env.meta.Vendor != "new-api" {
 		t.Fatalf("meta 不符合预期：%+v", env.meta)
 	}
 	if ep, ok := env.meta.Endpoint("video"); !ok || ep.Mode != pluginmeta.ModeAsync || ep.Method != "POST" || ep.Path != "/v1/videos" {
@@ -223,7 +223,7 @@ func TestNewAPIVideoSubmitTextToVideo(t *testing.T) {
 	}
 }
 
-// 图生视频：图片素材放顶层 images（OpenAI image_url 形状）；视频和音频素材由专门用例验证为明确拒绝。
+// 图生视频：真实签名地址放在 images[].url，网关与上游均要求扁平字符串，不能嵌套 image_url.url。
 func TestNewAPIVideoSubmitImageRefs(t *testing.T) {
 	srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"id":"nv_2"}`))
 	env := newNewAPIVideoEnv(t, nil)
@@ -247,9 +247,11 @@ func TestNewAPIVideoSubmitImageRefs(t *testing.T) {
 	}
 	for i, item := range images {
 		m, _ := item.(map[string]any)
-		inner, _ := m["image_url"].(map[string]any)
-		if inner["url"] != newAPIVideoRefURL {
+		if m["url"] != newAPIVideoRefURL {
 			t.Fatalf("第 %d 张图的签名地址不符：%v", i, item)
+		}
+		if _, nested := m["image_url"]; nested {
+			t.Fatalf("第 %d 张图不能使用网关不支持的嵌套 image_url：%v", i, item)
 		}
 	}
 	for _, k := range []string{"videos", "audios", "metadata"} {

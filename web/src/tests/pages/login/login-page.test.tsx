@@ -78,6 +78,61 @@ const buttonWithText = (container: HTMLElement, text: string) =>
   [...container.querySelectorAll("button")].find((button) => button.textContent?.trim() === text);
 
 describe("登录页本地登录开关", () => {
+  test("配置接口误返回网页时显示重试，不显示密码表单", async () => {
+    get.mockImplementation((async (url: string) => {
+      if (url === "/auth/config") return "<html>不是登录配置</html>";
+      if (url === "/showcase") return { settings: {}, items: [] };
+      throw new Error(`unexpected GET ${url}`);
+    }) as never);
+    const mounted = await mountLogin();
+    expect(mounted.container.querySelector("#password") === null).toBe(true);
+    expect(mounted.container.textContent).toContain("登录配置加载失败");
+    await mounted.unmount();
+  });
+
+  test("登录配置加载失败时不显示密码表单，重试成功后显示华龙登录", async () => {
+    authConfig = {
+      register_enabled: false,
+      email_verify_required: false,
+      hualong_auth_enabled: true,
+      hualong_billing_enabled: true,
+      hualong_site_url: "https://hualong.example",
+      local_login_enabled: false,
+    };
+    let attempts = 0;
+    get.mockImplementation((async (url: string) => {
+      if (url === "/auth/config") {
+        if (++attempts === 1) throw new Error("请求失败");
+        return authConfig;
+      }
+      if (url === "/showcase") return { settings: {}, items: [] };
+      throw new Error(`unexpected GET ${url}`);
+    }) as never);
+
+    const mounted = await mountLogin();
+    expect(mounted.container.querySelector("#username")).toBeNull();
+    expect(mounted.container.querySelector("#password")).toBeNull();
+    expect(mounted.container.textContent).toContain("登录配置加载失败");
+    await dom.click(buttonWithText(mounted.container, "重试"));
+    await dom.flush();
+    expect(buttonWithText(mounted.container, "使用华龙账号登录")).toBeTruthy();
+    expect(mounted.container.querySelector("#password")).toBeNull();
+    await mounted.unmount();
+  });
+
+  test("登录配置加载中不显示密码表单", async () => {
+    get.mockImplementation((async (url: string) => {
+      if (url === "/auth/config") return new Promise(() => {});
+      if (url === "/showcase") return { settings: {}, items: [] };
+      throw new Error(`unexpected GET ${url}`);
+    }) as never);
+    const mounted = await mountLogin();
+    expect(mounted.container.querySelector("#username")).toBeNull();
+    expect(mounted.container.querySelector("#password")).toBeNull();
+    expect(mounted.container.textContent).toContain("正在加载登录方式");
+    await mounted.unmount();
+  });
+
   test("配置映射把缺失字段按本地登录开启处理", () => {
     const config = mapAuthConfig({
       register_enabled: true,

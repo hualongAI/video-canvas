@@ -81,6 +81,32 @@ const reject = (error: ApiError, silent = false) => {
 const ACCOUNT_DISABLED_CODE = 53004;
 
 /**
+ * 外部 Key 的业务 401 不代表画布会话失效；未知响应仍保留原生 401 的清理行为。
+ * @param status 响应状态，含长计算心跳保留的业务状态
+ * @param body 可识别的画布业务响应
+ * @returns 是否需要清除画布登录态
+ */
+const isSessionUnauthorized = (status: number, body?: ApiResponse) =>
+  status === 401 && (!body || body.code === 10003 || body.code === 10006);
+
+let loginRedirectScheduled = false;
+
+const redirectToLogin = () => {
+  if (typeof window === "undefined" || window.location.pathname.startsWith("/login")) return false;
+  if (!loginRedirectScheduled) {
+    loginRedirectScheduled = true;
+    window.location.assign("/login");
+  }
+  return true;
+};
+
+const handleSessionUnauthorized = (url?: string) => {
+  if (url?.startsWith("/auth/login")) return false;
+  clearSession();
+  return redirectToLogin();
+};
+
+/**
  * 已登录状态下收到「账号已停用」：清掉 token 并回登录页（登录接口自己的 53004 不处理，交给登录页就地提示）。
  * 提示由随后的 reject 统一弹，这里不重复。
  * @param url 触发错误的请求路径
@@ -88,13 +114,11 @@ const ACCOUNT_DISABLED_CODE = 53004;
 const handleAccountDisabled = (url?: string) => {
   if (url?.startsWith("/auth/") || !getToken()) return;
   clearSession();
-  if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
-    window.location.assign("/login");
-  }
+  redirectToLogin();
 };
 
 const instance: AxiosInstance = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL,
+  baseURL: import.meta.env.VITE_API_BASE_URL || "/api/v1",
   timeout: 2 * 60 * 1000,
   headers: {
     "Content-Type": "application/json",
@@ -103,6 +127,10 @@ const instance: AxiosInstance = axios.create({
 
 /** 请求发出时间：只给要记日志的请求打点 */
 const logStart = new WeakMap<object, number>();
+/** 旧登录发出的请求不能撤销新登录或给新页面弹出旧错误 */
+const requestTokens = new WeakMap<object, string | null>();
+const isCurrentSession = (config?: object) =>
+  !config || !requestTokens.has(config) || requestTokens.get(config) === getToken();
 
 function logResponse(
   config: InternalAxiosRequestConfig | undefined,
@@ -130,6 +158,8 @@ function logResponse(
 instance.interceptors.request.use(
   (config) => {
     const token = getToken();
+    if (token) loginRedirectScheduled = false;
+    requestTokens.set(config, token);
     if (token) config.headers.Authorization = `Bearer ${token}`;
     // 后台接口记一笔日志，响应拦截器里补上结果与耗时
     if (shouldLogRequest(config.url)) logStart.set(config, Date.now());
@@ -150,6 +180,7 @@ instance.interceptors.response.use(
     if (!isApiResponse(response.data)) return response.data;
 
     if (response.data.code !== 0) {
+      const currentSession = isCurrentSession(response.config);
       const status =
         response.config.url?.startsWith("/local-runtime/") &&
         Number.isInteger(response.data.http_status) &&
@@ -157,13 +188,16 @@ instance.interceptors.response.use(
         response.data.http_status! <= 599
           ? response.data.http_status!
           : response.status;
-      if (status === 401) clearSession();
-      if (response.data.code === ACCOUNT_DISABLED_CODE) {
+      const redirectingToLogin =
+        currentSession &&
+        isSessionUnauthorized(status, response.data) &&
+        handleSessionUnauthorized(response.config.url);
+      if (currentSession && response.data.code === ACCOUNT_DISABLED_CODE) {
         handleAccountDisabled(response.config.url);
       }
       return reject(
         new ApiError(response.data.msg || "请求失败", response.data.code, status, response.data),
-        response.config.silent,
+        response.config.silent || !currentSession || redirectingToLogin,
       );
     }
 
@@ -184,7 +218,8 @@ instance.interceptors.response.use(
       return reject(new ApiError("请求失败", "UNKNOWN_ERROR", 0));
     }
 
-    const silent = error.config?.silent;
+    const currentSession = isCurrentSession(error.config);
+    const silent = error.config?.silent || !currentSession;
     if (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT") {
       return reject(new ApiError("请求超时", "TIMEOUT", 0), silent);
     }
@@ -194,13 +229,19 @@ instance.interceptors.response.use(
       return reject(new ApiError("网络异常，请检查后端服务", "NETWORK_ERROR", 0), silent);
     }
 
-    if (response.status === 401) clearSession();
-
     const body = isApiResponse(response.data) ? response.data : undefined;
-    if (body?.code === ACCOUNT_DISABLED_CODE) handleAccountDisabled(error.config?.url);
+    const redirectingToLogin =
+      currentSession &&
+      isSessionUnauthorized(response.status, body) &&
+      handleSessionUnauthorized(error.config?.url);
+    if (currentSession && body?.code === ACCOUNT_DISABLED_CODE)
+      handleAccountDisabled(error.config?.url);
     const code: ApiErrorCode = body && body.code !== 0 ? body.code : `HTTP_${response.status}`;
 
-    return reject(new ApiError(body?.msg || "请求失败", code, response.status, body), silent);
+    return reject(
+      new ApiError(body?.msg || "请求失败", code, response.status, body),
+      silent || redirectingToLogin,
+    );
   },
 );
 

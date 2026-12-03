@@ -1,6 +1,7 @@
 import type { LocalContentAdapter, OpfsFileAdapter } from "./adapter-contract";
 import type { LocalContentStore, LocalFileMetadata, LocalFileRecord } from "./contract";
 import { LocalContentError } from "./errors";
+import { withLocalFileLock } from "./file-lock";
 import {
   assertLocalContentUserId,
   assertLocalFileId,
@@ -50,6 +51,8 @@ interface LocalFileContent {
   blob: Blob;
   /** 用于使旧对象 URL 失效的持久化版本。 */
   fingerprint: string;
+  /** 与本次读取内容属于同一版本的文件元信息。 */
+  record: LocalFileRecord;
 }
 
 const FILE_COLLECTION = "__local_files__";
@@ -151,6 +154,7 @@ export function createLocalContentStore(
         return {
           blob: restoreBlobMime(stored.blob, stored.record.mimeType),
           fingerprint: fileFingerprint(stored),
+          record: stored.record,
         };
       }
       invalidateLocalAssetObjectUrl(scope, id);
@@ -169,6 +173,7 @@ export function createLocalContentStore(
     return {
       blob: restoreBlobMime(blob, stored.record.mimeType),
       fingerprint: fileFingerprint(stored),
+      record: stored.record,
     };
   };
 
@@ -198,7 +203,7 @@ export function createLocalContentStore(
     await commitFile(stored);
   };
 
-  return {
+  const store: LocalContentStore = {
     async get<T>(collection: string, id: string) {
       assertDocumentKey(collection, id);
       return options.adapter.get<T>(scope, collection, id);
@@ -288,6 +293,14 @@ export function createLocalContentStore(
       }
       return record;
     },
+    async ensureFile(id, load, metadata) {
+      assertLocalFileId(id);
+      return withLocalFileLock(scope, id, async () => {
+        const existing = await readFileContent(id);
+        if (existing) return existing.record;
+        return store.putFile(id, await load(), metadata);
+      });
+    },
     async readFile(id: string) {
       return (await readFileContent(id))?.blob;
     },
@@ -335,4 +348,5 @@ export function createLocalContentStore(
       throw new LocalContentError("本地文件正在更新，请稍后重试", 503, 59003);
     },
   };
+  return store;
 }

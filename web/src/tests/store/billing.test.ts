@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import type { AuthConfig } from "@/api/auth";
-import { createBillingStore } from "@/store/billing";
+import { createBillingStore, useBillingStore } from "@/store/billing";
+import { getErrorAction } from "@/utils/requests/error-actions";
 
 const CONFIG: AuthConfig = {
   register_enabled: true,
@@ -75,5 +76,42 @@ describe("华龙计费 store", () => {
       balanceErrorKind: "revoked",
       balanceError: "华龙密钥已失效，请重新用华龙账号登录",
     });
+  });
+
+  test("华龙密钥失效时引导管理 Key，并兼容没有稳定业务码的旧响应", () => {
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const assignments: string[] = [];
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        location: {
+          assign: (url: string) => assignments.push(url),
+        },
+      },
+    });
+    useBillingStore.setState({ hualongBillingEnabled: true });
+
+    try {
+      const action = getErrorAction(53011, "华龙密钥已失效，请重新用华龙账号登录");
+      const legacyAction = getErrorAction("HTTP_401", "华龙密钥已失效，请重新用华龙账号登录");
+
+      expect(action?.label).toBe("管理 Key");
+      expect(legacyAction?.label).toBe("管理 Key");
+      action?.onClick();
+      expect(assignments).toEqual(["/profile?tab=keys"]);
+    } finally {
+      useBillingStore.setState({ hualongBillingEnabled: false });
+      if (originalWindow) {
+        Object.defineProperty(globalThis, "window", originalWindow);
+      } else {
+        Reflect.deleteProperty(globalThis, "window");
+      }
+    }
+  });
+
+  test("未绑定华龙账号时仍引导重新登录", () => {
+    useBillingStore.setState({ hualongBillingEnabled: true });
+    expect(getErrorAction("HTTP_401", "尚未绑定华龙账号")?.label).toBe("重新用华龙账号登录");
+    useBillingStore.setState({ hualongBillingEnabled: false });
   });
 });

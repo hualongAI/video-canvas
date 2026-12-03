@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { useEffect } from "react";
 
 import type { BoardGenerateBody, Drama, Segment } from "@/api/drama/type";
@@ -45,6 +45,13 @@ beforeAll(async () => {
   dom = await installDom();
   useStudioBoards = (await import("@/pages/drama/studio/use-studio-boards")).useStudioBoards;
   useModelsStore = (await import("@/store/models")).useModelsStore;
+});
+afterAll(() => {
+  useModelsStore.setState({ byKind: {} });
+  dom.restore();
+});
+beforeEach(() => {
+  useBillingStore.setState({ configStatus: "ready", hualongBillingEnabled: false });
   useModelsStore.setState({
     byKind: {
       image: {
@@ -67,12 +74,8 @@ beforeAll(async () => {
     },
   });
 });
-afterAll(() => {
-  useModelsStore.setState({ byKind: {} });
-  dom.restore();
-});
 afterEach(() => {
-  useBillingStore.setState({ hualongBillingEnabled: false });
+  useBillingStore.setState({ configStatus: "ready", hualongBillingEnabled: false });
 });
 
 const PROMPT = "【场景与光】@[厨房](n_kitchen)\n【时间轴】\n0-3秒：全景。\n3-6秒：中景。";

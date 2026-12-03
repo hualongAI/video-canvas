@@ -74,6 +74,19 @@ export interface LocalContentStore {
    */
   putFile(id: string, blob: Blob, metadata?: LocalFileMetadata): Promise<LocalFileRecord>;
   /**
+   * 首次领取文件；并发请求共享已保存的版本，避免覆写后撤销正在使用的地址。
+   * 浏览器存储提供此方法，已有外部存储适配器可以继续使用 putFile。
+   * @param id 本地文件标识
+   * @param load 文件缺失时执行的下载，不会重新提交生成
+   * @param metadata 可覆盖的文件元信息
+   * @returns 已存在或本次首次写入的文件记录
+   */
+  ensureFile?(
+    id: string,
+    load: () => Promise<Blob>,
+    metadata?: LocalFileMetadata,
+  ): Promise<LocalFileRecord>;
+  /**
    * 读取本地文件内容。
    * @param id 本地文件标识
    * @returns 文件内容，元信息或实体缺失时为 undefined

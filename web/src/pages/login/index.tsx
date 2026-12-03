@@ -63,6 +63,8 @@ export default function Login() {
   const destination = getDestination(location.search);
   const wantsRegister = params.get("tab") === "register";
   const [config, setConfig] = useState<AuthConfig | null>(null);
+  const [configError, setConfigError] = useState(false);
+  const [configAttempt, setConfigAttempt] = useState(0);
   const [cardOpen, setCardOpen] = useState(wantsRegister || params.has("next"));
   const [mode, setMode] = useState<AuthMode>(wantsRegister ? "register" : "login");
   const [username, setUsername] = useState("");
@@ -85,14 +87,14 @@ export default function Login() {
 
   useEffect(() => {
     let alive = true;
-    getAuthConfig()
+    setConfigError(false);
+    getAuthConfig({ silent: true, timeout: 10_000 })
       .then((value) => alive && setConfig(value))
-      // 取不到配置时只保留登录；失败的全局 toast 已弹
-      .catch(() => undefined);
+      .catch(() => alive && setConfigError(true));
     return () => {
       alive = false;
     };
-  }, []);
+  }, [configAttempt]);
 
   const closeCard = useCallback(() => setCardOpen(false), []);
 
@@ -102,6 +104,7 @@ export default function Login() {
   const registerClosedHint = wantsRegister && config !== null && !registerOpen;
   const activeMode: AuthMode = mode === "register" && registerOpen ? "register" : "login";
   const hualongOnly = isHualongOnlyLogin(config);
+  const showLocalLogin = config !== null && config.local_login_enabled !== false;
 
   /** 展开卡片：开始创作优先引到注册（注册开着时），顶栏「登录」永远是登录 */
   const openCard = (target: AuthMode) => {
@@ -175,7 +178,7 @@ export default function Login() {
             {BRAND_SLOGAN}
           </span>
         </div>
-        {!hualongOnly && (
+        {showLocalLogin && (
           <div className="flex gap-2">
             <motion.button
               type="button"
@@ -201,7 +204,7 @@ export default function Login() {
 
       {/* 卡片展开时标题上移、缩小，副标题和角标淡出，把位置让给卡片 */}
       <div className="absolute inset-0 z-[5] flex flex-col items-center justify-center px-4 pb-[10svh]">
-        {hualongOnly ? (
+        {!showLocalLogin ? (
           <section className="dark text-foreground w-[min(420px,calc(100vw-32px))] rounded-[28px] bg-[oklch(0.17_0_0/0.72)] p-6 shadow-[0_24px_60px_-24px_oklch(0_0_0/0.75)] ring-1 ring-white/12 backdrop-blur-2xl backdrop-saturate-150">
             <div className="flex items-center gap-2.5">
               <Logo size={38} bright />
@@ -210,11 +213,32 @@ export default function Login() {
                 <h1 className="text-xl font-semibold tracking-tight">登录</h1>
               </div>
             </div>
-            <HualongOnlyLogin
-              loading={loading}
-              error={loginError}
-              onLogin={() => void handleHualongLogin()}
-            />
+            {hualongOnly ? (
+              <HualongOnlyLogin
+                loading={loading}
+                error={loginError}
+                onLogin={() => void handleHualongLogin()}
+              />
+            ) : configError ? (
+              <div className="mt-6 space-y-4" role="alert">
+                <p>登录配置加载失败，请检查网络后重试。</p>
+                <button
+                  type="button"
+                  onClick={() => setConfigAttempt((attempt) => attempt + 1)}
+                  className="rounded-lg bg-white px-4 py-2 text-black"
+                >
+                  重试
+                </button>
+              </div>
+            ) : config === null ? (
+              <p className="mt-6" role="status">
+                正在加载登录方式…
+              </p>
+            ) : (
+              <p className="mt-6" role="alert">
+                当前没有可用的登录方式，请联系管理员。
+              </p>
+            )}
           </section>
         ) : (
           <>
@@ -273,7 +297,7 @@ export default function Login() {
         )}
       </div>
 
-      {!hualongOnly && player.current && (
+      {showLocalLogin && player.current && (
         <footer className="absolute inset-x-4 bottom-5 z-[5] flex flex-col items-stretch gap-3.5 md:inset-x-8 md:bottom-7 md:flex-row md:items-end md:justify-between md:gap-6">
           <ShowcaseCaption
             item={player.current}

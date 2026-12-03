@@ -93,6 +93,8 @@ export function HualongCredentialsPanel({
   const fetchCredentials = useHualongCredentialsStore((state) => state.fetch);
   const storeSetDefault = useHualongCredentialsStore((state) => state.setDefault);
   const storeRemove = useHualongCredentialsStore((state) => state.remove);
+  const invalidCredentials = useModelsStore((state) => state.invalidCredentials);
+  const checkCredentialValidity = useModelsStore((state) => state.checkCredentialValidity);
   const connected = providedView === undefined;
   const view = connected ? storeView : providedView;
   const [busyUsage, setBusyUsage] = useState<CredentialUsage | null>(null);
@@ -102,6 +104,17 @@ export function HualongCredentialsPanel({
   useEffect(() => {
     if (connected) void fetchCredentials();
   }, [connected, fetchCredentials]);
+
+  useEffect(() => {
+    for (const item of USAGES) {
+      const credentialId = view?.defaults[item.value];
+      const credential = view?.credentials.find(
+        (candidate) =>
+          candidate.id === credentialId && credentialSupportsUsage(candidate, item.value),
+      );
+      if (credential) void checkCredentialValidity(item.value, credential.id);
+    }
+  }, [checkCredentialValidity, view]);
 
   const authorize = async (usage: CredentialUsage) => {
     if (busyUsage) return;
@@ -120,6 +133,11 @@ export function HualongCredentialsPanel({
     if (busyUsage) return;
     setBusyUsage(usage);
     try {
+      const valid = await checkCredentialValidity(usage, credentialId, {
+        silent: false,
+        force: true,
+      });
+      if (!valid) return;
       const saved = onSetDefault
         ? await onSetDefault(usage, credentialId)
         : await storeSetDefault(usage, credentialId);
@@ -176,6 +194,7 @@ export function HualongCredentialsPanel({
             )}
             busy={busyUsage === item.value}
             disabled={busyUsage !== null}
+            invalidCredentials={invalidCredentials}
             onAuthorize={() => void authorize(item.value)}
             onSelect={(credentialId) => void setDefault(item.value, credentialId)}
           />
@@ -195,6 +214,7 @@ export function HualongCredentialsPanel({
               <SavedCredentialRow
                 key={credential.id}
                 credential={credential}
+                invalid={Boolean(invalidCredentials[credential.id])}
                 removing={removing === credential.id}
                 onRemove={() => setConfirmRemove(credential)}
               />
@@ -237,6 +257,7 @@ function UsageCredentialCard({
   credentials,
   busy,
   disabled,
+  invalidCredentials,
   onAuthorize,
   onSelect,
 }: {
@@ -250,12 +271,15 @@ function UsageCredentialCard({
   busy: boolean;
   /** 其他行请求时锁定全部 Key 操作 */
   disabled: boolean;
+  /** 已由主站确认失效的凭据 */
+  invalidCredentials: Record<string, true>;
   /** 发起该用途的授权 */
   onAuthorize: () => void;
   /** 切换该用途默认值 */
   onSelect: (credentialId: string) => void;
 }) {
   const current = credentials.find((credential) => credential.id === credentialId);
+  const currentInvalid = current ? Boolean(invalidCredentials[current.id]) : false;
   const Icon = usage.icon;
 
   return (
@@ -283,12 +307,21 @@ function UsageCredentialCard({
           }}
         >
           <SelectTrigger className="w-full" aria-label={`选择${usage.label}默认 Key`}>
-            <SelectValue placeholder="选择默认 Key" />
+            <SelectValue placeholder="选择默认 Key">
+              {current ? `${current.name} · ${current.maskedKey}` : undefined}
+            </SelectValue>
           </SelectTrigger>
           <SelectContent align="start" alignItemWithTrigger={false}>
             {credentials.map((credential) => (
-              <SelectItem key={credential.id} value={credential.id}>
+              <SelectItem
+                key={credential.id}
+                value={credential.id}
+                disabled={Boolean(invalidCredentials[credential.id])}
+              >
                 {credential.name} · {credential.maskedKey}
+                {invalidCredentials[credential.id] && (
+                  <span className="text-destructive ml-auto">已失效</span>
+                )}
               </SelectItem>
             ))}
           </SelectContent>
@@ -302,6 +335,9 @@ function UsageCredentialCard({
           <span className="font-medium">{current.name}</span>
           <span className="text-muted-foreground font-mono">{current.maskedKey}</span>
           <span className="text-muted-foreground">{current.groupNames.join("、") || "未分组"}</span>
+          {currentInvalid && (
+            <span className="text-destructive font-medium">当前默认 Key 已失效</span>
+          )}
         </div>
       )}
     </section>
@@ -310,11 +346,14 @@ function UsageCredentialCard({
 
 function SavedCredentialRow({
   credential,
+  invalid,
   removing,
   onRemove,
 }: {
   /** 一条已保存的凭据 */
   credential: HualongCredential;
+  /** 主站是否已确认该凭据失效 */
+  invalid: boolean;
   /** 是否正在移除 */
   removing: boolean;
   /** 打开移除确认 */
@@ -328,6 +367,14 @@ function SavedCredentialRow({
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="truncate text-sm font-medium">{credential.name}</span>
+          {invalid && (
+            <span
+              data-slot="saved-credential-invalid"
+              className="text-destructive text-xs font-medium"
+            >
+              已失效
+            </span>
+          )}
           <span className="text-muted-foreground font-mono text-[11px]">
             {credential.maskedKey}
           </span>

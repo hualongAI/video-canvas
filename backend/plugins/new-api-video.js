@@ -2,7 +2,7 @@
  * 华龙视频插件（内置，契约 v1，基于上游 new-api-video 改造）。
  *
  * 对接华龙网关（sub2api，渠道 base_url 填 https://api.hualong-ai.com，不带路径）的视频接口：
- *   - 提交：POST /v1/videos，JSON 请求体（model、prompt、duration 数字秒，可选 resolution / aspect_ratio，图片素材放顶层 images）；
+ *   - 提交：POST /v1/videos，JSON 请求体（model、prompt、duration 数字秒，可选 resolution / aspect_ratio，图片素材放顶层 images[].url）；
  *   - 轮询：GET /v1/videos/generations/{id}，响应透传上游（xAI 方言 status=done 表示完成，兼容 succeeded / completed / success）；
  *   - 取片：完成后 GET /v1/videos/generations/{id}/content，响应是 mp4 二进制，由宿主直接落库（asset 产物）。
  *     钩子是纯函数、一次只能发一个请求，所以拆成两轮询：第一轮看到完成时返回 running 并在 state 里记 ready，
@@ -10,7 +10,7 @@
  *
  * 与上游 NewAPI 方言的差异（对照上游 1.1.0）：
  *   - 时长字段是 duration（不是 seconds）；resolution / aspect_ratio 是顶层键（不进 metadata）；
- *   - 图片素材放顶层 images（OpenAI image_url 形状），不再使用 metadata.content；
+ *   - 图片素材放顶层 images（扁平的 {url: "签名地址"}），不再使用 metadata.content；
  *     视频 / 音频参考尚未开放，插件遇到这类输入会明确拒绝；
  *   - 状态与取片路径在 /v1/videos/generations/ 下；完成态多一个 done（xAI 方言）。
  *
@@ -38,7 +38,7 @@ module.exports = {
     apiVersion: 1,
     key: "new-api-video",
     name: "华龙视频",
-    version: "2.1.0",
+    version: "2.1.1",
     vendor: "new-api",
     description: "华龙网关的 Grok Video 兼容协议：文生视频、图生视频（异步，完成后下载 mp4）",
     auth: { type: "bearer" },
@@ -196,12 +196,12 @@ function isProvided(value) {
   return true;
 }
 
-// 通用图片素材：用文件引用，宿主替换成签名 URL；网关接受 OpenAI image_url 形状。
+// 通用图片素材：宿主把文件引用替换为签名 URL；网关与上游接收 images[].url 字符串。
 function refImages(input) {
   var out = [];
   var images = isArray(input.images) ? input.images : [];
   for (var i = 0; i < images.length; i++) {
-    out.push({ image_url: { url: { __fileRef: images[i], as: "url" } } });
+    out.push({ url: { __fileRef: images[i], as: "url" } });
   }
   return out;
 }

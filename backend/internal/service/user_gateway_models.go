@@ -69,8 +69,9 @@ func (s *UserGatewayService) ListModelsForUser(ctx context.Context, userID uint6
 		return nil, err
 	}
 
-	// 4. 已配置但不可用的同 upstream 也占用该 ID；完全未知项只执行一次 kind 级协议检查。
-	configuredUpstreams, err := userGatewayConfiguredUpstreams(ctx, registry, kind, registeredUpstreams)
+	// 4. 所有用途已登记的 upstream 都占用该 ID，避免图片等已知模型被重新套用视频协议；
+	//    同用途停用项同样不能借动态目录重新出现，完全未知项只执行一次 kind 级协议检查。
+	configuredUpstreams, err := userGatewayConfiguredUpstreams(ctx, registry, registeredUpstreams)
 	if err != nil {
 		return nil, err
 	}
@@ -129,13 +130,13 @@ func userGatewayRegisteredModelInfo(info provider.ModelInfo, upstream string) pr
 	return info
 }
 
-// userGatewayConfiguredUpstreams 合并可用与不可用的已配置 upstream，保证停用模型不会被同 ID 动态项绕过。
-func userGatewayConfiguredUpstreams(ctx context.Context, registry provider.Registry, kind string, registered map[string]bool) (map[string]bool, error) {
+// userGatewayConfiguredUpstreams 合并所有用途的已配置 upstream，防止跨用途重解释或绕过运营停用。
+func userGatewayConfiguredUpstreams(ctx context.Context, registry provider.Registry, registered map[string]bool) (map[string]bool, error) {
 	configured, ok := registry.(userGatewayConfiguredModelCatalog)
 	if !ok {
 		return registered, nil
 	}
-	states, err := configured.ConfiguredUserGatewayModels(ctx, kind)
+	states, err := configured.ConfiguredUserGatewayModels(ctx, "")
 	if err != nil {
 		return nil, err
 	}

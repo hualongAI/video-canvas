@@ -71,19 +71,17 @@ function RequireAuth() {
   useEffect(() => {
     if (loggedIn) {
       resetRuntimeStoresIfSessionChanged();
-      void useBillingStore.getState().refreshConfig();
+      const refreshConfig = useBillingStore.getState().refreshConfig();
       void useMeStore.getState().fetchMe();
-      void useHualongCredentialsStore
-        .getState()
-        .fetch()
-        .then((ready) => {
-          if (!ready) return;
-          void Promise.all([
-            useModelsStore.getState().reloadUsage("image"),
-            useModelsStore.getState().reloadUsage("video"),
-            useModelsStore.getState().reloadUsage("text"),
-          ]);
-        });
+      const fetchCredentials = useHualongCredentialsStore.getState().fetch();
+      void Promise.all([refreshConfig, fetchCredentials]).then(([, credentialsReady]) => {
+        if (!credentialsReady || useBillingStore.getState().configStatus !== "ready") return;
+        void Promise.all([
+          useModelsStore.getState().preloadUsage("image"),
+          useModelsStore.getState().preloadUsage("video"),
+          useModelsStore.getState().preloadUsage("text"),
+        ]);
+      });
     }
   }, [loggedIn]);
 

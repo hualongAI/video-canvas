@@ -16,19 +16,25 @@ import { cancelTasks } from "@/utils/tasks/gateway";
 import { isCancelableTask } from "@/utils/tasks/status";
 
 /**
+ * 记录里各格任务的最新快照：任务库里的版本优先，没有就用记录里带的那份。
+ * @param record 记录
+ * @param tasks 任务库快照
+ * @returns 任务快照列表
+ */
+export function mergeRecordTasks(record: RecordDto, tasks: Record<string, TaskView>): TaskView[] {
+  return record.tasks
+    .map((task) => (task ? (tasks[String(task.id)] ?? task) : null))
+    .filter((task): task is TaskView => task !== null);
+}
+
+/**
  * 记录里各格任务的最新快照（只含已创建的任务）：任务库里的版本优先，没有就用记录里带的那份。
  * 订阅任务库，WebSocket 推送来的进度会让用到它的组件重渲染。
  * @param record 记录
  * @returns 任务快照列表
  */
 export function useRecordTasks(record: RecordDto): TaskView[] {
-  return useTasksStore(
-    useShallow((state) =>
-      record.tasks
-        .map((task) => (task ? (state.tasks[String(task.id)] ?? task) : null))
-        .filter((task): task is TaskView => task !== null),
-    ),
-  );
+  return useTasksStore(useShallow((state) => mergeRecordTasks(record, state.tasks)));
 }
 
 /** 记录用的模型还在不在清单里；清单还没加载好时当作在，不误报「已下线」 */

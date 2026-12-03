@@ -2,7 +2,7 @@ import { create } from "zustand";
 
 import { getAuthConfig } from "@/api/auth";
 import { getHualongBalance } from "@/api/me";
-import { registerMessageErrorAction } from "@/utils/requests/error-actions";
+import { registerErrorAction, registerMessageErrorAction } from "@/utils/requests/error-actions";
 import { ApiError } from "@/utils/requests/request";
 import { logout } from "@/utils/storage/session";
 
@@ -166,11 +166,21 @@ export function createBillingStore(overrides: Partial<BillingApi> = {}) {
 /** 全站共用的计费模式 store */
 export const useBillingStore = createBillingStore();
 
+/** 后端错误码：华龙业务 Key 已失效（53011） */
+const ERR_USER_GATEWAY_KEY_INVALID = 53011;
+
+const manageHualongKeysAction = () => {
+  if (!useBillingStore.getState().hualongBillingEnabled) return null;
+  return {
+    label: "管理 Key",
+    onClick: () => window.location.assign("/profile?tab=keys"),
+  };
+};
+
+registerErrorAction(ERR_USER_GATEWAY_KEY_INVALID, manageHualongKeysAction);
+
 registerMessageErrorAction(
-  (message) =>
-    message.includes("尚未绑定华龙账号") ||
-    message.includes("华龙密钥已失效") ||
-    message.includes("重新用华龙账号登录"),
+  (message) => message.includes("尚未绑定华龙账号"),
   () => {
     if (!useBillingStore.getState().hualongBillingEnabled) return null;
     return {
@@ -178,4 +188,9 @@ registerMessageErrorAction(
       onClick: () => void logout(),
     };
   },
+);
+
+registerMessageErrorAction(
+  (message) => message.includes("华龙密钥已失效") || message.includes("重新用华龙账号登录"),
+  manageHualongKeysAction,
 );

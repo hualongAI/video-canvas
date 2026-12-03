@@ -239,6 +239,7 @@ export async function saveTaskOutput(
   download: (id: string, signal?: AbortSignal) => Promise<Blob>,
   signal?: AbortSignal,
 ): Promise<TaskOutput> {
+  signal?.throwIfAborted();
   if (output.media_type === "text") return output;
   if (!output.asset_id) throw new LocalContentError("生成结果尚未就绪，稍后可继续领取", 502);
   const key = `${task.id}:${index}`;
@@ -250,12 +251,17 @@ export async function saveTaskOutput(
   const id = claim!.id;
   let asset = await store.get<StoredAsset>("assets", id);
   if (!asset || !(await store.readFile(id))) {
-    const blob = await download(String(output.asset_id), signal);
+    const load = async () => {
+      signal?.throwIfAborted();
+      const blob = await download(String(output.asset_id), signal);
+      signal?.throwIfAborted();
+      return blob;
+    };
+    const metadata = { fileName: `generated-${id}` };
+    const file = store.ensureFile
+      ? await store.ensureFile(id, load, metadata)
+      : await store.putFile(id, await load(), metadata);
     signal?.throwIfAborted();
-    const file = await store.putFile(id, blob, {
-      fileName: `generated-${id}`,
-      mimeType: blob.type,
-    });
     asset = {
       id,
       url: `local-asset:${id}`,

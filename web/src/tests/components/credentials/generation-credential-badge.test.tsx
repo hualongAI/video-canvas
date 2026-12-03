@@ -38,6 +38,27 @@ describe("生成附近凭据摘要", () => {
     expect(html).toContain("未配置视频 Key");
   });
 
+  test("当前默认 Key 已失效时在生成摘要中明确标记", () => {
+    const html = renderToStaticMarkup(
+      <GenerationCredentialBadgeView
+        usage="video"
+        invalid
+        credential={{
+          id: "deleted-video",
+          name: "已删视频 Key",
+          maskedKey: "sk-hualong••••1526",
+          groupIds: [],
+          groupNames: [],
+          usages: ["video"],
+          defaultFor: ["video"],
+        }}
+      />,
+    );
+
+    expect(html).toContain("已失效");
+    expect(html).toContain("已删视频 Key");
+  });
+
   test("登录令牌已换人时不展示旧用户凭据", () => {
     const oldView: HualongCredentialsView = {
       credentials: [
