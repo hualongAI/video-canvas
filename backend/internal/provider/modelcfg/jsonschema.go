@@ -105,7 +105,7 @@ func refSpecSchema(desc string) obj {
 func capabilitiesSchema() obj {
 	return object("模型能力：由运营手填，是画布渲染与下单校验的唯一来源", obj{
 		"ops": obj{
-			"type": "array", "uniqueItems": true, "items": obj{"type": "string", "enum": []string{OpT2V, OpI2V, OpOmni, OpT2I, OpI2I}},
+			"type": "array", "uniqueItems": true, "items": obj{"type": "string", "enum": []string{OpT2V, OpI2V, OpOmni, OpFlf, OpT2I, OpI2I}},
 			"description": "生成方式。video：t2v 文生 / i2v 图生 / omni 全能参考；image：t2i 文生图 / i2i 图生图；text、audio、agent 不填",
 		},
 		"refs": object("参考素材（video / image）", obj{

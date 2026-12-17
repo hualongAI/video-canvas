@@ -1,5 +1,5 @@
 /** 生成方式：视频 t2v 文生 / i2v 图生 / omni 全能参考，图片 t2i 文生图 / i2i 图生图 */
-export type GenerationOp = "t2v" | "i2v" | "omni" | "t2i" | "i2i";
+export type GenerationOp = "t2v" | "i2v" | "omni" | "flf" | "t2i" | "i2i";
 
 /** 参考素材的种类 */
 export type RefKind = "image" | "video" | "audio";

@@ -53,17 +53,35 @@ const MODE_TABS = CREATION_MODES.filter(
 const MODE_SHORT = { image: "图片", video: "视频" } as const;
 
 /**
- * 把某张参考图挪到图片队列最前面：网关按 images[0] 当首帧，而 store 只有追加没有重排接口，
- * 这里用 zustand 的 setState 直接改顺序（只动顺序，不动内容）。
- * @param id 要挪到最前的那张参考图
+ * 把某张参考图挪到图片队列的第 position 位（按图片计数，其它种类不动）：网关按 images[0] 当首帧、
+ * 首尾帧时 images[1] 当尾帧，而 store 只有追加没有重排接口，这里用 zustand 的 setState 直接改顺序（只动顺序，不动内容）。
+ * @param id 要挪动的参考图
+ * @param position 在图片队列里的目标下标
  */
-function putFirstImage(id: string) {
+function putImageAt(id: string, position: number) {
   useComposerStore.setState((state) => {
-    const index = state.refs.findIndex((ref) => ref.id === id);
-    if (index <= 0) return state;
-    const [chosen] = state.refs.slice(index, index + 1);
-    return { refs: [chosen, ...state.refs.slice(0, index), ...state.refs.slice(index + 1)] };
+    const images = state.refs.filter((ref) => ref.kind === "image");
+    const from = images.findIndex((ref) => ref.id === id);
+    if (from < 0 || from === position) return state;
+    const [chosen] = images.slice(from, from + 1);
+    const rest = images.filter((ref) => ref.id !== id);
+    rest.splice(position, 0, chosen);
+    // 按原来的整体顺序回填：图片位放新图片队列，其它种类原位不动
+    let next = 0;
+    return {
+      refs: state.refs.map((ref) => (ref.kind === "image" ? rest[next++] : ref)),
+    };
   });
+}
+
+/** 选中首帧：把这张图挪到图片队列最前（网关按 images[0] 当首帧） */
+function putFirstImage(id: string) {
+  putImageAt(id, 0);
+}
+
+/** 选中尾帧：把这张图挪到图片队列第 2 位（首尾帧时 images[1] 是尾帧；没有首帧时先占住第 1 位之外的下一格） */
+function putSecondImage(id: string) {
+  putImageAt(id, 1);
 }
 
 /**
@@ -177,6 +195,19 @@ export function Composer({
     [model, setParam],
   );
 
+  /** 上传一张图并返回新加进输入卡片的那张；被校验拦下（种类、数量、大小）时返回 undefined，原因已由请求层提示 */
+  const addFrameImage = (current: NonNullable<typeof model>, file: File, what: string) => {
+    if (!file.type.startsWith("image/")) {
+      toast.error(`${what}只收图片`);
+      return undefined;
+    }
+    const before = new Set(useComposerStore.getState().refs.map((ref) => ref.id));
+    addReferenceFiles(current, [file]);
+    return useComposerStore
+      .getState()
+      .refs.find((ref) => !before.has(ref.id) && ref.kind === "image");
+  };
+
   /**
    * 选中首帧：先按参考图那套规则校验并上传（会按种类自动切生成方式），
    * 再把这张图挪到图片队列最前（网关按 images[0] 当首帧），最后把生成方式切到图生视频。
@@ -185,19 +216,26 @@ export function Composer({
   const handleFirstFrame = useCallback(
     (file: File) => {
       if (!model) return;
-      if (!file.type.startsWith("image/")) {
-        toast.error("首帧只收图片");
-        return;
-      }
-      const before = new Set(useComposerStore.getState().refs.map((ref) => ref.id));
-      addReferenceFiles(model, [file]);
-      /** 被校验拦下时不会有新素材，原因已由请求层提示 */
-      const added = useComposerStore
-        .getState()
-        .refs.find((ref) => !before.has(ref.id) && ref.kind === "image");
+      const added = addFrameImage(model, file, "首帧");
       if (!added) return;
       putFirstImage(added.id);
       if (model.capabilities.ops?.includes("i2v")) setParam(model.key, "op", "i2v");
+    },
+    [model, setParam],
+  );
+
+  /**
+   * 选中尾帧：上传后把这张图放到图片队列第 2 位（第 1 位仍是首帧），生成方式切到首尾帧；
+   * 只有一张图时提交前会提示还缺首帧，不会悄悄当成图生视频。
+   * @param file 选中的图片
+   */
+  const handleLastFrame = useCallback(
+    (file: File) => {
+      if (!model) return;
+      const added = addFrameImage(model, file, "尾帧");
+      if (!added) return;
+      putSecondImage(added.id);
+      if (model.capabilities.ops?.includes("flf")) setParam(model.key, "op", "flf");
     },
     [model, setParam],
   );
@@ -304,6 +342,7 @@ export function Composer({
         op={plan.op}
         onFiles={refTools.addFiles}
         onFirstFrame={handleFirstFrame}
+        onLastFrame={handleLastFrame}
         onRetry={refTools.retry}
         onRemove={refTools.remove}
       />

@@ -78,3 +78,136 @@ describe("引用条上的上游缩略图", () => {
     await unmount();
   });
 });
+
+const uploadAssetModule = await import("@/api/asset");
+
+describe("引用条上传参考素材", () => {
+  const baseProps = {
+    items: [],
+    candidates: () => [] as never[],
+    onLink: () => {},
+    onUnlink: () => {},
+    onRemoveManual: () => {},
+    errors: [],
+  };
+  const imageFile = (name: string) => new File([new Uint8Array(10)], name, { type: "image/png" });
+  /** 文件选择框支持多选；把选中的文件塞进去再派发 change */
+  const pick = async (files: File[]) => {
+    const input = dom.win.document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    expect(input.multiple).toBe(true);
+    await dom.act(async () => {
+      Object.defineProperty(input, "files", { value: files, configurable: true });
+      input.dispatchEvent(new dom.win.Event("change", { bubbles: true }));
+    });
+    await dom.flush();
+    await dom.flush();
+  };
+
+  test("一次选中多张图片时按顺序逐个上传", async () => {
+    const uploaded: string[] = [];
+    let nextId = 0;
+    const assetSpy = spyOn(uploadAssetModule, "uploadAsset").mockImplementation(async (file) => {
+      uploaded.push(file.name);
+      nextId += 1;
+      return { id: nextId, url: `https://example.com/${file.name}` } as never;
+    });
+    const { unmount } = await dom.mount(
+      <RefStrip
+        {...baseProps}
+        manual={[]}
+        uploadKinds={[{ key: "images", kind: "image", label: "参考图片", maxMb: 10 }]}
+        onUpload={(_key, assetId) => uploaded.push(`#${assetId}`)}
+      />,
+    );
+    await pick([imageFile("a.png"), imageFile("b.png")]);
+    expect(uploaded).toEqual(["a.png", "#1", "b.png", "#2"]);
+    assetSpy.mockRestore();
+    await unmount();
+  });
+
+  test("上传前按模型上限校验，超出的文件不发起上传", async () => {
+    const assetSpy = spyOn(uploadAssetModule, "uploadAsset")
+      .mockClear()
+      .mockResolvedValue({
+        id: 1,
+        url: "https://example.com/a.png",
+      } as never);
+    const { container, unmount } = await dom.mount(
+      <RefStrip
+        {...baseProps}
+        manual={[]}
+        uploadKinds={[{ key: "images", kind: "image", label: "参考图片", maxMb: 10 }]}
+        validateUpload={() => "参考图片最多 1 个"}
+        onUpload={() => {}}
+      />,
+    );
+    await pick([imageFile("a.png")]);
+    expect(assetSpy).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("参考图片最多 1 个");
+    assetSpy.mockRestore();
+    await unmount();
+  });
+});
+
+describe("引用条的首尾帧标注", () => {
+  test("首尾帧方式：两张手动图分别标首帧、尾帧，并给出交换按钮", async () => {
+    const swaps: number[] = [];
+    let count = 0;
+    const { container, unmount } = await dom.mount(
+      <RefStrip
+        items={[]}
+        manual={[
+          {
+            key: "images",
+            assetId: "1",
+            used: true,
+            frame: "首帧",
+            asset: { url: "https://example.com/a.png", fileName: "a.png", mediaType: "image" },
+          },
+          {
+            key: "images",
+            assetId: "2",
+            used: true,
+            frame: "尾帧",
+            asset: { url: "https://example.com/b.png", fileName: "b.png", mediaType: "image" },
+          },
+        ]}
+        candidates={() => []}
+        onLink={() => {}}
+        onUnlink={() => {}}
+        uploadKinds={[]}
+        onUpload={() => {}}
+        onRemoveManual={() => {}}
+        onSwapFrames={() => {
+          swaps.push(++count);
+        }}
+        errors={[]}
+      />,
+    );
+    const html = container.innerHTML;
+    expect(html).toContain("首帧");
+    expect(html).toContain("尾帧");
+    await dom.click(container.querySelector('button[aria-label="交换首尾帧"]'));
+    expect(swaps).toEqual([1]);
+    await unmount();
+  });
+
+  test("不是首尾帧方式：没有标注和交换按钮", async () => {
+    const { container, unmount } = await dom.mount(
+      <RefStrip
+        items={[]}
+        manual={[{ key: "images", assetId: "1", used: true }]}
+        candidates={() => []}
+        onLink={() => {}}
+        onUnlink={() => {}}
+        uploadKinds={[]}
+        onUpload={() => {}}
+        onRemoveManual={() => {}}
+        errors={[]}
+      />,
+    );
+    expect(container.querySelector('button[aria-label="交换首尾帧"]')).toBeNull();
+    expect(container.innerHTML).not.toContain("首帧");
+    await unmount();
+  });
+});

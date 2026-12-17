@@ -32,7 +32,7 @@ export const LIMITS = {
 
 /** 各种类可选的生成方式（和后端 opsOfKind 一致） */
 export const OPS_OF_KIND: Record<string, GenerationOp[]> = {
-  video: ["t2v", "i2v", "omni"],
+  video: ["t2v", "i2v", "omni", "flf"],
   image: ["t2i", "i2i"],
 };
 
@@ -42,6 +42,7 @@ const OP_REFS: Record<GenerationOp, string> = {
   i2v: "图片",
   i2i: "图片",
   omni: "任意参考素材",
+  flf: "恰好 2 张图片（首帧 + 尾帧）",
 };
 
 const REF_LABEL: Record<RefKind, string> = {
@@ -50,7 +51,7 @@ const REF_LABEL: Record<RefKind, string> = {
   video: "参考视频",
 };
 const REF_USED: Record<RefKind, string> = {
-  image: "图生、全能参考",
+  image: "图生、首尾帧、全能参考",
   audio: "全能参考",
   video: "全能参考",
 };

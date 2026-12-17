@@ -33,6 +33,8 @@ export type RefItem = RefSource & {
   used: boolean;
   /** 上游还在生成 */
   running?: boolean;
+  /** 首尾帧方式下这一张的角色：首帧 / 尾帧（按引用顺序取前两张） */
+  frame?: string;
 };
 
 /** 手动上传的参考素材：不是画布节点，只能在这里移除 */
@@ -40,6 +42,10 @@ export type ManualRef = {
   key: RefKey;
   assetId: string;
   asset?: ParamAsset;
+  /** 当前生成方式用不用得上；用不上的素材保留在引用条里变淡，提交前由节点拦住 */
+  used?: boolean;
+  /** 首尾帧方式下这一张的角色：首帧 / 尾帧 */
+  frame?: string;
 };
 
 /** 当前生成方式能上传哪种参考素材 */
@@ -81,6 +87,16 @@ function RemoveButton({
   );
 }
 
+/** 首尾帧方式下的角色标：左下角写「首帧」「尾帧」，让顺序一眼可见 */
+function FrameLabel({ label }: { label?: string }) {
+  if (!label) return null;
+  return (
+    <span className="pointer-events-none absolute bottom-[3px] left-[3px] rounded-[5px] bg-black/60 px-1 text-[10px] leading-4 text-white">
+      {label}
+    </span>
+  );
+}
+
 /** 缩略图角上的小标：左上是「来自连线」，右下标视频 */
 function Badge({ className, children }: { className: string; children: ReactNode }) {
   return (
@@ -109,6 +125,8 @@ export function RefStrip({
   onUnlink,
   uploadKinds,
   onUpload,
+  validateUpload,
+  onSwapFrames,
   officialVoice,
   onRemoveManual,
   errors,
@@ -124,6 +142,13 @@ export function RefStrip({
   onUnlink: (sourceId: string) => void;
   uploadKinds: UploadKind[];
   onUpload: (key: RefKey, assetId: string | number, asset: ParamAsset) => void;
+  /**
+   * 上传前的完整校验（种类、数量上限、单个大小），与首页输入卡片共用 refUploadError；
+   * 没传时只按单个大小拦。返回不能上传的原因，可以上传为 null
+   */
+  validateUpload?: (file: File, kind: RefKind) => string | null;
+  /** 首尾帧方式下交换首帧和尾帧（两张都是手动添加时才有）；不给就不显示交换按钮 */
+  onSwapFrames?: () => void;
   /** 模型支持参考音频时的 音色库入口；回调负责写进 audios 并切到收音频的生成方式 */
   officialVoice?: {
     onPick: (asset: AssetDto) => void;
@@ -155,27 +180,37 @@ export function RefStrip({
     lastCount.current = count;
   }, [count]);
 
-  const upload = async (file: File) => {
-    const target = uploadKinds.find((item) => file.type.startsWith(`${item.kind}/`));
-    if (!target) {
-      setUploadError("当前生成方式用不了这种文件");
-      return;
-    }
-    if (file.size > target.maxMb * 1024 * 1024) {
-      setUploadError(`单个${target.label}不能超过 ${target.maxMb} MB`);
-      return;
-    }
+  /** 一次选择的多份文件按选中顺序逐个上传，先到的素材排在前面；第一个错误就地显示，后面的继续 */
+  const upload = async (files: File[]) => {
     setUploading(true);
     setUploadError(null);
     try {
-      const uploaded = await uploadAsset(file);
-      onUpload(target.key, uploaded.id, {
-        url: uploaded.url,
-        fileName: uploaded.fileName ?? file.name,
-        mediaType: target.kind,
-      });
-    } catch {
-      setUploadError("上传失败，请重试");
+      for (const file of files) {
+        const target = uploadKinds.find((item) => file.type.startsWith(`${item.kind}/`));
+        if (!target) {
+          setUploadError("当前模型不收这种文件");
+          continue;
+        }
+        const reason =
+          validateUpload?.(file, target.kind) ??
+          (file.size > target.maxMb * 1024 * 1024
+            ? `单个${target.label}不能超过 ${target.maxMb} MB`
+            : null);
+        if (reason) {
+          setUploadError(reason);
+          continue;
+        }
+        try {
+          const uploaded = await uploadAsset(file);
+          onUpload(target.key, uploaded.id, {
+            url: uploaded.url,
+            fileName: uploaded.fileName ?? file.name,
+            mediaType: target.kind,
+          });
+        } catch {
+          setUploadError("上传失败，请重试");
+        }
+      }
     } finally {
       setUploading(false);
     }
@@ -235,6 +270,7 @@ export function RefStrip({
                         <Play />
                       </Badge>
                     )}
+                    <FrameLabel label={item.frame} />
                     <RemoveButton
                       label={`断开「${item.label}」的引用`}
                       disabled={disabled}
@@ -250,6 +286,7 @@ export function RefStrip({
           })}
           {manual.map((ref) => {
             const name = ref.asset?.fileName ?? `素材 #${ref.assetId}`;
+            const unused = ref.used === false;
             return (
               <RefPeek
                 key={`${ref.key}:${ref.assetId}`}
@@ -266,8 +303,8 @@ export function RefStrip({
                     {...peek}
                     exit={exit}
                     transition={SPRING}
-                    title={`${name}（手动添加）`}
-                    className={TILE}
+                    title={`${name}（手动添加）${unused ? " · 当前生成方式用不到" : ""}`}
+                    className={cn(TILE, unused && "opacity-40")}
                   >
                     <RefThumb
                       source={{
@@ -278,6 +315,7 @@ export function RefStrip({
                         mediaType: ref.asset?.mediaType,
                       }}
                     />
+                    <FrameLabel label={ref.frame} />
                     <RemoveButton
                       label="移除这份素材"
                       disabled={disabled}
@@ -289,6 +327,18 @@ export function RefStrip({
             );
           })}
         </AnimatePresence>
+        {onSwapFrames && (
+          <button
+            type="button"
+            aria-label="交换首尾帧"
+            title="交换首尾帧：第 1 张是首帧、第 2 张是尾帧"
+            disabled={disabled}
+            onClick={onSwapFrames}
+            className="text-muted-foreground hover:text-foreground hover:bg-foreground/10 shrink-0 rounded-md px-1.5 py-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-node-ring disabled:opacity-50"
+          >
+            交换首尾
+          </button>
+        )}
 
         <DropdownMenu
           modal={false}
@@ -367,10 +417,11 @@ export function RefStrip({
         className="sr-only"
         aria-hidden
         tabIndex={-1}
+        multiple
         onChange={(event) => {
-          const file = event.target.files?.[0];
+          const files = Array.from(event.target.files ?? []);
           event.target.value = "";
-          if (file) void upload(file);
+          if (files.length > 0) void upload(files);
         }}
       />
       {messages.length > 0 && <p className="text-destructive text-xs">{messages[0]}</p>}

@@ -23,13 +23,17 @@
  * 插件只校验当前协议是否支持字段及生成方式，数值范围交给宿主（提交前）和上游（提交后）。
  *
  * 用户输入（宿主按模型 capabilities 校验后传入）：
- *   prompt（必填）、op（t2v / i2v / omni）、duration（秒，也接受 seconds，以数字发送）、
- *   resolution（如 720p）、aspect_ratio（如 16:9）、images：图片素材数组，每项是文件引用。
+ *   prompt（必填）、op（t2v / i2v / omni / flf）、duration（秒，也接受 seconds，以数字发送）、
+ *   resolution（如 720p）、aspect_ratio（如 16:9）、images：图片素材数组，每项是文件引用（顺序有意义）。
  *
- * 当前华龙网关只确认接收顶层 images，不把数组位置解释成首帧、尾帧或关键帧。
- * xAI 文档里的 first_frame / last_frame / keyframes / reference_images / reference_audios /
- * generate_audio 以及视频、音频素材尚未在华龙视频网关完成角色与计费验证，本插件明确拒绝，
- * 不把未知字段透传或在本地静默丢弃。
+ * 图片字段按协议设置「接口方言」（dialect）写，因为同一条网关路由后面可能是两种上游：
+ *   - jws（默认，Muse / Seedance 经 JWS 标准接口）：图片一律放顶层 images[].url，数组位置不解释成首尾帧；
+ *     没有首尾帧字段，能力里勾了 flf 会在提交前明确拒绝；
+ *   - xai（grok-imagine-video 系列，xAI 原生 /v1/videos/generations）：图生的第 1 张是 image（钉住首帧），
+ *     其余是 reference_images；首尾帧 flf 恰好两张，image 是首帧、last_frame 是尾帧；全能参考全部放 reference_images。
+ *
+ * 未开放的字段（first_frame / keyframes / reference_audios / generate_audio 以及视频、音频素材）明确拒绝，
+ * 不把未知字段透传或在本地静默丢弃；视频参考（JWS video_urls）需要主站另行接通，见 ops 留档。
  *
  * 写法说明：goja 只保证 ES5.1 + 部分 ES6，所以这里用 var / function，不用可选链与空值合并。
  */
@@ -38,9 +42,9 @@ module.exports = {
     apiVersion: 1,
     key: "new-api-video",
     name: "华龙视频",
-    version: "2.1.1",
+    version: "2.2.0",
     vendor: "new-api",
-    description: "华龙网关的 Grok Video 兼容协议：文生视频、图生视频（异步，完成后下载 mp4）",
+    description: "华龙网关视频协议：文生视频、图生视频、全能参考、首尾帧（按接口方言写素材字段；异步，完成后下载 mp4）",
     auth: { type: "bearer" },
     channelSettings: {
       as: {
@@ -51,6 +55,15 @@ module.exports = {
         required: true,
         default: "url",
       },
+      dialect: {
+        type: "enum",
+        label: "接口方言",
+        description:
+          "图片字段按哪种上游写：jws = Muse / Seedance（JWS 标准接口，images 数组，无首尾帧）；xai = grok-imagine-video 系列（image / last_frame / reference_images）。",
+        options: ["jws", "xai"],
+        required: true,
+        default: "jws",
+      },
     },
     endpoints: {
       video: { mode: "async", method: "POST", path: "/v1/videos" },
@@ -60,7 +73,8 @@ module.exports = {
 
   buildSubmitRequest: function (ctx) {
     var input = ctx.input || {};
-    rejectUnsupportedInput(input);
+    var dialect = inputDialect(ctx);
+    rejectUnsupportedInput(input, dialect);
     var body = { model: ctx.model.upstreamModel };
     if (input.prompt !== undefined && String(input.prompt) !== "") {
       body.prompt = String(input.prompt);
@@ -76,10 +90,7 @@ module.exports = {
     if (typeof input.aspect_ratio === "string" && input.aspect_ratio !== "") {
       body.aspect_ratio = input.aspect_ratio;
     }
-    var images = refImages(input);
-    if (images.length > 0) {
-      body.images = images;
-    }
+    applyImages(body, input, dialect);
     return { method: "POST", path: "/v1/videos", json: body, timeout: 60 };
   },
 
@@ -163,8 +174,14 @@ var supportedInputKeys = {
   images: true,
 };
 
+// 接口方言来自协议设置；旧配置没写按 jws，保持已登记模型的原有请求形状。
+function inputDialect(ctx) {
+  var settings = (ctx.channel && ctx.channel.settings) || {};
+  return settings.dialect === "xai" ? "xai" : "jws";
+}
+
 // 当前网关没有完成语义和计费验证的字段必须显式失败，避免画布展示可选但请求被悄悄丢弃。
-function rejectUnsupportedInput(input) {
+function rejectUnsupportedInput(input, dialect) {
   for (var key in input) {
     if (!Object.prototype.hasOwnProperty.call(input, key) || !isProvided(input[key])) {
       continue;
@@ -178,10 +195,46 @@ function rejectUnsupportedInput(input) {
   var op = typeof input.op === "string" ? input.op : "";
   var imageCount = isArray(input.images) ? input.images.length : 0;
   if (op === "t2v" && imageCount > 0) {
-    throw new Error("当前华龙 Grok Video 文生视频不接受 images；请改用图生视频或全能参考");
+    throw new Error("当前华龙视频文生视频不接受 images；请改用图生视频或全能参考");
   }
   if (op === "i2v" && imageCount === 0) {
-    throw new Error("当前华龙 Grok Video 图生视频需要至少一个 images 素材");
+    throw new Error("当前华龙视频图生视频需要至少一个 images 素材");
+  }
+  if (op === "flf" && dialect !== "xai") {
+    throw new Error("当前渠道（JWS 标准接口）未开放首尾帧，请在模型能力里去掉首尾帧方式");
+  }
+  if (op === "flf" && imageCount !== 2) {
+    throw new Error("首尾帧需要恰好 2 张参考图片（第 1 张首帧、第 2 张尾帧）");
+  }
+  if (op === "omni" && dialect === "xai" && imageCount === 0) {
+    throw new Error("当前渠道的全能参考需要至少一个参考图片");
+  }
+}
+
+// 按接口方言把图片写进请求体：jws 全部放 images；xai 图生第 1 张是 image、其余是 reference_images，
+// 首尾帧 image 是首帧、last_frame 是尾帧，全能参考全部是 reference_images。
+function applyImages(body, input, dialect) {
+  var images = refImages(input);
+  if (images.length === 0) {
+    return;
+  }
+  if (dialect !== "xai") {
+    body.images = images;
+    return;
+  }
+  var op = typeof input.op === "string" ? input.op : "";
+  if (op === "flf") {
+    body.image = images[0];
+    body.last_frame = images[1];
+    return;
+  }
+  if (op === "omni") {
+    body.reference_images = images;
+    return;
+  }
+  body.image = images[0];
+  if (images.length > 1) {
+    body.reference_images = images.slice(1);
   }
 }
 

@@ -14,13 +14,14 @@ const (
 	OpT2V  = "t2v"  // 文生视频
 	OpI2V  = "i2v"  // 图生视频
 	OpOmni = "omni" // 全能参考：不限素材类型，已开启的类型都能引用
+	OpFlf  = "flf"  // 首尾帧：恰好两张图片，第 1 张首帧、第 2 张尾帧（顺序有意义）
 	OpT2I  = "t2i"  // 文生图
 	OpI2I  = "i2i"  // 图生图
 )
 
 // opsOfKind 是各种类允许的生成方式；text / audio 没有生成方式。
 var opsOfKind = map[string][]string{
-	KindVideo: {OpT2V, OpI2V, OpOmni},
+	KindVideo: {OpT2V, OpI2V, OpOmni, OpFlf},
 	KindImage: {OpT2I, OpI2I},
 }
 

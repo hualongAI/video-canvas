@@ -42,16 +42,17 @@ const TILE = "size-14";
  * 输入卡片的参考素材槽位：参考图（多张）、首帧、尾帧、参考音频；
  * 模型开了参考视频时再多一格参考视频（对话里「用作参考」带进来的视频要有地方看得见）。
  * 能不能放完全由模型能力决定（caps.refs 的 on / max / max_mb），放不下的槽置灰，原因写在槽位下方。
- * 首帧只在图生视频时生效：网关按 images[0] 当首帧，选中首帧时由输入卡片把生成方式切到 i2v。
- * 尾帧是预留位，网关还不支持，一律置灰。
+ * 首帧只在图生视频、首尾帧时生效：网关按 images[0] 当首帧，选中首帧时由输入卡片把生成方式切到 i2v。
+ * 尾帧只在首尾帧（flf）时生效：模型支持首尾帧才能放，选中尾帧时这张图放到图片队列第 2 位、生成方式切到 flf。
  * 上传中显示转圈，失败显示重试，每张都能单独移除；点空槽选文件，粘贴和拖入仍由输入卡片处理。
  * @param mode 当前创作模式：首帧、参考音频、参考视频只在视频下可用
  * @param refs 已经放进输入卡片的参考素材
  * @param caps 当前模型能力；没有可用模型时为空
  * @param status 模型清单的加载状态
- * @param op 当前生成方式：图生视频时图片队列的第一张就是首帧
+ * @param op 当前生成方式：图生视频、首尾帧时图片队列的第一张就是首帧，首尾帧的第二张是尾帧
  * @param onFiles 往通用槽里加文件（参考图 / 参考音频 / 参考视频）
  * @param onFirstFrame 选中首帧
+ * @param onLastFrame 选中尾帧（只有模型支持首尾帧时才会触发）
  * @param onRetry 重试上传失败的素材
  * @param onRemove 移除某个素材
  */
@@ -63,6 +64,7 @@ export function ComposerRefs({
   op,
   onFiles,
   onFirstFrame,
+  onLastFrame,
   onRetry,
   onRemove,
 }: {
@@ -73,6 +75,7 @@ export function ComposerRefs({
   op: GenerationOp | undefined;
   onFiles: (files: File[]) => void;
   onFirstFrame: (file: File) => void;
+  onLastFrame: (file: File) => void;
   onRetry: (id: string) => void;
   onRemove: (id: string) => void;
 }) {
@@ -89,9 +92,11 @@ export function ComposerRefs({
   const images = refs.filter((ref) => ref.kind === "image");
   const audios = refs.filter((ref) => ref.kind === "audio");
   const videos = refs.filter((ref) => ref.kind === "video");
-  /** 图生视频时图片队列的第一张就是首帧，其余仍是参考图 */
-  const firstFrame = isVideo && op === "i2v" ? (images[0] ?? null) : null;
-  const references = firstFrame ? images.slice(1) : images;
+  /** 图生视频、首尾帧时图片队列的第一张就是首帧；首尾帧的第二张是尾帧；其余仍是参考图 */
+  const isFrames = isVideo && op === "flf";
+  const firstFrame = isVideo && (op === "i2v" || isFrames) ? (images[0] ?? null) : null;
+  const lastFrame = isFrames ? (images[1] ?? null) : null;
+  const references = firstFrame ? images.slice(lastFrame ? 2 : 1) : images;
 
   /** 没有可用模型时四种槽位共用的原因 */
   const noModel =
@@ -137,11 +142,17 @@ export function ComposerRefs({
       key: "last",
       label: "尾帧",
       kind: "image",
-      items: [],
+      items: lastFrame ? [lastFrame] : [],
       multiple: false,
-      reason: "等网关支持",
-      hint: null,
-      icon: "lock",
+      reason: firstReason(
+        noModel,
+        isVideo ? null : "图片生成没有尾帧",
+        !caps?.refs.image.on ? "当前模型不收尾帧" : null,
+        ops.includes("flf") ? null : "当前模型不支持首尾帧",
+        images.length >= imageMax && !lastFrame ? `参考图已满（最多 ${imageMax} 张）` : null,
+      ),
+      hint: "选中后生成方式切到首尾帧：第 1 张首帧、第 2 张尾帧",
+      icon: "plus",
     },
     {
       key: "audio",
@@ -173,10 +184,7 @@ export function ComposerRefs({
         isVideo ? null : "图片生成不收参考视频",
         videos.length >= videoMax ? `参考视频已满（最多 ${videoMax} 个）` : null,
       ),
-      hint:
-        videoMb > 0
-          ? `最多 ${videoMax} 个 · 单个 ≤ ${videoMb} MB`
-          : `最多 ${videoMax} 个`,
+      hint: videoMb > 0 ? `最多 ${videoMax} 个 · 单个 ≤ ${videoMb} MB` : `最多 ${videoMax} 个`,
       icon: "plus",
     });
   }
@@ -188,17 +196,18 @@ export function ComposerRefs({
   const visible = caps === undefined ? slots.filter((slot) => slot.key === "image") : slots;
 
   return (
-    <div
-      data-slot="composer-refs"
-      className="flex flex-wrap items-start gap-x-4 gap-y-3"
-    >
+    <div data-slot="composer-refs" className="flex flex-wrap items-start gap-x-4 gap-y-3">
       {visible.map((slot) => {
         const labelId = `${base}-${slot.key}-label`;
         const reasonId = `${base}-${slot.key}-reason`;
         /** 单张的槽已经有内容时不再画加号；多张的槽画不下时加号置灰 */
         const showAdd = slot.multiple || slot.items.length === 0;
         return (
-          <div key={slot.key} data-slot={`composer-slot-${slot.key}`} className="grid min-w-0 gap-2">
+          <div
+            key={slot.key}
+            data-slot={`composer-slot-${slot.key}`}
+            className="grid min-w-0 gap-2"
+          >
             <div
               role="group"
               aria-labelledby={labelId}
@@ -218,7 +227,9 @@ export function ComposerRefs({
                   onPick={
                     slot.key === "first"
                       ? (files) => files[0] && onFirstFrame(files[0])
-                      : onFiles
+                      : slot.key === "last"
+                        ? (files) => files[0] && onLastFrame(files[0])
+                        : onFiles
                   }
                 />
               )}

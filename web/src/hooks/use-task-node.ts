@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Position, addEdge, useNodeConnections, useNodesData, useReactFlow } from "@xyflow/react";
 
-import type { GenerationOp, ModelInfo } from "@/api/model/type";
+import type { GenerationOp, ModelInfo, RefKind } from "@/api/model/type";
 import type { NodeCardHandle } from "@/components/canvas";
 import type { PromptMentionSource, RefSource } from "@/components/canvas/prompt-mention";
 import type { ManualRef, RefItem, UploadKind } from "@/components/canvas/ref-strip";
@@ -23,20 +23,25 @@ import { withoutProvenanceSources } from "@/utils/canvas/provenance-links";
 import { removePromptRef } from "@/utils/canvas/prompt-tokens";
 import { referencedText } from "@/utils/canvas/text-body";
 import { characterDisplayName, characterRefsOfNode } from "@/utils/characters/node-character";
+import { droppedHint } from "@/utils/conversation/submission";
 import {
   REF_KEYS,
   PORTS_OF_KIND,
+  acceptableRefKinds,
   buildTaskInput,
   currentOp,
+  droppedManualRef,
   hasImageRefs,
   imageLinksOf,
   isAutoOp,
   legacyHandleFixes,
   manualRefs,
+  opForNewManualRef,
   priceSpecOf,
   readParams,
   refKindsOf,
   refPanelOp,
+  refUploadError,
   resolveBindings,
   switchModelParams,
   type IncomingLink,
@@ -172,6 +177,12 @@ export function useTaskNode(
     () => buildTaskInput(caps, params, bindings, op, links),
     [caps, params, bindings, op, links],
   );
+  /** 手动添加的素材当前方式用不上时不能悄悄丢掉：和首页输入卡片一样拦住提交，素材留在引用条里 */
+  const errors = useMemo(() => {
+    const dropped = REF_KEYS.find((ref) => ref.key === droppedManualRef(built, params));
+    if (!dropped || !model) return built.errors;
+    return { ...built.errors, [dropped.key]: droppedHint(model, dropped.kind, built.input.op) };
+  }, [built, model, params]);
 
   // ---- 引用条与 @ 素材（设计稿 6.7） ----
   /** 接进来的全部上游，按连线先后；当前生成方式用不上的标出来 */
@@ -281,29 +292,50 @@ export function useTaskNode(
     [linkSource, linkedIds, listMentionables],
   );
 
-  /** 手动上传的参考素材，只列当前生成方式收的种类 */
+  /**
+   * 手动上传的参考素材全部列出；当前方式用不上的变淡，提交前由 errors 拦住。
+   * 切换生成方式不删素材，用户换回原来的方式时它们还在
+   */
   const manualRefItems = useMemo<ManualRef[]>(
     () =>
-      REF_KEYS.filter((ref) => refKinds.includes(ref.kind)).flatMap((ref) =>
+      REF_KEYS.flatMap((ref) =>
         manualRefs(params, ref.key).map((assetId) => ({
           key: ref.key,
           assetId: String(assetId),
           asset: data.paramAssets?.[String(assetId)],
+          used: refKinds.includes(ref.kind),
         })),
       ),
     [data.paramAssets, params, refKinds],
   );
+  /**
+   * 上传入口按模型能收的全部种类摆（不只看当前方式）：文生视频也能直接传第一张图，
+   * 和首页输入卡片一致；传进来后由 addRef 切到收它的方式
+   */
   const uploadKinds = useMemo<UploadKind[]>(
     () =>
       caps
-        ? REF_KEYS.filter((ref) => refKinds.includes(ref.kind)).map((ref) => ({
+        ? REF_KEYS.filter((ref) => acceptableRefKinds(caps).includes(ref.kind)).map((ref) => ({
             key: ref.key,
             kind: ref.kind,
             label: ref.label,
             maxMb: caps.refs[ref.kind].max_mb,
           }))
         : [],
-    [caps, refKinds],
+    [caps],
+  );
+  /** 这种素材已经用了几个：连线的（角色卡除外）和手动添加的都算，上传前按 refs 上限校验 */
+  const usedOfKind = useCallback(
+    (kind: RefKind) =>
+      refItems.filter((item) => PORTS_OF_KIND[item.kind].includes(kind)).length +
+      manualRefs(params, REF_KEYS.find((ref) => ref.kind === kind)!.key).length,
+    [params, refItems],
+  );
+  /** 上传前的校验与首页输入卡片共用：种类、数量上限、单个大小；通过才发起上传 */
+  const validateUpload = useCallback(
+    (file: File, kind: RefKind) =>
+      caps ? refUploadError(caps.refs[kind], kind, file, usedOfKind(kind)) : "模型清单还没加载",
+    [caps, usedOfKind],
   );
 
   // ---- 本地计价：每个任务的积分 × 生成数量；只用于显示，下单以后端算的为准 ----
@@ -443,24 +475,40 @@ export function useTaskNode(
     [id, updateNodeData],
   );
 
-  /** 手动添加一个参考素材（上传或选画布素材）；已有同一个素材时不重复添加 */
+  /**
+   * 手动添加一个参考素材（上传或选画布素材）；已有同一个素材时不重复添加。
+   * 当前生成方式不收这种素材时（比如文生视频传了图片）切到收它的方式，和连线、首页输入卡片同一套规则；
+   * 图片模型的方式由有没有参考图自动决定，不往参数里写 op
+   */
   const addRef = useCallback(
     (key: RefKey, assetId: string | number, asset: ParamAsset) => {
       setSubmitError(null);
+      const kind = REF_KEYS.find((ref) => ref.key === key)?.kind;
+      const nextOp = kind ? opForNewManualRef(caps, op, kind) : undefined;
       updateNodeData(id, (node) => {
         const existing = manualRefs(node.data.params ?? {}, key).map(String);
         const nextId = String(assetId);
         return {
           params: {
             ...node.data.params,
+            ...(nextOp ? { op: nextOp } : {}),
             [key]: existing.includes(nextId) ? existing : [...existing, nextId],
           },
           paramAssets: { ...node.data.paramAssets, [nextId]: asset },
         };
       });
     },
-    [id, updateNodeData],
+    [caps, id, op, updateNodeData],
   );
+
+  /** 首尾帧方式下交换首帧和尾帧：手动添加的图片按 params.images 顺序就是首尾顺序 */
+  const swapFrames = useCallback(() => {
+    updateNodeData(id, (node) => {
+      const ids = manualRefs(node.data.params ?? {}, "images");
+      if (ids.length < 2) return {};
+      return { params: { ...node.data.params, images: [ids[1], ids[0], ...ids.slice(2)] } };
+    });
+  }, [id, updateNodeData]);
 
   /** 移除一个手动添加的参考素材 */
   const removeRef = useCallback(
@@ -580,10 +628,12 @@ export function useTaskNode(
     refKinds,
     addRef,
     removeRef,
+    swapFrames,
+    validateUpload,
     params,
     bindings,
     promptBinding,
-    errors: built.errors,
+    errors,
     setPrompt,
     setParam,
     listAssets,

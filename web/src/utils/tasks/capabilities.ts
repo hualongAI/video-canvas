@@ -40,6 +40,7 @@ export const OP_LABEL: Record<GenerationOp, string> = {
   t2v: "文生视频",
   i2v: "图生视频",
   omni: "全能参考",
+  flf: "首尾帧",
   t2i: "文生图",
   i2i: "图生图",
 };
@@ -62,13 +63,14 @@ export function withPromptFormat(caps: Capabilities, format: PromptFormat): Capa
   return format ? { ...rest, prompt_format: format } : rest;
 }
 
-/** 各生成方式能引用的素材种类：文生不引用，图生只引用图片，全能参考不限类型（以 refs 里开启的为准） */
+/** 各生成方式能引用的素材种类：文生不引用，图生只引用图片，首尾帧恰好两张图片，全能参考不限类型（以 refs 里开启的为准） */
 const REF_KINDS_OF_OP: Record<GenerationOp, RefKind[]> = {
   t2v: [],
   t2i: [],
   i2v: ["image"],
   i2i: ["image"],
   omni: ["image", "video", "audio"],
+  flf: ["image"],
 };
 
 /**
@@ -398,6 +400,24 @@ export function opToAcceptSource(
   return pick(covering) ?? pick(accepting);
 }
 
+/** 手动添加的参考素材对应的上游节点种类：图片 / 视频 / 音频节点各给同一种素材 */
+const NODE_OF_REF: Record<RefKind, NodeKind> = { image: "image", video: "video", audio: "audio" };
+
+/**
+ * 手动添加一个素材时要不要顺手切生成方式：当前方式收不下这种素材、模型又有收它的方式时，返回该方式
+ * （文生视频下传了图片就切到全能参考或图生视频，和连线、首页输入卡片同一套规则）。
+ * 已经收得下、自动切换方式的图片模型（有没有参考图决定方式）、哪种方式都收不下，都返回 undefined
+ */
+export function opForNewManualRef(
+  caps: Capabilities | undefined,
+  op: GenerationOp | undefined,
+  kind: RefKind,
+): GenerationOp | undefined {
+  if (!caps || isAutoOp(caps)) return undefined;
+  if (refKindsOf(caps, refPanelOp(caps, op)).includes(kind)) return undefined;
+  return opToAcceptSource(caps, op, NODE_OF_REF[kind]);
+}
+
 /** 文件属于哪种参考素材：按 MIME 前缀判断，不是图片 / 视频 / 音频返回 null */
 export function refKindOfFile(file: { type: string }): RefKind | null {
   return REF_KEYS.find((ref) => file.type.startsWith(`${ref.kind}/`))?.kind ?? null;
@@ -524,6 +544,22 @@ export function manualRefs(params: Record<string, unknown>, key: RefKey): number
   if (!Array.isArray(raw)) return [];
   const ids = raw.map(toAssetNumber).filter((id): id is number => id !== null);
   return [...new Set(ids)];
+}
+
+/**
+ * 手动添加的素材里，当前生成方式一个都没收进去的那种（比如切到「文生视频」后，之前传的参考图就用不上了）。
+ * 返回它的键给调用方拦住提交，素材仍留在引用条里；都在用、或已经因为数量超限报过错的，返回 undefined
+ */
+export function droppedManualRef(
+  built: BuiltInput,
+  params: Record<string, unknown>,
+): RefKey | undefined {
+  return REF_KEYS.find(
+    (ref) =>
+      manualRefs(params, ref.key).length > 0 &&
+      !Array.isArray(built.input[ref.key]) &&
+      !built.errors[ref.key],
+  )?.key;
 }
 
 export type BuiltInput = {
@@ -804,12 +840,16 @@ export function buildTaskInput(
       .filter((id): id is number => id !== null);
     const all = [...new Set(ids)];
     const max = caps.refs[ref.kind].max;
+    if (op === "flf" && ref.kind === "image" && all.length > 0 && all.length !== 2)
+      errors[ref.key] ??= "首尾帧需要恰好 2 张参考图片（第 1 张首帧、第 2 张尾帧）";
     if (all.length > max) errors[ref.key] ??= `${ref.label}最多 ${max} 个，请移除多余的`;
     if (all.length > 0) input[ref.key] = all;
     total += all.length;
   }
   if ((op === "i2v" || op === "i2i") && !input.images && !errors.images && linked === 0)
     errors.images = "图生方式需要至少 1 张参考图片";
+  if (op === "flf" && !input.images && !errors.images && linked === 0)
+    errors.images = "首尾帧需要 2 张参考图片（第 1 张首帧、第 2 张尾帧）";
   if (
     op === "omni" &&
     total === 0 &&

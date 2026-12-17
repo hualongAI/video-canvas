@@ -36,7 +36,7 @@ func userGatewayReviewedProtocol(kind string) (userGatewayDynamicProtocol, bool)
 	case modelcfg.KindImage:
 		return userGatewayDynamicProtocol{plugin: "openai-image", version: "1.4.0"}, true
 	case modelcfg.KindVideo:
-		return userGatewayDynamicProtocol{plugin: "new-api-video", version: "2.1.0"}, true
+		return userGatewayDynamicProtocol{plugin: "new-api-video", version: "2.2.0"}, true
 	case modelcfg.KindText:
 		// Chat Completions 是华龙网关兼容面最广的文本入口；显式覆盖插件默认的 /v1/responses。
 		return userGatewayDynamicProtocol{
@@ -112,6 +112,10 @@ func userGatewayDynamicModelInfo(kind, upstream string) (provider.ModelInfo, err
 		return provider.ModelInfo{}, errcode.ErrInvalidParams.WithMsg("动态模型用途不合法")
 	}
 	upstream = strings.TrimSpace(upstream)
+	// 命名族与用途矛盾的 ID（图片 Key 下的 gpt-image-* 被当成视频、文本模型进入生图目录）不进目录。
+	if err := userGatewayFamilyGuard(kind, upstream); err != nil {
+		return provider.ModelInfo{}, err
+	}
 	key, err := UserGatewayDynamicModelKey(kind, upstream)
 	if err != nil {
 		return provider.ModelInfo{}, err
@@ -385,6 +389,10 @@ func (s *AIConfigService) DynamicSnapshot(ctx context.Context, kind, upstream st
 	}
 
 	// 3. 完全未登记的同用途 ID 直接加载固定渠道与精确协议版本，不依赖同 kind 已登记模板。
+	// 命名族与用途矛盾的 ID 与目录保持一致，提交时同样拒绝，不能靠伪造动态标识绕过。
+	if err := userGatewayFamilyGuard(kind, upstream); err != nil {
+		return nil, err
+	}
 	runtime, ready, err := s.dynamicProtocolRuntime(ctx, kind)
 	if err != nil {
 		return nil, err

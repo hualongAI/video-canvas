@@ -412,7 +412,7 @@ func TestUserGatewayResolveModelSnapshotFallsBackToFrozenDynamicKey(t *testing.T
 	cfgSvc, repo, _ := aicNewSvc()
 	aicSeedChannel(t, cfgSvc, repo, "hualong-gateway", true)
 	userGatewaySeedProtocolModel(t, cfgSvc, repo, "fixed-video-template", "hualong-gateway",
-		"new-api-video", "2.1.0", modelcfg.KindVideo, "kling-v2")
+		"new-api-video", "2.2.0", modelcfg.KindVideo, "kling-v2")
 
 	credentialRepo, secrets := newCredentialMemoryRepo(), credentialSecrets{}
 	credentials := service.NewHualongCredentialService(credentialRepo, secrets, secrets)
@@ -522,7 +522,7 @@ func TestAIConfigServiceDynamicSnapshotUsesFixedChannelAndReviewedProtocols(t *t
 		wantPluginEmpty bool
 	}{
 		{kind: modelcfg.KindImage, plugin: "openai-image", version: "1.4.0", wantCapability: modelcfg.OpT2I, wantExternal: true},
-		{kind: modelcfg.KindVideo, plugin: "new-api-video", version: "2.1.0", wantCapability: modelcfg.OpT2V, wantExternal: true},
+		{kind: modelcfg.KindVideo, plugin: "new-api-video", version: "2.2.0", wantCapability: modelcfg.OpT2V, wantExternal: true},
 		{kind: modelcfg.KindText, plugin: "openai", version: "1.2.1", wantExternal: true},
 		{kind: modelcfg.KindAgent, wantAPIFormat: modelcfg.APIFormatOpenAI, wantPathPrefix: "/v1", wantPluginEmpty: true, wantExternal: true},
 	}
@@ -582,7 +582,7 @@ func TestAIConfigServiceDynamicProtocolReadyRequiresFixedChannelPluginAndExactVe
 	}
 
 	aicSeedChannel(t, cfgSvc, repo, "hualong-gateway", true)
-	userGatewaySeedProtocolVersion(t, repo, "new-api-video", "2.1.0", modelcfg.KindVideo)
+	userGatewaySeedProtocolVersion(t, repo, "new-api-video", "2.2.0", modelcfg.KindVideo)
 	if ready, err := cfgSvc.DynamicProtocolReady(ctx, modelcfg.KindVideo); err != nil || !ready {
 		t.Fatalf("固定渠道和精确版本存在时应就绪：ready=%v err=%v", ready, err)
 	}
@@ -598,7 +598,7 @@ func TestAIConfigServiceDynamicProtocolReadyRequiresFixedChannelPluginAndExactVe
 		t.Fatal(err)
 	}
 	for id, version := range repo.Versions {
-		if version.PluginKey == "new-api-video" && version.Version == "2.1.0" {
+		if version.PluginKey == "new-api-video" && version.Version == "2.2.0" {
 			delete(repo.Versions, id)
 			break
 		}
@@ -607,7 +607,7 @@ func TestAIConfigServiceDynamicProtocolReadyRequiresFixedChannelPluginAndExactVe
 		t.Fatalf("精确版本缺失时必须未就绪：ready=%v err=%v", ready, err)
 	}
 
-	userGatewaySeedProtocolVersion(t, repo, "new-api-video", "2.1.0", modelcfg.KindVideo)
+	userGatewaySeedProtocolVersion(t, repo, "new-api-video", "2.2.0", modelcfg.KindVideo)
 	repo.Channels["hualong-gateway"].Enabled = false
 	if ready, err := cfgSvc.DynamicProtocolReady(ctx, modelcfg.KindVideo); err != nil || ready {
 		t.Fatalf("渠道停用时必须未就绪：ready=%v err=%v", ready, err)
@@ -619,7 +619,8 @@ func TestAIConfigServiceDynamicSnapshotDoesNotUseLatestOrBypassExistingUpstream(
 	cfgSvc, repo, _ := aicNewSvc()
 	aicSeedChannel(t, cfgSvc, repo, "hualong-gateway", true)
 
-	userGatewaySeedProtocolVersion(t, repo, "new-api-video", "2.2.0", modelcfg.KindVideo)
+	// 只有一个更新的、未审查的版本：不能自动取最新
+	userGatewaySeedProtocolVersion(t, repo, "new-api-video", "9.0.0", modelcfg.KindVideo)
 	if err := cfgSvc.RefreshRegistry(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -627,14 +628,14 @@ func TestAIConfigServiceDynamicSnapshotDoesNotUseLatestOrBypassExistingUpstream(
 		t.Fatalf("只有未审查的新版本时必须失败，不能自动取最新：%v", err)
 	}
 
-	userGatewaySeedProtocolVersion(t, repo, "new-api-video", "2.1.0", modelcfg.KindVideo)
+	userGatewaySeedProtocolVersion(t, repo, "new-api-video", "2.2.0", modelcfg.KindVideo)
 	userGatewaySeedProtocolModel(t, cfgSvc, repo, "fixed-template", "hualong-gateway",
-		"new-api-video", "2.1.0", modelcfg.KindVideo, "kling-v2")
+		"new-api-video", "2.2.0", modelcfg.KindVideo, "kling-v2")
 	snap, err := cfgSvc.DynamicSnapshot(ctx, modelcfg.KindVideo, "dynamic-video")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Plugin.Key != "new-api-video" || snap.Plugin.Version != "2.1.0" {
+	if snap.Plugin.Key != "new-api-video" || snap.Plugin.Version != "2.2.0" {
 		t.Fatalf("动态构造必须固定审查版本：%+v", snap.Plugin)
 	}
 

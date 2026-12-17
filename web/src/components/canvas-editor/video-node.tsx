@@ -16,7 +16,7 @@ import { PANEL_CHIP_CLASS, type SecondarySubmit } from "@/components/canvas/node
 import { OpTabs } from "@/components/canvas/op-tabs";
 import { PresetPicker } from "@/components/canvas/preset-picker";
 import { cn } from "@/lib/utils";
-import { RefStrip } from "@/components/canvas/ref-strip";
+import { RefStrip, type ManualRef, type RefItem } from "@/components/canvas/ref-strip";
 import { FrameStage } from "@/components/canvas/frame-stage";
 import { TrimStage } from "@/components/canvas/trim-stage";
 import type { AssetDto } from "@/api/asset/type";
@@ -224,6 +224,9 @@ export function TaskPromptPanel({
       }
     : undefined;
 
+  // 首尾帧：按引用顺序（先连线、后手动）取前两张图分别标首帧、尾帧；两张都是手动添加的才能交换
+  const frameItems = vm.op === "flf" ? annotateFrames(vm.refItems, vm.manualRefItems) : undefined;
+
   const panelProps = vm.caps && {
     caps: vm.caps,
     op: vm.refOp,
@@ -313,13 +316,15 @@ export function TaskPromptPanel({
         }
       >
         <RefStrip
-          items={vm.refItems}
-          manual={vm.manualRefItems}
+          items={frameItems?.items ?? vm.refItems}
+          manual={frameItems?.manual ?? vm.manualRefItems}
           candidates={() => vm.mention.list().canvas}
           onLink={(source) => vm.linkSource(source)}
           onUnlink={vm.unlink}
           uploadKinds={vm.uploadKinds}
           onUpload={vm.addRef}
+          validateUpload={vm.validateUpload}
+          onSwapFrames={frameItems?.canSwap ? vm.swapFrames : undefined}
           officialVoice={officialVoice}
           onRemoveManual={vm.removeRef}
           errors={REF_KEYS.flatMap((ref) => (vm.errors[ref.key] ? [vm.errors[ref.key]] : []))}
@@ -330,6 +335,26 @@ export function TaskPromptPanel({
       <SwitchModelDialog vm={vm} />
     </>
   );
+}
+
+/**
+ * 给首尾帧方式下的引用条标注角色：图片按「先连线、后手动」的顺序，第 1 张是首帧、第 2 张是尾帧；
+ * 两张都来自手动添加时返回 canSwap，连线来的顺序由连线决定，只能断开重连。
+ */
+function annotateFrames(items: RefItem[], manual: ManualRef[]) {
+  let index = 0;
+  const label = () => (index++ === 0 ? "首帧" : index === 2 ? "尾帧" : undefined);
+  const linkedImages = items.filter((item) => item.kind === "image");
+  const manualImages = manual.filter((ref) => ref.key === "images");
+  const nextItems = items.map((item) =>
+    item.kind === "image" ? { ...item, frame: label() } : item,
+  );
+  const nextManual = manual.map((ref) => (ref.key === "images" ? { ...ref, frame: label() } : ref));
+  return {
+    items: nextItems,
+    manual: nextManual,
+    canSwap: linkedImages.length === 0 && manualImages.length >= 2,
+  };
 }
 
 /**

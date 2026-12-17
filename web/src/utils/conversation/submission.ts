@@ -146,7 +146,7 @@ export function refIdsByKind(refs: ComposerRef[]): Record<RefKind, number[]> {
 }
 
 /** 参考素材被丢弃时的提示：模型根本不收这种素材，还是当前生成方式不收（切换生成方式就行） */
-function droppedHint(model: ModelInfo, kind: RefKind, op: unknown): string {
+export function droppedHint(model: ModelInfo, kind: RefKind, op: unknown): string {
   const label = REF_KEYS.find((ref) => ref.kind === kind)?.label.replace("参考", "") ?? "素材";
   if (!acceptableRefKinds(model.capabilities).includes(kind))
     return `当前模型不支持${label}参考，请移除或换个模型`;

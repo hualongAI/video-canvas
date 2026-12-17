@@ -10,8 +10,8 @@ import (
 // 生成方式（画布上视频、图片节点生成面板顶部的页签）。节点上选中的方式存在 data.params.op；
 // 取值必须是模型 capabilities.ops 里支持的，与 modelcfg 里的 Op* 常量一致（本包不依赖 provider，所以这里重写一份）。
 var (
-	videoOps = []string{"t2v", "i2v", "omni"} // 文生视频 / 图生视频 / 全能参考
-	imageOps = []string{"t2i", "i2i"}         // 文生图 / 图生图
+	videoOps = []string{"t2v", "i2v", "omni", "flf"} // 文生视频 / 图生视频 / 全能参考 / 首尾帧
+	imageOps = []string{"t2i", "i2i"}                // 文生图 / 图生图
 )
 
 // ModelOpsFunc 按模型 key 返回它支持的生成方式；known 为 false 表示不认识这个模型（没上架或已下架）。
@@ -175,6 +175,9 @@ func t2vAdvice(ops []string) string {
 	}
 	if slices.Contains(ops, "omni") {
 		opts = append(opts, "omni（全能参考，可同时引用图片、视频、音频）")
+	}
+	if slices.Contains(ops, "flf") {
+		opts = append(opts, "flf（首尾帧，恰好 2 张图片：第 1 张首帧、第 2 张尾帧）")
 	}
 	if len(opts) == 0 {
 		return "该模型只支持文生视频，参考素材用不上，可以断开连线或换一个模型。"

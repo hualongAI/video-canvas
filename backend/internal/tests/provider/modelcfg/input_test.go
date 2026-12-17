@@ -152,6 +152,57 @@ func TestValidateInput_失败(t *testing.T) {
 	}
 }
 
+// mcFrameCaps 是带首尾帧的视频能力：图片上限 2 张，首尾帧正好用满。
+func mcFrameCaps() modelcfg.Capabilities {
+	caps := mcVideoCaps()
+	caps.Ops = []string{modelcfg.OpT2V, modelcfg.OpI2V, modelcfg.OpFlf}
+	caps.Refs.Image.Max = 2
+	return caps
+}
+
+func TestValidateInput_首尾帧(t *testing.T) {
+	caps := mcFrameCaps()
+	for _, tt := range []struct {
+		name    string
+		images  []any
+		wantMsg string
+	}{
+		{"恰好两张：第 1 张首帧、第 2 张尾帧，顺序原样保留", []any{12.0, 7.0}, ""},
+		{"没有图片也放行（前面连的节点可能还没出图）", nil, ""},
+		{"只有一张图", []any{1.0}, "首尾帧需要恰好 2 张"},
+		{"超过两张", []any{1.0, 2.0, 3.0}, "首尾帧需要恰好 2 张"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := map[string]any{"prompt": "猫", "op": "flf"}
+			if tt.images != nil {
+				in["images"] = tt.images
+			}
+			got, errs := modelcfg.ValidateInput(modelcfg.KindVideo, caps, in)
+			if tt.wantMsg == "" {
+				if len(errs) > 0 || got["op"] != "flf" {
+					t.Fatalf("不该有错误：%v（%v）", errs, got)
+				}
+				if tt.images != nil && !reflect.DeepEqual(got["images"], []uint64{12, 7}) {
+					t.Fatalf("首尾帧顺序变了：%v", got["images"])
+				}
+				if got["duration"] != 5.0 || got["generate_audio"] != true {
+					t.Fatalf("首尾帧的生成参数照常补默认值：%v", got)
+				}
+				return
+			}
+			for _, e := range errs {
+				if e.Field == "images" && strings.Contains(e.Message, tt.wantMsg) {
+					return
+				}
+			}
+			t.Fatalf("期望 images 的错误含 %q，实际 %v", tt.wantMsg, errs)
+		})
+	}
+	if kinds := modelcfg.RefKindsUsed(caps, modelcfg.OpFlf); !reflect.DeepEqual(kinds, []string{"image"}) {
+		t.Fatalf("首尾帧只引用图片，实际 %v", kinds)
+	}
+}
+
 func TestValidateInput_多个错误一次返回(t *testing.T) {
 	_, errs := modelcfg.ValidateInput(modelcfg.KindVideo, mcVideoCaps(), map[string]any{"duration": 99.0, "aspect_ratio": "x"})
 	fields := map[string]bool{}

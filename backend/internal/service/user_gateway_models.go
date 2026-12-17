@@ -173,7 +173,7 @@ func userGatewayDynamicModels(ctx context.Context, registry provider.Registry, k
 	out := make([]provider.ModelInfo, 0, len(unknown))
 	for _, upstream := range unknown {
 		info, err := userGatewayDynamicModelInfo(kind, upstream)
-		if errors.Is(err, errcode.ErrInvalidParams) {
+		if errors.Is(err, errcode.ErrInvalidParams) || errors.Is(err, provider.ErrModelUnavailable) {
 			continue
 		}
 		if err != nil {

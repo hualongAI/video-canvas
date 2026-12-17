@@ -96,12 +96,19 @@ func validateRefs(kind string, c *Capabilities, add func(path, msg string)) {
 	for _, m := range MediaKinds {
 		validateRefSpec(kind, m.Kind, c.Refs.Of(m.Kind), add)
 	}
-	// 图生需要图片素材；全能参考至少要开一种素材
+	// 图生需要图片素材；首尾帧还需要至少 2 张；全能参考至少要开一种素材
 	for _, op := range c.Ops {
 		switch op {
 		case OpI2V, OpI2I:
 			if !c.Refs.Image.On {
 				add("refs.image.on", "选了图生方式，需要开启图片参考素材")
+			}
+		case OpFlf:
+			switch {
+			case !c.Refs.Image.On:
+				add("refs.image.on", "选了首尾帧方式，需要开启图片参考素材")
+			case c.Refs.Image.Max < 2:
+				add("refs.image.max", "首尾帧需要首帧和尾帧 2 张图片，参考图片上限至少为 2")
 			}
 		case OpOmni:
 			if !c.Refs.Image.On && !c.Refs.Video.On && !c.Refs.Audio.On {

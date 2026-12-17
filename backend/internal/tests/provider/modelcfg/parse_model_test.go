@@ -268,6 +268,19 @@ func TestParseModel_能力规则(t *testing.T) {
 			mcDig(m, "capabilities.refs.image")["on"] = false
 			mcDig(m, "capabilities.refs.audio")["on"] = false
 		}, "capabilities.refs", "至少"},
+		// —— 首尾帧：恰好两张图片，第 1 张首帧、第 2 张尾帧 ——
+		{"首尾帧需要开启图片素材", func(m map[string]any) {
+			mcCaps(m)["ops"] = []any{"t2v", "flf"}
+			mcDig(m, "capabilities.refs.image")["on"] = false
+		}, "capabilities.refs.image.on", "首尾帧"},
+		{"首尾帧需要至少 2 张图片", func(m map[string]any) {
+			mcCaps(m)["ops"] = []any{"t2v", "flf"}
+			mcDig(m, "capabilities.refs.image")["max"] = 1
+		}, "capabilities.refs.image.max", "首尾帧"},
+		{"图片模型不能选首尾帧", func(m map[string]any) {
+			m["kind"] = "image"
+			mcCaps(m)["ops"] = []any{"t2i", "flf"}
+		}, "capabilities.ops[1]", "t2i"},
 		{"图片模型不能开视频素材", func(m map[string]any) {
 			m["kind"] = "image"
 			mcCaps(m)["ops"] = []any{"t2i", "i2i"}
@@ -479,6 +492,14 @@ func TestParseModel_合法变体(t *testing.T) {
 		{"没有生成参数（按次计费）", func(m map[string]any) {
 			delete(mcCaps(m), "params")
 			m["pricing"] = map[string]any{"billing": "per_call", "unit": 10}
+		}},
+		{"视频模型加首尾帧", func(m map[string]any) {
+			mcCaps(m)["ops"] = []any{"t2v", "i2v", "omni", "flf"}
+		}},
+		{"只有图生和首尾帧", func(m map[string]any) {
+			mcCaps(m)["ops"] = []any{"i2v", "flf"}
+			mcDig(m, "capabilities.refs.image")["max"] = 2
+			mcDig(m, "pricing")["tiers"] = []any{mcDig(m, "pricing")["tiers"].([]any)[0]}
 		}},
 		{"只留文生", func(m map[string]any) {
 			mcCaps(m)["ops"] = []any{"t2v"}

@@ -65,11 +65,11 @@ func (e *newAPIVideoEnv) snapshot(baseURL string) *provider.Snapshot {
 	}
 }
 
-// newAPIVideoCaps 是网关侧视频模型的能力：文生、图生（首帧 / 首尾帧），时长 5–30 秒。
+// newAPIVideoCaps 是网关侧视频模型的能力：文生、图生（首帧 / 首尾帧）、全能参考，时长 5–30 秒。
 func newAPIVideoCaps() modelcfg.Capabilities {
 	minSec, maxSec := 5, 30
 	return modelcfg.Capabilities{
-		Ops: []string{modelcfg.OpT2V, modelcfg.OpI2V, modelcfg.OpOmni},
+		Ops: []string{modelcfg.OpT2V, modelcfg.OpI2V, modelcfg.OpOmni, modelcfg.OpFlf},
 		Refs: modelcfg.Refs{
 			Image: modelcfg.RefSpec{On: true, Max: 30, MaxMB: 10},
 		},
@@ -102,7 +102,7 @@ func newAPIVideoJSON(body string) func(w http.ResponseWriter, _ *http.Request, _
 
 func TestNewAPIVideoPrecheckAndMeta(t *testing.T) {
 	env := newNewAPIVideoEnv(t, nil)
-	if env.meta.Key != "new-api-video" || env.meta.Version != "2.1.1" || env.meta.Auth.Type != pluginmeta.AuthBearer || env.meta.Vendor != "new-api" {
+	if env.meta.Key != "new-api-video" || env.meta.Version != "2.2.0" || env.meta.Auth.Type != pluginmeta.AuthBearer || env.meta.Vendor != "new-api" {
 		t.Fatalf("meta 不符合预期：%+v", env.meta)
 	}
 	if ep, ok := env.meta.Endpoint("video"); !ok || ep.Mode != pluginmeta.ModeAsync || ep.Method != "POST" || ep.Path != "/v1/videos" {
@@ -500,5 +500,143 @@ func TestNewAPIVideoClassifyHTTPErrors(t *testing.T) {
 				t.Fatalf("应带出上游原文 %q：%v", tc.message, err)
 			}
 		})
+	}
+}
+
+// snapshotWithSettings 按协议设置项构造快照：dialect 决定素材字段写成哪种方言。
+func (e *newAPIVideoEnv) snapshotWithSettings(baseURL string, settings map[string]any) *provider.Snapshot {
+	snap := e.snapshot(baseURL)
+	snap.Channel.Settings = settings
+	return snap
+}
+
+// 协议设置项：素材传输格式 as 之外，新增接口方言 dialect（jws = images 数组，默认；xai = image / last_frame / reference_images）。
+func TestNewAPIVideoMetaDialectSetting(t *testing.T) {
+	env := newNewAPIVideoEnv(t, nil)
+	field, ok := env.meta.ChannelSettings.Get("dialect")
+	if !ok {
+		t.Fatalf("缺少 dialect 协议设置项：%+v", env.meta.ChannelSettings)
+	}
+	if field.Type != "enum" || field.Default != "jws" || len(field.Options) != 2 {
+		t.Fatalf("dialect 应是 jws / xai 的枚举，默认 jws：%+v", field)
+	}
+	if _, ok := env.meta.ChannelSettings.Get("as"); !ok {
+		t.Fatal("缺少 as 协议设置项")
+	}
+}
+
+// xAI 方言（grok-imagine-video 系列）：图生用 image（首帧），没有 images 字段；参考图用 reference_images。
+func TestNewAPIVideoXAITextImageAndReferenceImages(t *testing.T) {
+	cases := []struct {
+		name  string
+		input map[string]any
+		check func(t *testing.T, b map[string]any)
+	}{
+		{"图生：image 是首帧", map[string]any{"prompt": "让这张图动起来", "op": "i2v", "images": []uint64{1}},
+			func(t *testing.T, b map[string]any) {
+				image, _ := b["image"].(map[string]any)
+				if image["url"] != newAPIVideoRefURL {
+					t.Fatalf("image.url 应是签名地址：%v", b["image"])
+				}
+				for _, k := range []string{"images", "reference_images", "last_frame"} {
+					if _, ok := b[k]; ok {
+						t.Fatalf("不应有 %s：%v", k, b)
+					}
+				}
+			}},
+		{"全能参考：reference_images 按顺序", map[string]any{"prompt": "穿上这件衣服", "op": "omni", "images": []uint64{2, 1}},
+			func(t *testing.T, b map[string]any) {
+				refs, _ := b["reference_images"].([]any)
+				if len(refs) != 2 {
+					t.Fatalf("reference_images 应有 2 张：%v", b)
+				}
+				for i, item := range refs {
+					m, _ := item.(map[string]any)
+					if m["url"] != newAPIVideoRefURL {
+						t.Fatalf("第 %d 张参考图地址不符：%v", i, item)
+					}
+				}
+				for _, k := range []string{"images", "image", "last_frame"} {
+					if _, ok := b[k]; ok {
+						t.Fatalf("不应有 %s：%v", k, b)
+					}
+				}
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"request_id":"xai_1","status":"pending"}`))
+			env := newNewAPIVideoEnv(t, nil)
+			snap := env.snapshotWithSettings(srv.URL, map[string]any{"as": "url", "dialect": "xai"})
+			snap.Model.UpstreamModel = "grok-imagine-video-1.5"
+			if _, err := env.exec.Submit(context.Background(), snap, provider.SubmitInput{
+				Task: provider.TaskRef{ID: 3, UserID: 9}, Input: tc.input,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := up.last(); got.Path != "/v1/videos" || got.Body["model"] != "grok-imagine-video-1.5" {
+				t.Fatalf("上游请求不符：%+v", got)
+			}
+			tc.check(t, up.last().Body)
+		})
+	}
+}
+
+// 首尾帧（xAI 方言）：第 1 张是 image 首帧，第 2 张是 last_frame 尾帧；数量不是 2 的在提交前拒绝。
+func TestNewAPIVideoXAIFirstLastFrame(t *testing.T) {
+	srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"request_id":"xai_flf","status":"pending"}`))
+	env := newNewAPIVideoEnv(t, nil)
+	snap := env.snapshotWithSettings(srv.URL, map[string]any{"as": "url", "dialect": "xai"})
+	snap.Model.UpstreamModel = "grok-imagine-video-1.5"
+	if _, err := env.exec.Submit(context.Background(), snap, provider.SubmitInput{
+		Task:  provider.TaskRef{ID: 4, UserID: 9},
+		Input: map[string]any{"prompt": "从首帧过渡到尾帧", "op": "flf", "images": []uint64{1, 2}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b := up.last().Body
+	if first, _ := b["image"].(map[string]any); first["url"] != newAPIVideoRefURL {
+		t.Fatalf("image 应是首帧签名地址：%v", b)
+	}
+	if last, _ := b["last_frame"].(map[string]any); last["url"] != newAPIVideoRefURL {
+		t.Fatalf("last_frame 应是尾帧签名地址：%v", b)
+	}
+	for _, k := range []string{"images", "reference_images"} {
+		if _, ok := b[k]; ok {
+			t.Fatalf("首尾帧不应有 %s：%v", k, b)
+		}
+	}
+
+	for name, images := range map[string][]uint64{"一张图": {1}, "三张图": {1, 2, 3}} {
+		t.Run(name, func(t *testing.T) {
+			srv2, up2 := newAPIVideoUpstream(t, newAPIVideoJSON(`{"request_id":"nope"}`))
+			_, err := env.exec.Submit(context.Background(), env.snapshotWithSettings(srv2.URL, map[string]any{"as": "url", "dialect": "xai"}), provider.SubmitInput{
+				Task:  provider.TaskRef{ID: 6, UserID: 9},
+				Input: map[string]any{"prompt": "首尾帧", "op": "flf", "images": images},
+			})
+			// 宿主先按能力校验（首尾帧恰好 2 张），到不了插件；插件里同一规则是第二道闸
+			if err == nil {
+				t.Fatalf("首尾帧 %d 张图应在提交前拒绝", len(images))
+			}
+			if len(up2.requests) != 0 {
+				t.Fatalf("应在提交前拒绝，实际请求：%+v", up2.requests)
+			}
+		})
+	}
+}
+
+// JWS 标准方言（Muse / Seedance）没有首尾帧字段：能力里勾了 flf 也必须在提交前明确拒绝，不能悄悄降成图生。
+func TestNewAPIVideoJWSRejectsFirstLastFrame(t *testing.T) {
+	srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"id":"should_not_submit"}`))
+	env := newNewAPIVideoEnv(t, nil)
+	_, err := env.exec.Submit(context.Background(), env.snapshot(srv.URL), provider.SubmitInput{
+		Task:  provider.TaskRef{ID: 5, UserID: 9},
+		Input: map[string]any{"prompt": "首尾帧", "op": "flf", "images": []uint64{1, 2}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "首尾帧") {
+		t.Fatalf("JWS 方言应明确拒绝首尾帧，实际：%v", err)
+	}
+	if len(up.requests) != 0 {
+		t.Fatalf("应在提交前拒绝，实际请求：%+v", up.requests)
 	}
 }

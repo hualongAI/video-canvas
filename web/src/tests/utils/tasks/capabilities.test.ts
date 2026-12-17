@@ -11,12 +11,15 @@ import {
   buildTaskInput,
   acceptsSourceKind,
   opDisabledHint,
+  opForNewManualRef,
   opToAcceptSource,
   hasImageRefs,
   legacyHandleFixes,
   currentOp,
+  droppedManualRef,
   inputPorts,
   isAutoOp,
+  OP_LABEL,
   paramSummary,
   readParams,
   refKindsOf,
@@ -571,5 +574,85 @@ describe("参考素材的共用规则（画布参考卡和首页输入卡片都�
       "单个参考图片不能超过 1 MB",
     );
     expect(refUploadError(spec, "image", small, 1)).toBeNull();
+  });
+});
+
+describe("手动素材与当前生成方式（画布引用条）", () => {
+  test("opForNewManualRef：当前方式收不下时切到收它的方式，图片模型不切", () => {
+    // 文生视频下传了图片：优先全能参考，其次图生视频
+    expect(opForNewManualRef(video(), "t2v", "image")).toBe("omni");
+    expect(opForNewManualRef(video(), "i2v", "audio")).toBe("omni");
+    const onlyI2v = { ...video(), ops: ["t2v", "i2v"] as Capabilities["ops"] };
+    expect(opForNewManualRef(onlyI2v, "t2v", "image")).toBe("i2v");
+    // 已经收得下就不切；哪种方式都收不下（视频参考没开）也不切，交给上传前校验拦
+    expect(opForNewManualRef(video(), "omni", "image")).toBeUndefined();
+    expect(opForNewManualRef(video(), "t2v", "video")).toBeUndefined();
+    // 图片模型的方式由有没有参考图决定，不往参数里写 op
+    expect(opForNewManualRef(defaultCapabilities("image"), "t2i", "image")).toBeUndefined();
+    expect(opForNewManualRef(undefined, undefined, "image")).toBeUndefined();
+  });
+
+  test("droppedManualRef：手动素材当前方式一个都没收进去时指出来，拦住提交", () => {
+    // 文生视频不收参考图：之前加的图片就被丢下了
+    const caps = video();
+    const built = buildTaskInput(
+      caps,
+      { prompt: "x", op: "t2v", images: [11], audios: [12] },
+      undefined,
+      "t2v",
+    );
+    expect(built.input.images).toBeUndefined();
+    expect(droppedManualRef(built, { images: [11], audios: [12] })).toBe("images");
+    // 切到全能参考后两种都用上了
+    const omni = buildTaskInput(caps, { prompt: "x", op: "omni", images: [11], audios: [12] });
+    expect(omni.input.images).toEqual([11]);
+    expect(omni.input.audios).toEqual([12]);
+    expect(droppedManualRef(omni, { images: [11], audios: [12] })).toBeUndefined();
+    // 已经报了数量超限的不再重复提示；没有手动素材的返回 undefined
+    expect(
+      droppedManualRef({ input: {}, errors: { images: "参考图片最多 1 个" } }, { images: [1, 2] }),
+    ).toBeUndefined();
+    expect(droppedManualRef({ input: {}, errors: {} }, {})).toBeUndefined();
+  });
+});
+
+describe("首尾帧（视频）：恰好两张图，顺序有意义", () => {
+  const frames = (): Capabilities => {
+    const caps = video();
+    caps.ops = ["t2v", "i2v", "flf"];
+    caps.refs.image.max = 2;
+    return caps;
+  };
+
+  test("OP_LABEL / refKindsOf：首尾帧只引用图片", () => {
+    expect(OP_LABEL.flf).toBe("首尾帧");
+    expect(refKindsOf(frames(), "flf")).toEqual(["image"]);
+    expect(acceptableRefKinds(frames())).toEqual(["image"]);
+  });
+
+  test("buildTaskInput：恰好两张通过并保持顺序；一张、三张都拦住", () => {
+    const caps = frames();
+    const ok = buildTaskInput(caps, { prompt: "转场", op: "flf", images: [11, 12] });
+    expect(ok.errors).toEqual({});
+    expect(ok.input.op).toBe("flf");
+    expect(ok.input.images).toEqual([11, 12]);
+
+    // 一张时报错拦住提交（有错误时 input 不会被发送）
+    const one = buildTaskInput(caps, { prompt: "转场", op: "flf", images: [11] });
+    expect(one.errors.images).toContain("首尾帧需要恰好 2 张");
+
+    const three = buildTaskInput(caps, { prompt: "转场", op: "flf", images: [11, 12, 13] });
+    expect(three.errors.images).toContain("首尾帧需要恰好 2 张");
+  });
+
+  test("没有图片时不在这里报（前面连的节点可能还没出图），由提交时的空素材提示处理", () => {
+    const built = buildTaskInput(frames(), { prompt: "转场", op: "flf" });
+    expect(built.input.op).toBe("flf");
+    expect(built.errors.images).toContain("首尾帧");
+  });
+
+  test("文生视频下加第一张图切到图生视频；首尾帧要两张，不当第一张图的落点", () => {
+    expect(opForNewManualRef(frames(), "t2v", "image")).toBe("i2v");
+    expect(opForNewManualRef(frames(), "flf", "image")).toBeUndefined();
   });
 });
