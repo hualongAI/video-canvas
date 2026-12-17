@@ -36,7 +36,7 @@ func userGatewayReviewedProtocol(kind string) (userGatewayDynamicProtocol, bool)
 	case modelcfg.KindImage:
 		return userGatewayDynamicProtocol{plugin: "openai-image", version: "1.4.0"}, true
 	case modelcfg.KindVideo:
-		return userGatewayDynamicProtocol{plugin: "new-api-video", version: "2.2.0"}, true
+		return userGatewayDynamicProtocol{plugin: "new-api-video", version: "2.3.0"}, true
 	case modelcfg.KindText:
 		// Chat Completions 是华龙网关兼容面最广的文本入口；显式覆盖插件默认的 /v1/responses。
 		return userGatewayDynamicProtocol{

@@ -29,11 +29,16 @@
  * 图片字段按协议设置「接口方言」（dialect）写，因为同一条网关路由后面可能是两种上游：
  *   - jws（默认，Muse / Seedance 经 JWS 标准接口）：图片一律放顶层 images[].url，数组位置不解释成首尾帧；
  *     没有首尾帧字段，能力里勾了 flf 会在提交前明确拒绝；
+ *   - jws-full（Seedance 系经 JWS 完整接口，网关在 /v1/videos 里按字段分流）：图片仍放顶层 images[].url；
+ *     视频 / 音频放顶层 video_urls / audio_urls，按生成方式显式写 mode——flf → first-last-frame，
+ *     omni 有视频 → reference-video、只有音频 → reference-audio、只有图 → 不写 mode（走标准形状）；
+ *     t2v / i2v 不带视频音频时不写 mode，请求形状与 jws 完全一致；
  *   - xai（grok-imagine-video 系列，xAI 原生 /v1/videos/generations）：图生的第 1 张是 image（钉住首帧），
  *     其余是 reference_images；首尾帧 flf 恰好两张，image 是首帧、last_frame 是尾帧；全能参考全部放 reference_images。
  *
- * 未开放的字段（first_frame / keyframes / reference_audios / generate_audio 以及视频、音频素材）明确拒绝，
- * 不把未知字段透传或在本地静默丢弃；视频参考（JWS video_urls）需要主站另行接通，见 ops 留档。
+ * 未开放的字段（first_frame / keyframes / reference_audios / generate_audio）明确拒绝，不把未知字段透传或在本地
+ * 静默丢弃；视频 / 音频素材只在 jws-full 方言下接受，其它方言遇到会明确拒绝。
+ * 任务号在 jws-full 下形如 video:<uuid>，查询 / 取片路径不变（网关按前缀分流）。
  *
  * 写法说明：goja 只保证 ES5.1 + 部分 ES6，所以这里用 var / function，不用可选链与空值合并。
  */
@@ -42,9 +47,9 @@ module.exports = {
     apiVersion: 1,
     key: "new-api-video",
     name: "华龙视频",
-    version: "2.2.0",
+    version: "2.3.0",
     vendor: "new-api",
-    description: "华龙网关视频协议：文生视频、图生视频、全能参考、首尾帧（按接口方言写素材字段；异步，完成后下载 mp4）",
+    description: "华龙网关视频协议：文生视频、图生视频、全能参考、首尾帧、参考视频 / 音频（按接口方言写素材字段；异步，完成后下载 mp4）",
     auth: { type: "bearer" },
     channelSettings: {
       as: {
@@ -59,8 +64,8 @@ module.exports = {
         type: "enum",
         label: "接口方言",
         description:
-          "图片字段按哪种上游写：jws = Muse / Seedance（JWS 标准接口，images 数组，无首尾帧）；xai = grok-imagine-video 系列（image / last_frame / reference_images）。",
-        options: ["jws", "xai"],
+          "素材字段按哪种上游写：jws = Muse / Seedance 标准接口（images 数组，无首尾帧）；jws-full = Seedance 系完整接口（首尾帧、参考视频 video_urls、参考音频 audio_urls，由网关在 /v1/videos 内分流）；xai = grok-imagine-video 系列（image / last_frame / reference_images）。",
+        options: ["jws", "jws-full", "xai"],
         required: true,
         default: "jws",
       },
@@ -91,6 +96,7 @@ module.exports = {
       body.aspect_ratio = input.aspect_ratio;
     }
     applyImages(body, input, dialect);
+    applyJWSFullRefs(body, input, dialect);
     return { method: "POST", path: "/v1/videos", json: body, timeout: 60 };
   },
 
@@ -172,12 +178,18 @@ var supportedInputKeys = {
   resolution: true,
   aspect_ratio: true,
   images: true,
+  // videos / audios 只在 jws-full 方言下真正放行（见 rejectUnsupportedInput）
+  videos: true,
+  audios: true,
 };
 
 // 接口方言来自协议设置；旧配置没写按 jws，保持已登记模型的原有请求形状。
 function inputDialect(ctx) {
   var settings = (ctx.channel && ctx.channel.settings) || {};
-  return settings.dialect === "xai" ? "xai" : "jws";
+  if (settings.dialect === "xai") {
+    return "xai";
+  }
+  return settings.dialect === "jws-full" ? "jws-full" : "jws";
 }
 
 // 当前网关没有完成语义和计费验证的字段必须显式失败，避免画布展示可选但请求被悄悄丢弃。
@@ -194,13 +206,27 @@ function rejectUnsupportedInput(input, dialect) {
 
   var op = typeof input.op === "string" ? input.op : "";
   var imageCount = isArray(input.images) ? input.images.length : 0;
+  var videoCount = isArray(input.videos) ? input.videos.length : 0;
+  var audioCount = isArray(input.audios) ? input.audios.length : 0;
+  var videoAudioOpen = dialect === "jws-full";
+  if (!videoAudioOpen && (videoCount > 0 || audioCount > 0)) {
+    throw new Error(
+      "当前渠道（" + (dialect === "xai" ? "xAI 方言" : "JWS 标准接口") + "）未开放参考视频 / 音频，请去掉 videos / audios 素材或把渠道接口方言改为 jws-full"
+    );
+  }
   if (op === "t2v" && imageCount > 0) {
     throw new Error("当前华龙视频文生视频不接受 images；请改用图生视频或全能参考");
+  }
+  if (op === "t2v" && (videoCount > 0 || audioCount > 0)) {
+    throw new Error("当前华龙视频文生视频不接受 videos / audios 素材；请改用全能参考");
   }
   if (op === "i2v" && imageCount === 0) {
     throw new Error("当前华龙视频图生视频需要至少一个 images 素材");
   }
-  if (op === "flf" && dialect !== "xai") {
+  if (op === "i2v" && (videoCount > 0 || audioCount > 0)) {
+    throw new Error("当前华龙视频图生视频只接受图片；参考视频 / 音频请改用全能参考");
+  }
+  if (op === "flf" && dialect === "jws") {
     throw new Error("当前渠道（JWS 标准接口）未开放首尾帧，请在模型能力里去掉首尾帧方式");
   }
   if (op === "flf" && imageCount !== 2) {
@@ -208,6 +234,9 @@ function rejectUnsupportedInput(input, dialect) {
   }
   if (op === "omni" && dialect === "xai" && imageCount === 0) {
     throw new Error("当前渠道的全能参考需要至少一个参考图片");
+  }
+  if (op === "omni" && dialect === "jws-full" && audioCount > 0 && videoCount === 0 && imageCount === 0) {
+    throw new Error("参考音频需要同时带一张参考图片（或一段参考视频）");
   }
 }
 
@@ -238,6 +267,37 @@ function applyImages(body, input, dialect) {
   }
 }
 
+// jws-full 方言：视频 / 音频放顶层 video_urls / audio_urls，并按生成方式显式写 mode。
+// t2v / i2v / 只有图片的 omni 不写 mode——请求形状与 jws 方言一致，网关照旧走标准接口。
+function applyJWSFullRefs(body, input, dialect) {
+  if (dialect !== "jws-full") {
+    return;
+  }
+  var op = typeof input.op === "string" ? input.op : "";
+  var videos = refFiles(input.videos);
+  var audios = refFiles(input.audios);
+  var mode = "";
+  if (op === "flf") {
+    mode = "first-last-frame";
+  } else if (op === "omni" && videos.length > 0) {
+    mode = "reference-video";
+  } else if (op === "omni" && audios.length > 0) {
+    mode = "reference-audio";
+  }
+  if (mode) {
+    body.mode = mode;
+  }
+  if (videos.length > 0) {
+    body.video_urls = videos;
+  }
+  if (audios.length > 0) {
+    body.audio_urls = audios;
+  }
+  if (!mode && (videos.length > 0 || audios.length > 0 || op === "flf")) {
+    throw new Error("当前生成方式不支持参考视频 / 音频，请改用全能参考或首尾帧");
+  }
+}
+
 // 空字符串、null 和空数组表示用户没有选择该字段；false / 0 仍是明确输入。
 function isProvided(value) {
   if (value === undefined || value === null || value === "") {
@@ -249,12 +309,21 @@ function isProvided(value) {
   return true;
 }
 
-// 通用图片素材：宿主把文件引用替换为签名 URL；网关与上游接收 images[].url 字符串。
+// 通用素材引用：宿主把文件引用替换为签名 URL；网关与上游接收 {url: 字符串}（图片）或字符串（视频 / 音频）。
 function refImages(input) {
+  var refs = refFiles(input.images);
   var out = [];
-  var images = isArray(input.images) ? input.images : [];
-  for (var i = 0; i < images.length; i++) {
-    out.push({ url: { __fileRef: images[i], as: "url" } });
+  for (var i = 0; i < refs.length; i++) {
+    out.push({ url: refs[i] });
+  }
+  return out;
+}
+
+function refFiles(list) {
+  var out = [];
+  var items = isArray(list) ? list : [];
+  for (var i = 0; i < items.length; i++) {
+    out.push({ __fileRef: items[i], as: "url" });
   }
   return out;
 }

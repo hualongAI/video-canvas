@@ -102,7 +102,7 @@ func newAPIVideoJSON(body string) func(w http.ResponseWriter, _ *http.Request, _
 
 func TestNewAPIVideoPrecheckAndMeta(t *testing.T) {
 	env := newNewAPIVideoEnv(t, nil)
-	if env.meta.Key != "new-api-video" || env.meta.Version != "2.2.0" || env.meta.Auth.Type != pluginmeta.AuthBearer || env.meta.Vendor != "new-api" {
+	if env.meta.Key != "new-api-video" || env.meta.Version != "2.3.0" || env.meta.Auth.Type != pluginmeta.AuthBearer || env.meta.Vendor != "new-api" {
 		t.Fatalf("meta 不符合预期：%+v", env.meta)
 	}
 	if ep, ok := env.meta.Endpoint("video"); !ok || ep.Mode != pluginmeta.ModeAsync || ep.Method != "POST" || ep.Path != "/v1/videos" {
@@ -510,15 +510,15 @@ func (e *newAPIVideoEnv) snapshotWithSettings(baseURL string, settings map[strin
 	return snap
 }
 
-// 协议设置项：素材传输格式 as 之外，新增接口方言 dialect（jws = images 数组，默认；xai = image / last_frame / reference_images）。
+// 协议设置项：素材传输格式 as 之外，新增接口方言 dialect（jws = images 数组，默认；jws-full = 完整接口；xai = image / last_frame / reference_images）。
 func TestNewAPIVideoMetaDialectSetting(t *testing.T) {
 	env := newNewAPIVideoEnv(t, nil)
 	field, ok := env.meta.ChannelSettings.Get("dialect")
 	if !ok {
 		t.Fatalf("缺少 dialect 协议设置项：%+v", env.meta.ChannelSettings)
 	}
-	if field.Type != "enum" || field.Default != "jws" || len(field.Options) != 2 {
-		t.Fatalf("dialect 应是 jws / xai 的枚举，默认 jws：%+v", field)
+	if field.Type != "enum" || field.Default != "jws" || len(field.Options) != 3 {
+		t.Fatalf("dialect 应是 jws / jws-full / xai 的枚举，默认 jws：%+v", field)
 	}
 	if _, ok := env.meta.ChannelSettings.Get("as"); !ok {
 		t.Fatal("缺少 as 协议设置项")
@@ -638,5 +638,233 @@ func TestNewAPIVideoJWSRejectsFirstLastFrame(t *testing.T) {
 	}
 	if len(up.requests) != 0 {
 		t.Fatalf("应在提交前拒绝，实际请求：%+v", up.requests)
+	}
+}
+
+// jws-full 方言（Seedance 系完整接口）：能力里开了参考视频 / 音频，提交时把它们写成顶层字符串数组并显式写 mode。
+func newAPIVideoJWSFullSnapshot(env *newAPIVideoEnv, baseURL string) *provider.Snapshot {
+	snap := env.snapshotWithSettings(baseURL, map[string]any{"as": "url", "dialect": "jws-full"})
+	snap.Model.UpstreamModel = "Seedance 2.5 ·原生过脸"
+	snap.Model.Capabilities = newAPIVideoCaps()
+	snap.Model.Capabilities.Refs = modelcfg.Refs{
+		Image: modelcfg.RefSpec{On: true, Max: 30, MaxMB: 10},
+		Video: modelcfg.RefSpec{On: true, Max: 10, MaxMB: 50},
+		Audio: modelcfg.RefSpec{On: true, Max: 3, MaxMB: 50},
+	}
+	return snap
+}
+
+func refURLStrings(t *testing.T, value any) []string {
+	t.Helper()
+	items, _ := value.([]any)
+	out := make([]string, 0, len(items))
+	for i, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			t.Fatalf("第 %d 项应是字符串地址，实际 %T：%v", i, item, item)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func TestNewAPIVideoJWSFullWritesReferenceMediaAndMode(t *testing.T) {
+	cases := []struct {
+		name  string
+		input map[string]any
+		check func(t *testing.T, b map[string]any)
+	}{
+		{"全能参考带视频：reference-video，视频 / 音频 / 图片都在顶层", map[string]any{
+			"prompt": "参考视频里的人物跟着音频说话", "op": "omni", "duration": float64(5), "resolution": "720p",
+			"images": []uint64{1}, "videos": []uint64{2}, "audios": []uint64{3},
+		}, func(t *testing.T, b map[string]any) {
+			if b["mode"] != "reference-video" {
+				t.Fatalf("mode 应是 reference-video：%v", b)
+			}
+			if got := refURLStrings(t, b["video_urls"]); len(got) != 1 || got[0] != newAPIVideoRefURL {
+				t.Fatalf("video_urls 应是签名地址字符串数组：%v", b["video_urls"])
+			}
+			if got := refURLStrings(t, b["audio_urls"]); len(got) != 1 || got[0] != newAPIVideoRefURL {
+				t.Fatalf("audio_urls 应是签名地址字符串数组：%v", b["audio_urls"])
+			}
+			images, _ := b["images"].([]any)
+			if len(images) != 1 {
+				t.Fatalf("images 应仍有 1 张：%v", b)
+			}
+			for _, k := range []string{"image", "reference_images", "last_frame"} {
+				if _, ok := b[k]; ok {
+					t.Fatalf("不应有 xai 方言的 %s：%v", k, b)
+				}
+			}
+		}},
+		{"全能参考只有音频 + 一张图：reference-audio", map[string]any{
+			"prompt": "跟着音频说话", "op": "omni", "images": []uint64{1}, "audios": []uint64{3},
+		}, func(t *testing.T, b map[string]any) {
+			if b["mode"] != "reference-audio" || len(refURLStrings(t, b["audio_urls"])) != 1 {
+				t.Fatalf("应是 reference-audio + audio_urls：%v", b)
+			}
+			if _, ok := b["video_urls"]; ok {
+				t.Fatalf("不应有 video_urls：%v", b)
+			}
+		}},
+		{"首尾帧：first-last-frame，两张图仍在 images", map[string]any{
+			"prompt": "从首帧过渡到尾帧", "op": "flf", "images": []uint64{1, 2},
+		}, func(t *testing.T, b map[string]any) {
+			if b["mode"] != "first-last-frame" {
+				t.Fatalf("mode 应是 first-last-frame：%v", b)
+			}
+			images, _ := b["images"].([]any)
+			if len(images) != 2 {
+				t.Fatalf("images 应有 2 张：%v", b)
+			}
+			for _, k := range []string{"video_urls", "audio_urls", "image", "last_frame"} {
+				if _, ok := b[k]; ok {
+					t.Fatalf("不应有 %s：%v", k, b)
+				}
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"data":{"id":"video:11111111-2222-4333-8444-555555555555","status":"queued"}}`))
+			env := newNewAPIVideoEnv(t, nil)
+			sub, err := env.exec.Submit(context.Background(), newAPIVideoJWSFullSnapshot(env, srv.URL), provider.SubmitInput{
+				Task: provider.TaskRef{ID: 7, UserID: 9}, Input: tc.input,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sub.ProviderTaskID != "video:11111111-2222-4333-8444-555555555555" {
+				t.Fatalf("任务号应是 data.id 原文：%+v", sub)
+			}
+			if got := up.last(); got.Path != "/v1/videos" || got.Body["model"] != "Seedance 2.5 ·原生过脸" {
+				t.Fatalf("上游请求不符：%+v", got)
+			}
+			tc.check(t, up.last().Body)
+		})
+	}
+}
+
+// jws-full 方言下，不带视频 / 音频 / 首尾帧的请求形状必须和 jws 完全一致（不写 mode），网关照旧走标准接口。
+func TestNewAPIVideoJWSFullPlainRequestsKeepStandardShape(t *testing.T) {
+	for name, input := range map[string]map[string]any{
+		"文生视频":    {"prompt": "海边日落", "op": "t2v", "duration": float64(5), "resolution": "720p", "aspect_ratio": "16:9"},
+		"图生视频":    {"prompt": "动起来", "op": "i2v", "images": []uint64{1, 2}},
+		"全能参考只有图": {"prompt": "参考这两张图", "op": "omni", "images": []uint64{1, 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"id":"nv_std"}`))
+			env := newNewAPIVideoEnv(t, nil)
+			if _, err := env.exec.Submit(context.Background(), newAPIVideoJWSFullSnapshot(env, srv.URL), provider.SubmitInput{
+				Task: provider.TaskRef{ID: 8, UserID: 9}, Input: input,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			b := up.last().Body
+			for _, k := range []string{"mode", "video_urls", "audio_urls"} {
+				if _, ok := b[k]; ok {
+					t.Fatalf("标准形状不应有 %s：%v", k, b)
+				}
+			}
+			if input["op"] == "omni" {
+				if images, _ := b["images"].([]any); len(images) != 2 {
+					t.Fatalf("只有图的 omni 仍应是 images 数组：%v", b)
+				}
+			}
+		})
+	}
+}
+
+// jws-full 的素材规则：只有音频没有图 / 视频在提交前拒绝；文生 / 图生带视频音频也拒绝。
+func TestNewAPIVideoJWSFullRejectsUnsupportedMediaCombos(t *testing.T) {
+	cases := map[string]map[string]any{
+		"参考音频没有图": {"prompt": "x", "op": "omni", "audios": []uint64{3}},
+		"文生视频带视频": {"prompt": "x", "op": "t2v", "videos": []uint64{2}},
+		"图生视频带音频": {"prompt": "x", "op": "i2v", "images": []uint64{1}, "audios": []uint64{3}},
+	}
+	for name, input := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"id":"should_not_submit"}`))
+			env := newNewAPIVideoEnv(t, nil)
+			if _, err := env.exec.Submit(context.Background(), newAPIVideoJWSFullSnapshot(env, srv.URL), provider.SubmitInput{
+				Task: provider.TaskRef{ID: 9, UserID: 9}, Input: input,
+			}); err == nil {
+				t.Fatalf("%s 应在提交前拒绝", name)
+			}
+			if len(up.requests) != 0 {
+				t.Fatalf("应在提交前拒绝，实际请求：%+v", up.requests)
+			}
+		})
+	}
+	// xai 方言同样不接受 videos / audios
+	srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"id":"should_not_submit"}`))
+	env := newNewAPIVideoEnv(t, nil)
+	snap := env.snapshotWithSettings(srv.URL, map[string]any{"as": "url", "dialect": "xai"})
+	snap.Model.Capabilities = newAPIVideoCaps()
+	snap.Model.Capabilities.Refs.Video = modelcfg.RefSpec{On: true, Max: 10, MaxMB: 50}
+	_, err := env.exec.Submit(context.Background(), snap, provider.SubmitInput{
+		Task: provider.TaskRef{ID: 10, UserID: 9}, Input: map[string]any{"prompt": "x", "op": "omni", "videos": []uint64{2}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "videos") {
+		t.Fatalf("xai 方言应明确拒绝 videos，实际：%v", err)
+	}
+	if len(up.requests) != 0 {
+		t.Fatalf("应在提交前拒绝，实际请求：%+v", up.requests)
+	}
+}
+
+// video:<uuid> 任务号：查询 / 取片路径与普通任务一致（encodeURIComponent 后网关按前缀分流），轮询到 done 再取片。
+func TestNewAPIVideoJWSFullTaskLifecycle(t *testing.T) {
+	const taskID = "video:11111111-2222-4333-8444-555555555555"
+	up := &fakeNewAPI{}
+	up.handler = func(w http.ResponseWriter, r *http.Request, _ map[string]any) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/videos":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{"id":"` + taskID + `","status":"queued"}}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/content"):
+			if r.URL.EscapedPath() != "/v1/videos/generations/video%3A11111111-2222-4333-8444-555555555555/content" {
+				t.Fatalf("取片路径应 encodeURIComponent 任务号：%s", r.URL.EscapedPath())
+			}
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write([]byte("JWS-MP4"))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/videos/generations/"):
+			if r.URL.EscapedPath() != "/v1/videos/generations/video%3A11111111-2222-4333-8444-555555555555" {
+				t.Fatalf("查询路径应 encodeURIComponent 任务号：%s", r.URL.EscapedPath())
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"` + taskID + `","status":"done","video":{"url":"/v1/videos/` + taskID + `/content"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}
+	srv := httptest.NewServer(up)
+	defer srv.Close()
+
+	saver := &fakeSaver{}
+	env := newNewAPIVideoEnv(t, func(o *plugin.Options) { o.Saver = saver })
+	snap := newAPIVideoJWSFullSnapshot(env, srv.URL)
+	ref := provider.TaskRef{ID: 11, UserID: 9}
+	sub, err := env.exec.Submit(context.Background(), snap, provider.SubmitInput{
+		Task: ref, Input: map[string]any{"prompt": "x", "op": "omni", "videos": []uint64{2}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sub.ProviderTaskID != taskID {
+		t.Fatalf("任务号不符：%+v", sub)
+	}
+	ref.ProviderTaskID = sub.ProviderTaskID
+	done, err := env.exec.Query(context.Background(), snap, ref)
+	if err != nil || done.Status != provider.StatusRunning {
+		t.Fatalf("done 的第一轮应先返回 running：%+v %v", done, err)
+	}
+	ref.State = done.State
+	finished, err := env.exec.Query(context.Background(), snap, ref)
+	if err != nil || finished.Status != provider.StatusSucceeded {
+		t.Fatalf("取片后应成功：%+v %v", finished, err)
+	}
+	if saver.body != "JWS-MP4" {
+		t.Fatalf("应取到 mp4 内容：%q", saver.body)
 	}
 }
