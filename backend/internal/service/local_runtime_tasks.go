@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
+
 	"video-canvas/internal/model"
 	"video-canvas/internal/pkg/errcode"
+	"video-canvas/internal/pkg/logger"
 	"video-canvas/internal/provider"
 	"video-canvas/internal/provider/modelcfg"
 )
@@ -382,6 +386,20 @@ func (s *LocalRuntimeService) submitUpstream(ctx context.Context, task *localRun
 	return nil
 }
 
+// localRuntimeLogURLPattern 匹配日志里不该出现的素材与上游地址；失败原因里偶尔带整条 URL。
+var localRuntimeLogURLPattern = regexp.MustCompile(`https?://\S+`)
+
+// localRuntimeLogError 把失败原因压成一行可以进日志的文本：换行换空格、地址打码、最多 300 字。
+// 回执里只给用户一句通用提示（见 markSubmitFailed），真正的原因留在服务端日志里排查用。
+func localRuntimeLogError(err error) string {
+	text := strings.Join(strings.Fields(err.Error()), " ")
+	text = localRuntimeLogURLPattern.ReplaceAllString(text, "<url>")
+	if len(text) > 300 {
+		text = text[:300] + "…"
+	}
+	return text
+}
+
 func (s *LocalRuntimeService) handleSubmitError(ctx context.Context, task *localRuntimeTask, err error) error {
 	task.mu.Lock()
 	if task.cancelRequested || model.IsTerminalStatus(task.Status) || task.Status == model.LocalRuntimeTaskUnknown {
@@ -389,6 +407,12 @@ func (s *LocalRuntimeService) handleSubmitError(ctx context.Context, task *local
 		return nil
 	}
 	class := provider.ClassOf(err)
+	logger.Ctx(ctx).Warn("本地运行时任务提交失败",
+		zap.String("event", "local-runtime.submit.failed"),
+		logger.GenRun(task.ID),
+		zap.String("class", string(class)),
+		zap.String("error", localRuntimeLogError(err)),
+	)
 	switch class {
 	case provider.ClassSubmitUnknown:
 		task.Status, task.GenerationStatus = model.LocalRuntimeTaskUnknown, model.LocalRuntimeTaskUnknown
