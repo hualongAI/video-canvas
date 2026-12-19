@@ -2,7 +2,7 @@ import { Fragment, useRef, useState } from "react";
 import { Link2, Loader2, Upload, X } from "lucide-react";
 
 import { uploadAsset } from "@/api/asset";
-import type { Capabilities, GenerationOp, RefKind } from "@/api/model/type";
+import type { Capabilities, GenerationOp, ParamOption, RefKind } from "@/api/model/type";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -26,6 +26,8 @@ import {
   paramConditionValue,
   paramVisible,
   refKindsOf,
+  refLabelForOp,
+  refSpecForOp,
   refUploadError,
   REF_KEYS,
   toAssetNumber,
@@ -74,18 +76,20 @@ const isRatioParam = (field: ParamEntry) =>
 /** 比例：带比例图形的网格按钮 */
 function RatioGrid({
   field,
+  options,
   value,
   disabled,
   onChange,
 }: {
   field: ParamEntry;
+  options: ParamOption[];
   value: unknown;
   disabled?: boolean;
   onChange: (value: unknown) => void;
 }) {
   return (
     <div role="radiogroup" aria-label={field.label} className="grid grid-cols-4 gap-1">
-      {(field.options ?? []).map((option) => {
+      {options.map((option) => {
         const active = String(option) === String(value);
         return (
           <button
@@ -186,17 +190,37 @@ function SegmentedControl({
 /** 数字参数（如时长）：滑块 + 数字输入框 + 单位，滑块下标注最短 / 最长 */
 function NumberControl({
   field,
+  allowed,
   value,
   disabled,
   invalid,
   onChange,
 }: {
   field: ParamEntry;
+  allowed: Set<string> | null;
   value: unknown;
   disabled?: boolean;
   invalid?: boolean;
   onChange: (value: unknown) => void;
 }) {
+  const options = (field.options ?? []).filter(
+    (option) => allowed === null || allowed.has(String(option)),
+  );
+  if (options.length > 0) {
+    return (
+      <SegmentedControl
+        label={field.label}
+        options={options.map((option) => ({
+          value: Number(option),
+          text: `${option}${field.unit ?? ""}`,
+        }))}
+        value={value}
+        disabled={disabled}
+        invalid={invalid}
+        onChange={onChange}
+      />
+    );
+  }
   const min = field.min ?? 0;
   const max = field.max ?? min;
   const n = typeof value === "number" ? value : Number(value);
@@ -245,6 +269,34 @@ function NumberControl({
         </span>
       </div>
     </div>
+  );
+}
+
+/** 文本参数：单行输入框 */
+function StringControl({
+  field,
+  value,
+  disabled,
+  invalid,
+  onChange,
+}: {
+  field: ParamEntry;
+  value: unknown;
+  disabled?: boolean;
+  invalid?: boolean;
+  onChange: (value: unknown) => void;
+}) {
+  return (
+    <Input
+      type="text"
+      aria-label={field.label}
+      aria-invalid={invalid}
+      disabled={disabled}
+      className="h-8 w-full text-xs"
+      placeholder="请输入"
+      value={typeof value === "string" ? value : ""}
+      onChange={(event) => onChange(event.target.value === "" ? undefined : event.target.value)}
+    />
   );
 }
 
@@ -437,6 +489,7 @@ export function ParamRow({
   caps,
   field,
   params,
+  op,
   error,
   disabled,
   onChange,
@@ -444,6 +497,7 @@ export function ParamRow({
   caps?: Capabilities;
   field: ParamEntry;
   params: Record<string, unknown>;
+  op?: GenerationOp;
   error?: string;
   disabled?: boolean;
   onChange: (name: string, value: unknown) => void;
@@ -451,11 +505,13 @@ export function ParamRow({
   const value = effectiveValue(field, params, field.name);
   const invalid = !!error;
   const set = (next: unknown) => onChange(field.name, next);
+  const allowed = allowedValues(caps, field, params, op);
   let control;
   if (field.type === "number") {
     control = (
       <NumberControl
         field={field}
+        allowed={allowed}
         value={value}
         disabled={disabled}
         invalid={invalid}
@@ -485,10 +541,24 @@ export function ParamRow({
         onChange={set}
       />
     );
+  } else if (field.type === "string") {
+    control = (
+      <StringControl
+        field={field}
+        value={value}
+        disabled={disabled}
+        invalid={invalid}
+        onChange={set}
+      />
+    );
   } else if (isRatioParam(field)) {
-    control = <RatioGrid field={field} value={value} disabled={disabled} onChange={set} />;
+    const options = (field.options ?? []).filter(
+      (option) => allowed === null || allowed.has(String(option)),
+    );
+    control = (
+      <RatioGrid field={field} options={options} value={value} disabled={disabled} onChange={set} />
+    );
   } else {
-    const allowed = allowedValues(caps, field, params);
     const options = (field.options ?? []).filter(
       (option) => allowed === null || allowed.has(String(option)),
     );
@@ -687,7 +757,9 @@ function RefCard({
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>
-        <span className="text-muted-foreground self-center text-[10px]">单个 ≤ {maxMb} MB</span>
+        {maxMb > 0 && (
+          <span className="text-muted-foreground self-center text-[10px]">单个 ≤ {maxMb} MB</span>
+        )}
       </div>
       <input
         ref={inputRef}
@@ -747,24 +819,27 @@ export function VideoParamPanel({
       {textOnly && (
         <p className="text-muted-foreground text-xs">当前方式只用文字，不使用参考素材</p>
       )}
-      {REF_KEYS.filter((ref) => kinds.includes(ref.kind)).map((ref) => (
-        <RefCard
-          key={ref.key}
-          refKey={ref.key}
-          kind={ref.kind}
-          label={ref.label}
-          max={caps.refs[ref.kind].max}
-          maxMb={caps.refs[ref.kind].max_mb}
-          links={bindings[ref.key]}
-          manual={manualRefs(params, ref.key).map(String)}
-          assets={paramAssets}
-          error={showErrors ? errors[ref.key] : undefined}
-          disabled={disabled}
-          onAdd={onAddRef}
-          onRemove={onRemoveRef}
-          listAssets={listAssets}
-        />
-      ))}
+      {REF_KEYS.filter((ref) => kinds.includes(ref.kind)).map((ref) => {
+        const spec = refSpecForOp(caps, ref.kind, op);
+        return (
+          <RefCard
+            key={ref.key}
+            refKey={ref.key}
+            kind={ref.kind}
+            label={refLabelForOp(caps, ref.kind, op)}
+            max={spec?.on ? spec.max : 0}
+            maxMb={spec?.max_mb ?? 0}
+            links={bindings[ref.key]}
+            manual={manualRefs(params, ref.key).map(String)}
+            assets={paramAssets}
+            error={showErrors ? errors[ref.key] : undefined}
+            disabled={disabled}
+            onAdd={onAddRef}
+            onRemove={onRemoveRef}
+            listAssets={listAssets}
+          />
+        );
+      })}
       <PixelSummary caps={caps} params={params} op={op} />
       {commonFields.map((field) => (
         <Fragment key={field.name}>
@@ -772,6 +847,7 @@ export function VideoParamPanel({
             caps={caps}
             field={field}
             params={params}
+            op={op}
             error={showErrors ? errors[field.name] : undefined}
             disabled={disabled}
             onChange={onChange}
@@ -790,6 +866,7 @@ export function VideoParamPanel({
                 caps={caps}
                 field={field}
                 params={params}
+                op={op}
                 error={showErrors ? errors[field.name] : undefined}
                 disabled={disabled}
                 onChange={onChange}

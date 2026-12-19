@@ -1,5 +1,17 @@
-/** 生成方式：视频 t2v 文生 / i2v 图生 / omni 全能参考，图片 t2i 文生图 / i2i 图生图 */
-export type GenerationOp = "t2v" | "i2v" | "omni" | "flf" | "t2i" | "i2i";
+/**
+ * 生成方式：视频 t2v 文生 / i2v 图生 / omni 全能参考 / flf 首尾帧 / edit 视频编辑 / extend 视频延展 /
+ * upscale 视频超分，图片 t2i 文生图 / i2i 图生图
+ */
+export type GenerationOp =
+  | "t2v"
+  | "i2v"
+  | "omni"
+  | "flf"
+  | "edit"
+  | "extend"
+  | "upscale"
+  | "t2i"
+  | "i2i";
 
 /** 参考素材的种类 */
 export type RefKind = "image" | "video" | "audio";
@@ -15,9 +27,9 @@ export interface RefSpec {
 }
 
 /** 生成参数的取值类型 */
-export type ParamType = "enum" | "number" | "boolean" | "image";
+export type ParamType = "enum" | "number" | "boolean" | "string" | "image";
 
-/** enum 的可选值：字符串或数字 */
+/** enum 的可选值（字符串或数字）或 number 的离散整数值 */
 export type ParamOption = string | number;
 
 /** 条件值是标量表示相等，是数组表示 one-of */
@@ -43,8 +55,9 @@ export interface ParamField {
   hint?: string;
   /** 收进高级参数区域 */
   advanced?: boolean;
-  /** enum 的可选值 */
+  /** enum 的可选值；number 的离散整数值 */
   options?: ParamOption[];
+  /** 默认值；类型需与参数类型一致（string 为文本） */
   default?: ParamOption | boolean;
   /** number：滑块范围与步长（整数） */
   min?: number;

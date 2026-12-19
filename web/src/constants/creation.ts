@@ -25,7 +25,6 @@ export const CREATION_MODES: CreationModeInfo[] = [
   { id: "audio", label: "音频生成", desc: "配音、音效和配乐", icon: Music },
 ];
 
-
 /**
  * 输入框空着时的引导文案，跟着创作模式说明用户能写什么、能补什么素材。
  * @param mode 当前创作模式

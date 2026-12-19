@@ -296,6 +296,149 @@ export interface ImportModelsResult {
   skipped: string[];
 }
 
+/** 从 sub2api 同步视频或图片模型时的单模型计划动作 */
+export type CatalogSyncAction =
+  /** 新建模型（始终先以未启用创建） */
+  | "create"
+  /** 更新已有模型的视频或图片能力与参数 */
+  | "update"
+  /** 能力与主站目录一致，无需变更 */
+  | "unchanged"
+  /** 因校验失败或冲突跳过 */
+  | "skipped";
+
+/** 目录同步的模型类型 */
+export type CatalogSyncKind =
+  /** 视频模型目录 */
+  | "video"
+  /** 图片模型目录 */
+  | "image";
+
+/** 同步应用 / 回滚后的单模型执行状态 */
+export type CatalogSyncRunStatus =
+  /** 已应用 */
+  | "applied"
+  /** 已跳过 */
+  | "skipped"
+  /** 已恢复同步前正文 */
+  | "restored"
+  /** 已删除本次新建的模型 */
+  | "deleted";
+
+/** 预览结果里的动作计数 */
+export interface CatalogSyncSummary {
+  /** 将新建的模型数 */
+  create: number;
+  /** 将更新的模型数 */
+  update: number;
+  /** 无需变更的模型数 */
+  unchanged: number;
+  /** 跳过的模型数 */
+  skipped: number;
+}
+
+/** 预览里现有 / 目标模型的简要能力摘要 */
+export interface CatalogSyncModelSummary {
+  /** 展示名称 */
+  label: string;
+  /** 是否启用 */
+  enabled: boolean;
+  /** 排序值 */
+  sort: number;
+  /** 协议插件 key */
+  plugin?: string;
+  /** 协议插件版本号 */
+  plugin_version?: string;
+  /** 上游模型名 */
+  upstream_model: string;
+  /** 生成方式列表 */
+  ops: string[];
+  /** 生成参数名列表 */
+  param_names: string[];
+}
+
+/** 预览中的一条模型变更 */
+export interface CatalogSyncPreviewModel {
+  /** 计划动作 */
+  action: CatalogSyncAction | (string & {});
+  /** 模型 key */
+  key: string;
+  /** 上游模型名 */
+  upstream_model: string;
+  /** 新建模型的展示名称 */
+  display_name?: string;
+  /** 跳过或需要关注的原因 */
+  issue?: string;
+  /** 新建模型的草稿正文 */
+  draft?: Record<string, unknown>;
+  /** 更新前的模型摘要 */
+  before?: CatalogSyncModelSummary;
+  /** 更新后的模型摘要 */
+  after?: CatalogSyncModelSummary;
+}
+
+/** POST /admin/ai/models/catalog-sync/preview 的结果；token 只用于确认应用或回滚 */
+export interface CatalogSyncPreview {
+  /** 一次性确认 token，不展示也不写日志 */
+  token: string;
+  /** 确认 token 的过期时间（RFC3339） */
+  expires_at: string;
+  /** 预览对应的渠道 key */
+  channel: string;
+  /** 本次同步的模型类型 */
+  kind: CatalogSyncKind;
+  /** 主站视频或图片目录 revision */
+  catalog_revision: number;
+  /** 主站视频或图片目录 ETag（可能缺省） */
+  catalog_etag?: string;
+  /** 动作计数 */
+  summary: CatalogSyncSummary;
+  /** 模型级预览列表 */
+  models: CatalogSyncPreviewModel[];
+}
+
+/** 应用或回滚时单个模型的执行结果 */
+export interface CatalogSyncApplyModel {
+  /** 原计划动作 */
+  action: CatalogSyncAction | (string & {});
+  /** 模型 key */
+  key: string;
+  /** 上游模型名 */
+  upstream_model: string;
+  /** 执行状态 */
+  status: CatalogSyncRunStatus | (string & {});
+  /** 跳过或失败原因（后端已脱敏） */
+  issue?: string;
+}
+
+/** POST /admin/ai/models/catalog-sync/apply 的结果 */
+export interface CatalogSyncApplyResult {
+  /** 实际应用数 */
+  applied: number;
+  /** 其中新建数 */
+  created: number;
+  /** 其中更新数 */
+  updated: number;
+  /** 跳过数 */
+  skipped: number;
+  /** 应用时的目录 revision */
+  catalog_revision: number;
+  /** 模型级执行结果 */
+  models: CatalogSyncApplyModel[];
+}
+
+/** POST /admin/ai/models/catalog-sync/rollback 的结果 */
+export interface CatalogSyncRollbackResult {
+  /** 恢复的已有模型数 */
+  restored: number;
+  /** 删除的本次新建模型数 */
+  deleted: number;
+  /** 跳过数 */
+  skipped: number;
+  /** 模型级执行结果 */
+  models: CatalogSyncApplyModel[];
+}
+
 /** POST /admin/ai/plugins/:key/upgrade-models 的结果：逐个处理，失败不中断 */
 export interface UpgradeModelsResult {
   /** 实际升到的版本 */

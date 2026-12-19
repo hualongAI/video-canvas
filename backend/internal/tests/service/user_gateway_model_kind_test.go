@@ -25,7 +25,7 @@ func TestUserGatewayVideoCatalogExcludesRegisteredImageModels(t *testing.T) {
 			userGatewaySeedProtocolModel(t, registry, repo,
 				"image-only", "hualong-gateway", "openai-image", "1.4.0",
 				modelcfg.KindImage, "gpt-image-2-5-flare-official")
-			userGatewaySeedProtocolVersion(t, repo, "new-api-video", "2.3.0", modelcfg.KindVideo)
+			userGatewaySeedProtocolVersion(t, repo, "new-api-video", "3.0.0", modelcfg.KindVideo)
 			if !enabled {
 				if err := registry.SetModelEnabled(ctx, "image-only", false, 1); err != nil {
 					t.Fatal(err)
@@ -57,7 +57,7 @@ func TestAIConfigDynamicSnapshotRejectsRegisteredModelOfAnotherKind(t *testing.T
 	userGatewaySeedProtocolModel(t, registry, repo,
 		"image-only", "hualong-gateway", "openai-image", "1.4.0",
 		modelcfg.KindImage, "gpt-image-2-5-flare-official")
-	userGatewaySeedProtocolVersion(t, repo, "new-api-video", "2.3.0", modelcfg.KindVideo)
+	userGatewaySeedProtocolVersion(t, repo, "new-api-video", "3.0.0", modelcfg.KindVideo)
 
 	if _, err := registry.DynamicSnapshot(ctx, modelcfg.KindVideo, "gpt-image-2-5-flare-official"); !errors.Is(err, provider.ErrModelUnavailable) {
 		t.Fatalf("直接提交动态视频标识也不得绕过已登记的图片类型：%v", err)

@@ -26,13 +26,38 @@ func refKindsOfOp(op string) []string {
 		return []string{"image"}
 	case OpOmni:
 		return []string{"image", "video", "audio"}
+	case OpEdit, OpExtend, OpUpscale:
+		return []string{"video"}
 	}
 	return nil
 }
 
-// RefKindsUsed 返回当前生成方式真正会带给模型的参考素材种类：方式允许，且 refs 里开启。
+// isSourceVideoOp 判断生成方式是否以一段源视频为固有输入。
+func isSourceVideoOp(op string) bool {
+	return op == OpEdit || op == OpExtend || op == OpUpscale
+}
+
+// sourceVideoOpLabel 返回源视频类生成方式的中文名，用于错误提示。
+func sourceVideoOpLabel(op string) string {
+	switch op {
+	case OpEdit:
+		return "视频编辑"
+	case OpExtend:
+		return "视频延展"
+	case OpUpscale:
+		return "视频超分"
+	}
+	return "视频处理"
+}
+
+// RefKindsUsed 返回当前生成方式真正会带给模型的素材种类：方式允许，且 refs 里开启；
+// 编辑 / 延展 / 超分的源视频是固有输入，始终返回 video。
 // 其余种类的上游素材即使连着也会被忽略，提示词里也就没有它的编号。
 func RefKindsUsed(c Capabilities, op string) []string {
+	// 编辑 / 延展 / 超分的源视频是生成方式的固有输入，不受 refs.video（参考视频）开关控制。
+	if isSourceVideoOp(op) {
+		return []string{"video"}
+	}
 	var used []string
 	for _, kind := range refKindsOfOp(op) {
 		if c.Refs.Of(kind).On {
@@ -43,21 +68,23 @@ func RefKindsUsed(c Capabilities, op string) []string {
 }
 
 // validateInput 按能力校验并规范化任务输入。输出只包含这些键：
-//   - prompt：string，必填，不超过 prompt.max_length 个字符；
+//   - prompt：string，除 upscale 外必填，不超过 prompt.max_length 个字符；
 //   - op：string，仅 video / image，省略取第一种生成方式；
 //   - 每个生成参数：只接受 open=true 的，其余一律取 default（enum -> 选项里声明的值，数字统一为 float64；number -> float64；boolean -> bool）；
-//   - images / videos / audios：素材 id（uint64）数组，只保留当前生成方式允许、且 refs 里开启的种类，数量不超过 refs.<种类>.max。
+//   - images / videos / audios：素材 id（uint64）数组，只保留当前生成方式允许、且 refs 里开启的种类，数量不超过 refs.<种类>.max；
+//     edit / extend / upscale 必须恰好带 1 个源视频，upscale 还必须带有效 resolution。
 //
 // 未知键忽略。
 func validateInput(kind string, c Capabilities, in map[string]any) (map[string]any, []FieldError) {
 	out := map[string]any{}
 	var errs []FieldError
 
-	errs = append(errs, inputPrompt(c, in, out)...)
 	op, opErrs := inputOp(kind, c, in, out)
 	errs = append(errs, opErrs...)
+	errs = append(errs, inputPrompt(c, op, in, out)...)
 	errs = append(errs, inputParams(c, op, in, out)...)
 	errs = append(errs, inputRefs(c, op, in, out)...)
+	errs = append(errs, inputUpscale(op, out, errs)...)
 
 	if len(errs) > 0 {
 		return nil, errs
@@ -65,17 +92,50 @@ func validateInput(kind string, c Capabilities, in map[string]any) (map[string]a
 	return out, nil
 }
 
-// inputPrompt 校验提示词：必填、不超过字数上限。
-func inputPrompt(c Capabilities, in, out map[string]any) []FieldError {
+// inputUpscale 校验超分必须带有效清晰度：来自已提交的开放值或参数默认值，缺失或空白都报错。
+func inputUpscale(op string, out map[string]any, errs []FieldError) []FieldError {
+	if op != OpUpscale {
+		return nil
+	}
+	for _, e := range errs {
+		if e.Field == "resolution" {
+			return nil
+		}
+	}
+	if hasResolutionValue(out["resolution"]) {
+		return nil
+	}
+	return []FieldError{{Field: "resolution", Message: "视频超分需要清晰度（resolution）"}}
+}
+
+// hasResolutionValue 判断 resolution 是否有有效值：必须有值，字符串不能是空白。
+func hasResolutionValue(raw any) bool {
+	if raw == nil {
+		return false
+	}
+	if s, ok := raw.(string); ok {
+		return strings.TrimSpace(s) != ""
+	}
+	return true
+}
+
+// inputPrompt 校验提示词：不超过字数上限；除超分外必填（超分只需要源视频和目标清晰度）。
+func inputPrompt(c Capabilities, op string, in, out map[string]any) []FieldError {
 	prompt, _ := in["prompt"].(string)
 	switch n := utf8.RuneCountInString(prompt); {
-	case strings.TrimSpace(prompt) == "":
+	case !isPromptOptionalOp(op) && strings.TrimSpace(prompt) == "":
 		return []FieldError{{Field: "prompt", Message: "提示词不能为空"}}
 	case n > c.Prompt.MaxLength:
 		return []FieldError{{Field: "prompt", Message: fmt.Sprintf("提示词不能超过 %d 个字符（当前 %d 个）", c.Prompt.MaxLength, n)}}
 	}
-	out["prompt"] = prompt
+	if strings.TrimSpace(prompt) != "" {
+		out["prompt"] = prompt
+	}
 	return nil
+}
+
+func isPromptOptionalOp(op string) bool {
+	return op == OpUpscale
 }
 
 // inputOp 校验生成方式（仅 video / image）：省略取第一种；返回最终生效的方式。
@@ -256,19 +316,46 @@ func inputRefs(c Capabilities, op string, in, out map[string]any) []FieldError {
 	used := RefKindsUsed(c, op)
 	for _, m := range MediaKinds {
 		spec := c.Refs.Of(m.Kind)
-		if in[m.Key] == nil || !inStrings(used, m.Kind) {
+		sourceVideo := m.Kind == "video" && isSourceVideoOp(op)
+		if sourceVideo {
+			// 源视频固定 1 个；不依赖 refs.video.on / max。
+			spec.On = true
+			spec.Max = 1
+		}
+		if !inStrings(used, m.Kind) {
 			continue // 当前方式不使用这种素材：忽略
 		}
-		ids, err := refIDs(in[m.Key])
+		raw, provided := in[m.Key]
+		var ids []uint64
+		if provided && raw != nil {
+			var err string
+			ids, err = refIDs(raw)
+			if err != "" {
+				errs = append(errs, FieldError{Field: m.Key, Message: err})
+				continue
+			}
+		}
+		if sourceVideo {
+			switch {
+			case len(ids) == 0:
+				errs = append(errs, FieldError{Field: m.Key, Message: sourceVideoOpLabel(op) + "需要恰好 1 个源视频"})
+			case len(ids) > 1:
+				errs = append(errs, FieldError{Field: m.Key, Message: fmt.Sprintf("源视频需要恰好 1 个（当前 %d 个）", len(ids))})
+			default:
+				out[m.Key] = ids
+			}
+			continue
+		}
+		if len(ids) == 0 {
+			continue
+		}
 		switch {
-		case err != "":
-			errs = append(errs, FieldError{Field: m.Key, Message: err})
 		case op == OpFlf && m.Kind == "image" && len(ids) > 0 && len(ids) != 2:
 			// 首尾帧的顺序有意义：第 1 张首帧、第 2 张尾帧，多一张少一张都没法确定角色
 			errs = append(errs, FieldError{Field: m.Key, Message: fmt.Sprintf("首尾帧需要恰好 2 张参考图片（第 1 张首帧、第 2 张尾帧，当前 %d 张）", len(ids))})
 		case len(ids) > spec.Max:
 			errs = append(errs, FieldError{Field: m.Key, Message: fmt.Sprintf("最多 %d 个%s素材（当前 %d 个）", spec.Max, kindLabel(m.Kind), len(ids))})
-		case len(ids) > 0:
+		default:
 			out[m.Key] = ids
 		}
 	}
@@ -338,6 +425,8 @@ func normalizeParam(f ParamField, raw any) (any, string) {
 		return normalizeNumberParam(f, raw)
 	case ParamBoolean:
 		return normalizeBoolParam(raw)
+	case ParamString:
+		return normalizeStringParam(raw)
 	case ParamImage:
 		if id, ok := asAssetID(raw); ok {
 			return id, ""
@@ -372,8 +461,22 @@ func normalizeNumberParam(f ParamField, raw any) (any, string) {
 		return nil, fmt.Sprintf("不能小于 %d", *f.Min)
 	case f.Max != nil && n > float64(*f.Max):
 		return nil, fmt.Sprintf("不能大于 %d", *f.Max)
+	case len(f.Options) > 0 && !hasNumberOption(f.Options, n):
+		labels := make([]string, 0, len(f.Options))
+		for _, o := range f.Options {
+			labels = append(labels, stringify(o))
+		}
+		return nil, "必须是 " + strings.Join(labels, " / ") + " 之一"
 	}
 	return n, ""
+}
+
+// normalizeStringParam 严格接受字符串，不做数字或布尔转换；空白值由调用方按 isBlank 回退到默认值。
+func normalizeStringParam(raw any) (any, string) {
+	if s, ok := raw.(string); ok {
+		return s, ""
+	}
+	return nil, "必须是文本"
 }
 
 // normalizeBoolParam 接受布尔值，以及表单常见的 "true" / "false" 字符串。

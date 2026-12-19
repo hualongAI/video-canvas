@@ -105,6 +105,42 @@ func (s *AIChannelService) PullModels(ctx context.Context, key string) (*PullRes
 	return &PullResult{Models: out, Total: len(out)}, nil
 }
 
+// FetchVideoCatalog 读取渠道上游的 /v1/video-models 目录（只读，不落库）。
+// 渠道不存在、未设置 Key、上游失败都返回已脱敏的业务错误，错误里不含 Key。
+func (s *AIChannelService) FetchVideoCatalog(ctx context.Context, key string) (*provider.VideoCatalog, error) {
+	// 1-2. 复用渠道连接信息与鉴权读取逻辑，确保和拉取模型清单一样受 SSRF / 白名单 / 限流保护
+	snap, apiKey, err := s.upstreamAccess(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	catalog, err := s.lister.ListVideoCatalog(ctx, snap, apiKey)
+	if err != nil {
+		return nil, pullFailure(err, apiKey)
+	}
+	if catalog == nil {
+		return nil, errcode.ErrChannelPullFailed.WithMsg("上游返回了空的视频模型目录")
+	}
+	return catalog, nil
+}
+
+// FetchImageCatalog 读取渠道上游的 /v1/image-models 目录（只读，不落库）。
+// 渠道不存在、未设置 Key、上游失败都返回已脱敏的业务错误，错误里不含 Key。
+func (s *AIChannelService) FetchImageCatalog(ctx context.Context, key string) (*provider.ImageCatalog, error) {
+	// 1-2. 复用渠道连接信息与鉴权读取逻辑，确保和拉取模型清单一样受 SSRF / 白名单 / 限流保护
+	snap, apiKey, err := s.upstreamAccess(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	catalog, err := s.lister.ListImageCatalog(ctx, snap, apiKey)
+	if err != nil {
+		return nil, pullFailure(err, apiKey)
+	}
+	if catalog == nil {
+		return nil, errcode.ErrChannelPullFailed.WithMsg("上游返回了空的图片模型目录")
+	}
+	return catalog, nil
+}
+
 // upstreamAccess 取出向渠道上游发请求所需的连接信息：渠道地址、请求头、限流，和 API Key 明文。
 // 渠道不存在返回 ErrChannelNotFound；功能未启用返回内部错误；Key 没设置返回 ErrChannelSecretUnset（不发请求）。
 func (s *AIChannelService) upstreamAccess(ctx context.Context, key string) (provider.ChannelSnapshot, string, error) {

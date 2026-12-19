@@ -59,6 +59,20 @@ type setSortReq struct {
 	Sort *int `json:"sort" binding:"required" label:"sort"`
 }
 
+type catalogSyncPreviewReq struct {
+	Channel string `json:"channel" binding:"required,max=64" label:"渠道"`
+	Kind    string `json:"kind" binding:"omitempty,oneof=video image" label:"模型类型"`
+}
+
+type catalogSyncApplyReq struct {
+	Token   string `json:"token" binding:"required,max=64" label:"确认令牌"`
+	Confirm bool   `json:"confirm"`
+}
+
+type catalogSyncRollbackReq struct {
+	Token string `json:"token" binding:"required,max=64" label:"确认令牌"`
+}
+
 // bindOptionalJSON 绑定可选的 JSON 请求体：完全没有请求体时视为空请求，不报错。
 func bindOptionalJSON(c *gin.Context, req any) bool {
 	if c.Request.ContentLength == 0 {
@@ -238,6 +252,51 @@ func (h *AdminAIHandler) SetSort(c *gin.Context) {
 		return
 	}
 	response.OK(c, nil)
+}
+
+// PreviewCatalogSync 手动拉取 sub2api 视频或图片目录并返回待确认差异，不修改任何模型。
+// POST /admin/ai/models/catalog-sync/preview
+func (h *AdminAIHandler) PreviewCatalogSync(c *gin.Context) {
+	var req catalogSyncPreviewReq
+	if !BindJSON(c, &req) {
+		return
+	}
+	preview, err := h.svc.PreviewCatalogSyncKind(c.Request.Context(), currentUserID(c), req.Channel, req.Kind)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, preview)
+}
+
+// ApplyCatalogSync 人工确认后应用预览批次。
+// POST /admin/ai/models/catalog-sync/apply
+func (h *AdminAIHandler) ApplyCatalogSync(c *gin.Context) {
+	var req catalogSyncApplyReq
+	if !BindJSON(c, &req) {
+		return
+	}
+	result, err := h.svc.ApplyCatalogSync(c.Request.Context(), currentUserID(c), req.Token, req.Confirm)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, result)
+}
+
+// RollbackCatalogSync 回滚一次已应用的目录同步批次，只恢复未被人工修改的模型。
+// POST /admin/ai/models/catalog-sync/rollback
+func (h *AdminAIHandler) RollbackCatalogSync(c *gin.Context) {
+	var req catalogSyncRollbackReq
+	if !BindJSON(c, &req) {
+		return
+	}
+	result, err := h.svc.RollbackCatalogSync(c.Request.Context(), currentUserID(c), req.Token)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, result)
 }
 
 // ---------------------------------------------------------------------------

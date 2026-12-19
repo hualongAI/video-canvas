@@ -47,15 +47,15 @@ func object(desc string, props obj, required ...string) obj {
 // paramFieldSchema 是 capabilities.params 里单个生成参数的 Schema。
 func paramFieldSchema() obj {
 	return object("生成参数", obj{
-		"type":             enum("参数类型；image 表示单个图片素材，未上传时不发送", ParamEnum, ParamNumber, ParamBoolean, ParamImage),
+		"type":             enum("参数类型；string 是文本，image 表示单个图片素材（未上传时不发送）", ParamEnum, ParamNumber, ParamBoolean, ParamString, ParamImage),
 		"label":            str("画布参数面板里的控件标题"),
 		"open":             boolean("是否开放给用户：true 出现在画布参数面板，false 不出现、按 default 发送"),
 		"hint":             str("控件下方的能力说明，可省略"),
 		"advanced":         boolean("true 时收进高级参数区域"),
-		"options":          obj{"type": "array", "maxItems": maxEnumOptions, "description": "enum 的可选值（字符串或数字）", "items": obj{"type": []string{"string", "number"}}},
-		"default":          obj{"description": "默认值，类型需与参数类型一致；enum 的默认值必须在 options 里"},
-		"min":              obj{"type": "integer", "minimum": 0, "maximum": maxNumberValue, "description": "number 的最小值（画布滑块范围）"},
-		"max":              obj{"type": "integer", "minimum": 1, "maximum": maxNumberValue, "description": "number 的最大值"},
+		"options":          obj{"type": "array", "maxItems": maxEnumOptions, "description": "enum 的可选值（字符串或数字）；number 的离散整数值（须在 min/max 内且不重复）", "items": obj{"type": []string{"string", "number"}}},
+		"default":          obj{"description": "默认值，类型需与参数类型一致；enum / number 有 options 时默认值必须在 options 里；string 默认值必须是文本"},
+		"min":              obj{"type": "integer", "minimum": 0, "maximum": maxNumberValue, "description": "number 的最小值（画布滑块范围；有 options 时为离散选项范围）"},
+		"max":              obj{"type": "integer", "minimum": 1, "maximum": maxNumberValue, "description": "number 的最大值（有 options 时须覆盖所有离散选项）"},
 		"step":             obj{"type": "integer", "minimum": 1, "description": "number 的步长，省略按 1"},
 		"unit":             str("展示用的单位，如 秒"),
 		"spec":             boolean("可作为规格价格的条件维度（enum / boolean）"),
@@ -105,8 +105,8 @@ func refSpecSchema(desc string) obj {
 func capabilitiesSchema() obj {
 	return object("模型能力：由运营手填，是画布渲染与下单校验的唯一来源", obj{
 		"ops": obj{
-			"type": "array", "uniqueItems": true, "items": obj{"type": "string", "enum": []string{OpT2V, OpI2V, OpOmni, OpFlf, OpT2I, OpI2I}},
-			"description": "生成方式。video：t2v 文生 / i2v 图生 / omni 全能参考；image：t2i 文生图 / i2i 图生图；text、audio、agent 不填",
+			"type": "array", "uniqueItems": true, "items": obj{"type": "string", "enum": []string{OpT2V, OpI2V, OpOmni, OpFlf, OpEdit, OpExtend, OpUpscale, OpT2I, OpI2I}},
+			"description": "生成方式。video：t2v 文生 / i2v 图生 / omni 全能参考 / flf 首尾帧 / edit 视频编辑 / extend 视频延展 / upscale 视频超分；image：t2i 文生图 / i2i 图生图；text、audio、agent 不填",
 		},
 		"refs": object("参考素材（video / image）", obj{
 			"image": refSpecSchema("参考图片"), "audio": refSpecSchema("参考音频"), "video": refSpecSchema("参考视频"),

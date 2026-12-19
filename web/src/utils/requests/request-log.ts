@@ -35,16 +35,28 @@ export const shouldLogRequest = (url: string | undefined) =>
   !!url && LOGGED_PREFIXES.some((prefix) => url.startsWith(prefix));
 
 /**
- * 请求体里值要隐藏的字段：存储配置的新建与测试请求带着 secret_key 明文；
- * 支付渠道配置的 secrets 是一个对象，里面是商户私钥、APIv3 密钥等，整段隐藏。
+ * 日志里值要隐藏的字段：存储配置的 secret_key、支付渠道的 secrets、
+ * 目录同步的一次性 token 等，整段替换成说明文字。
  */
-const SECRET_FIELDS = ["secret_key", "secrets"];
+const SECRET_FIELDS = new Set([
+  "secret_key",
+  "secrets",
+  "token",
+  "api_key",
+  "access_token",
+  "refresh_token",
+  "authorization",
+  "password",
+]);
 
-/** 把对象里的敏感字段换成说明文字，其余字段原样保留；不是对象时原样返回 */
+/** 递归把对象里的敏感字段换成说明文字，其余字段原样保留；不是对象时原样返回 */
 function maskSecretFields(value: unknown): unknown {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
-  const next: Record<string, unknown> = { ...value };
-  for (const field of SECRET_FIELDS) if (field in next) next[field] = "（已隐藏）";
+  if (Array.isArray(value)) return value.map(maskSecretFields);
+  if (typeof value !== "object" || value === null) return value;
+  const next: Record<string, unknown> = {};
+  for (const [field, raw] of Object.entries(value)) {
+    next[field] = SECRET_FIELDS.has(field) ? "（已隐藏）" : maskSecretFields(raw);
+  }
   return next;
 }
 
@@ -68,8 +80,24 @@ export function redactRequestBody(url: string, body: unknown): unknown {
   return maskSecretFields(body);
 }
 
+/**
+ * 响应体脱敏：目录同步预览会返回一次性 token，任何响应写进日志前都先隐藏敏感字段。
+ * @param response 响应体
+ * @returns 脱敏后的副本
+ */
+export function redactResponseBody(response: unknown): unknown {
+  return maskSecretFields(response);
+}
+
 export function recordRequest(entry: Omit<RequestLogEntry, "id">) {
-  entries = [{ ...entry, id: nextId++ }, ...entries].slice(0, MAX_ENTRIES);
+  entries = [
+    {
+      ...entry,
+      response: redactResponseBody(entry.response),
+      id: nextId++,
+    },
+    ...entries,
+  ].slice(0, MAX_ENTRIES);
   emit();
 }
 

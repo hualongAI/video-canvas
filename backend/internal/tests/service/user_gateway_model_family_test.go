@@ -25,17 +25,17 @@ func TestUserGatewayDynamicCatalogRejectsModelFamilyOfAnotherKind(t *testing.T) 
 		keep     string
 	}{
 		{
-			name: "视频目录排除图片命名族", kind: modelcfg.KindVideo, protocol: "new-api-video", version: "2.3.0",
+			name: "视频目录排除图片命名族", kind: modelcfg.KindVideo, protocol: "new-api-video", version: "3.0.0",
 			ids:  []string{"gpt-image-2", "grok-imagine-image-2.0", "seedream-5.5", "gemini-3-pro-image", "midjourney-v8.2", "kling-v3"},
 			keep: "kling-v3",
 		},
 		{
-			name: "图片目录排除文本命名族", kind: modelcfg.KindImage, protocol: "openai-image", version: "1.4.0",
+			name: "图片目录排除文本命名族", kind: modelcfg.KindImage, protocol: "openai-image", version: "1.4.2",
 			ids:  []string{"gpt-6-astra", "grok-4.7", "claude-sonnet-5", "deepseek-v4", "gemini-2.5-flash", "mystery-image-model"},
 			keep: "mystery-image-model",
 		},
 		{
-			name: "图片目录排除视频命名族", kind: modelcfg.KindImage, protocol: "openai-image", version: "1.4.0",
+			name: "图片目录排除视频命名族", kind: modelcfg.KindImage, protocol: "openai-image", version: "1.4.2",
 			ids:  []string{"grok-imagine-video-1.5", "seedance-2.5-lite", "muse-video", "sora-2", "gpt-image-2"},
 			keep: "gpt-image-2",
 		},
@@ -72,8 +72,8 @@ func TestAIConfigDynamicSnapshotRejectsModelFamilyOfAnotherKind(t *testing.T) {
 	ctx := context.Background()
 	registry, repo, _ := aicNewSvc()
 	aicSeedChannel(t, registry, repo, "hualong-gateway", true)
-	userGatewaySeedProtocolVersion(t, repo, "openai-image", "1.4.0", modelcfg.KindImage)
-	userGatewaySeedProtocolVersion(t, repo, "new-api-video", "2.3.0", modelcfg.KindVideo)
+	userGatewaySeedProtocolVersion(t, repo, "openai-image", "1.4.2", modelcfg.KindImage)
+	userGatewaySeedProtocolVersion(t, repo, "new-api-video", "3.0.0", modelcfg.KindVideo)
 	userGatewaySeedProtocolVersion(t, repo, "openai", "1.2.1", modelcfg.KindText)
 
 	for _, tt := range []struct{ kind, upstream string }{

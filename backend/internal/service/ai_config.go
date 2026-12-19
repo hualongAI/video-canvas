@@ -116,9 +116,14 @@ type AIConfigService struct {
 	now      func() time.Time
 
 	// 以下依赖有循环引用（宿主依赖本服务取凭证，本服务又要调宿主 dry-run / 任务服务），所以通过 Set* 在接线后注入。
-	dryRunner   DryRunner
-	testTasks   TestTaskCreator
-	invalidator RegistryInvalidator
+	dryRunner    DryRunner
+	testTasks    TestTaskCreator
+	invalidator  RegistryInvalidator
+	videoCatalog VideoCatalogProvider
+	imageCatalog ImageCatalogProvider
+	syncStore    AICatalogSyncStore
+	syncTx       AICatalogSyncTxRunner
+	audit        AIAuditWriter
 
 	// 凭证加解密；cipher 为 nil 表示没有配置主密钥。
 	cipher   *aiSecretCipher
@@ -159,6 +164,26 @@ func (s *AIConfigService) SetTestTaskCreator(t TestTaskCreator) { s.testTasks = 
 
 // SetInvalidator 注入缓存失效广播（多实例时用 Redis 实现），不设置则只刷新本实例。
 func (s *AIConfigService) SetInvalidator(i RegistryInvalidator) { s.invalidator = i }
+
+// SetVideoCatalogProvider 注入渠道视频目录读取器（由 AIChannelService 实现）。
+func (s *AIConfigService) SetVideoCatalogProvider(p VideoCatalogProvider) { s.videoCatalog = p }
+
+// SetImageCatalogProvider 注入渠道图片目录读取器（由 AIChannelService 实现）。
+func (s *AIConfigService) SetImageCatalogProvider(p ImageCatalogProvider) { s.imageCatalog = p }
+
+// SetCatalogSyncStore 注入目录同步批次仓储。
+func (s *AIConfigService) SetCatalogSyncStore(store AICatalogSyncStore) {
+	s.syncStore = store
+	if runner, ok := store.(AICatalogSyncTxRunner); ok {
+		s.syncTx = runner
+	}
+}
+
+// SetCatalogSyncTxRunner 注入目录同步事务执行器；生产仓储同时实现批次读写和事务，测试可单独注入。
+func (s *AIConfigService) SetCatalogSyncTxRunner(r AICatalogSyncTxRunner) { s.syncTx = r }
+
+// SetAuditWriter 注入目录同步审计写入器。
+func (s *AIConfigService) SetAuditWriter(w AIAuditWriter) { s.audit = w }
 
 // ---------------------------------------------------------------------------
 // 请求 / 响应结构

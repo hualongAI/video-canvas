@@ -125,7 +125,8 @@ func extractInlineImages(body map[string]any) ([]inlineImage, error) {
 			return nil, terminalErr("", "图片 base64 格式或大小不合法", nil)
 		}
 		mime := http.DetectContentType(data)
-		if mime != "image/png" && mime != "image/jpeg" && mime != "image/webp" {
+		// SVG 等可携带脚本的类型不在素材白名单内，必须继续拒绝；GIF 与素材库探测能力一致。
+		if mime != "image/png" && mime != "image/jpeg" && mime != "image/webp" && mime != "image/gif" {
 			return nil, terminalErr("", "图片格式不受支持", nil)
 		}
 		images = append(images, inlineImage{item: item, data: data, mime: mime})

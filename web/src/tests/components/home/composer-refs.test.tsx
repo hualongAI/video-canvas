@@ -73,4 +73,66 @@ describe("输入卡片的首尾帧槽位", () => {
     const html = render(video(["t2v", "i2v"]), "i2v", [image("a")]);
     expect(html).toContain("当前模型不支持首尾帧");
   });
+
+  test("refs.video 关闭但支持视频编辑：仍显示源视频槽，固定最多 1 个", () => {
+    const caps: Capabilities = {
+      ...video(["t2v", "edit"]),
+      refs: {
+        ...video(["t2v", "edit"]).refs,
+        video: { on: false, max: 0, max_mb: 0 },
+      },
+    };
+    const html = render(caps, "edit", []);
+    expect(html).toContain("composer-slot-video");
+    expect(html).toContain("源视频");
+    expect(html).not.toContain("参考视频");
+    expect(html).toContain("最多 1 个");
+  });
+
+  test("编辑方式下即使 refs.video 配了更大上限，源视频仍只收 1 个", () => {
+    const caps: Capabilities = {
+      ...video(["edit"]),
+      refs: {
+        ...video(["edit"]).refs,
+        video: { on: true, max: 5, max_mb: 100 },
+      },
+    };
+    const html = render(caps, "edit", []);
+    expect(html).toContain("源视频");
+    expect(html).toContain("最多 1 个");
+    expect(html).not.toContain("最多 5 个");
+  });
+
+  test("只支持视频编辑的模型即使 refs.image 开启，参考图槽也置灰，只保留源视频入口", () => {
+    const html = render(video(["edit"]), "edit", []);
+    expect(html).toContain("当前模型不支持参考图片");
+    expect(html).toContain("源视频");
+  });
+
+  test("refs.video 开启且当前是全能参考时显示参考视频；切到编辑方式仍是固定 1 个源视频", () => {
+    const caps: Capabilities = {
+      ...video(["t2v", "omni", "edit"]),
+      refs: {
+        ...video(["t2v", "omni", "edit"]).refs,
+        video: { on: true, max: 3, max_mb: 20 },
+      },
+    };
+    const omni = render(caps, "omni", []);
+    expect(omni).toContain("参考视频");
+    expect(omni).not.toContain("源视频");
+    expect(omni).toContain("最多 3 个");
+
+    const edit = render(caps, "edit", []);
+    expect(edit).toContain("源视频");
+    expect(edit).not.toContain("参考视频");
+    expect(edit).toContain("最多 1 个");
+  });
+
+  test("只支持超分的模型即使当前是文生方式，也保留源视频上传入口并标成源视频", () => {
+    const caps = video(["t2v", "upscale"]);
+    const html = render(caps, "t2v", []);
+    expect(html).toContain("composer-slot-video");
+    expect(html).toContain("源视频");
+    expect(html).toContain("最多 1 个");
+  });
 });

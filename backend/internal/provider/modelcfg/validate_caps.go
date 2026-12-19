@@ -7,6 +7,7 @@ package modelcfg
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -114,6 +115,9 @@ func validateRefs(kind string, c *Capabilities, add func(path, msg string)) {
 			if !c.Refs.Image.On && !c.Refs.Video.On && !c.Refs.Audio.On {
 				add("refs", "选了全能参考，至少要开启一种参考素材")
 			}
+		case OpEdit, OpExtend, OpUpscale:
+			// 编辑 / 延展 / 超分的源视频是生成方式固有输入，不依赖 refs.video（参考视频）开关；
+			// refs.video 仍只控制全能参考等场景的参考视频。
 		}
 	}
 }
@@ -190,14 +194,16 @@ func validateParam(base string, f ParamField, add func(path, msg string)) bool {
 		validateNumberParam(base, f, add)
 	case ParamBoolean:
 		validateBoolParam(base, f, add)
+	case ParamString:
+		validateStringParam(base, f, add)
 	case ParamImage:
 		validateImageParam(base, f, add)
 	default:
-		add(base+".type", oneOfMsg([]string{ParamEnum, ParamNumber, ParamBoolean, ParamImage}))
+		add(base+".type", oneOfMsg([]string{ParamEnum, ParamNumber, ParamBoolean, ParamString, ParamImage}))
 		return false
 	}
-	if f.Type != ParamEnum && len(f.Options) > 0 {
-		add(base+".options", "只有 enum 参数有可选值")
+	if f.Type != ParamEnum && f.Type != ParamNumber && len(f.Options) > 0 {
+		add(base+".options", "只有 enum 和 number 参数有可选值")
 	}
 	if f.Type != ParamNumber && (f.Min != nil || f.Max != nil || f.Step != nil) {
 		add(base, "min / max / step 只属于 number 参数")
@@ -384,37 +390,89 @@ func validateEnumParam(base string, f ParamField, add func(path, msg string)) {
 }
 
 func validateNumberParam(base string, f ParamField, add func(path, msg string)) {
-	if f.Min == nil || f.Max == nil {
+	hasRange := f.Min != nil && f.Max != nil
+	lo, hi := 0, 0
+	if !hasRange {
 		add(base, "number 参数必须设置最小值 min 和最大值 max")
-		return
+	} else {
+		lo, hi = *f.Min, *f.Max
+		rangeMsg := fmt.Sprintf("允许范围 0 ≤ 最小 ≤ 默认 ≤ 最大 ≤ %d", maxNumberValue)
+		if lo < 0 || hi > maxNumberValue || lo > hi {
+			add(base+".min", rangeMsg)
+		}
 	}
-	lo, hi, step := *f.Min, *f.Max, 1
+	step := 1
 	if f.Step != nil {
 		step = *f.Step
-	}
-	rangeMsg := fmt.Sprintf("允许范围 0 ≤ 最小 ≤ 默认 ≤ 最大 ≤ %d", maxNumberValue)
-	if lo < 0 || hi > maxNumberValue || lo > hi {
-		add(base+".min", rangeMsg)
 	}
 	if step < 1 {
 		add(base+".step", "步长必须是不小于 1 的整数")
 		return
 	}
+	if len(f.Options) > 0 {
+		validateNumberOptions(base, f.Options, hasRange, lo, hi, add)
+	}
 	d, ok := toFloat(f.Default)
 	switch {
 	case f.Default == nil || !ok || d != float64(int(d)):
 		add(base+".default", "必须设置整数默认值")
-	case int(d) < lo || int(d) > hi:
+	case len(f.Options) > 0 && !hasNumberOption(f.Options, d):
+		add(base+".default", "默认值必须是可选值之一")
+	case hasRange && (int(d) < lo || int(d) > hi):
 		add(base+".default", fmt.Sprintf("默认值必须在 %d – %d 之间", lo, hi))
-	case (int(d)-lo)%step != 0:
+	case hasRange && (int(d)-lo)%step != 0:
 		add(base+".default", fmt.Sprintf("默认值与最小值的差必须是步长 %d 的整数倍", step))
 	}
+}
+
+// validateNumberOptions 校验 number 的离散选项：每项都是 min – max 内的有限整数且不重复。
+func validateNumberOptions(base string, options []any, hasRange bool, lo, hi int, add func(path, msg string)) {
+	if len(options) > maxEnumOptions {
+		add(base+".options", fmt.Sprintf("离散选项最多 %d 个", maxEnumOptions))
+	}
+	seen := map[int64]bool{}
+	for i, o := range options {
+		path := fmt.Sprintf("%s.options[%d]", base, i)
+		n, ok := asNumber(o)
+		if !ok || n != math.Trunc(n) {
+			add(path, "可选值必须是整数")
+			continue
+		}
+		if hasRange && (n < float64(lo) || n > float64(hi)) {
+			add(path, fmt.Sprintf("可选值必须在 %d – %d 之间", lo, hi))
+			continue
+		}
+		if seen[int64(n)] {
+			add(path, "可选值重复")
+			continue
+		}
+		seen[int64(n)] = true
+	}
+}
+
+// hasNumberOption 判断数字是否命中 number 的离散选项。
+func hasNumberOption(options []any, want float64) bool {
+	for _, o := range options {
+		if n, ok := asNumber(o); ok && n == want {
+			return true
+		}
+	}
+	return false
 }
 
 func validateBoolParam(base string, f ParamField, add func(path, msg string)) {
 	if f.Default != nil {
 		if _, ok := f.Default.(bool); !ok {
 			add(base+".default", "默认值必须是 true / false")
+		}
+	}
+}
+
+// validateStringParam 校验文本参数：默认值如果存在必须是字符串（空串也合法）。
+func validateStringParam(base string, f ParamField, add func(path, msg string)) {
+	if f.Default != nil {
+		if _, ok := f.Default.(string); !ok {
+			add(base+".default", "默认值必须是文本")
 		}
 	}
 }

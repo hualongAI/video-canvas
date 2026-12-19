@@ -303,6 +303,245 @@ func TestRefKindsUsed_方式允许且开关打开的种类(t *testing.T) {
 	}
 }
 
+func TestSourceVideoOpsIgnoreReferenceVideoSwitch(t *testing.T) {
+	caps := mcVideoCaps()
+	caps.Ops = []string{modelcfg.OpEdit, modelcfg.OpExtend, modelcfg.OpUpscale}
+	caps.Refs.Video = modelcfg.RefSpec{On: false, Max: 0, MaxMB: 0}
+
+	for _, op := range []string{modelcfg.OpEdit, modelcfg.OpExtend, modelcfg.OpUpscale} {
+		if got := modelcfg.RefKindsUsed(caps, op); !reflect.DeepEqual(got, []string{"video"}) {
+			t.Fatalf("%s 应始终使用源视频，实际 %v", op, got)
+		}
+	}
+
+	got, errs := modelcfg.ValidateInput(modelcfg.KindVideo, caps, map[string]any{
+		"prompt": "改颜色", "op": modelcfg.OpEdit, "videos": []any{9.0}, "images": []any{1.0},
+	})
+	if len(errs) > 0 {
+		t.Fatalf("refs.video 关闭时源视频仍应合法：%v", errs)
+	}
+	if !reflect.DeepEqual(got["videos"], []uint64{9}) {
+		t.Fatalf("源视频未保留：%v", got)
+	}
+	if _, ok := got["images"]; ok {
+		t.Fatalf("编辑方式不应携带参考图片：%v", got)
+	}
+
+	_, errs = modelcfg.ValidateInput(modelcfg.KindVideo, caps, map[string]any{
+		"prompt": "改颜色", "op": modelcfg.OpEdit, "videos": []any{9.0, 10.0},
+	})
+	if len(errs) != 1 || errs[0].Field != "videos" {
+		t.Fatalf("编辑方式只允许 1 个源视频：%v", errs)
+	}
+
+	_, errs = modelcfg.ValidateInput(modelcfg.KindVideo, caps, map[string]any{
+		"op": modelcfg.OpUpscale, "videos": []any{9.0}, "prompt": "",
+	})
+	if len(errs) == 0 || errs[0].Field != "resolution" {
+		t.Fatalf("超分缺清晰度应报 resolution：%v", errs)
+	}
+	caps.Params = modelcfg.ParamSet{
+		{Name: "resolution", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamEnum, Label: "清晰度", Open: true,
+			Options: []any{"720P", "1080P"}, Default: "1080P",
+		}},
+	}
+	got, errs = modelcfg.ValidateInput(modelcfg.KindVideo, caps, map[string]any{
+		"op": modelcfg.OpUpscale, "videos": []any{9.0}, "prompt": "",
+	})
+	if len(errs) > 0 {
+		t.Fatalf("超分允许不带提示词：%v", errs)
+	}
+	if _, ok := got["prompt"]; ok {
+		t.Fatalf("空提示词不应写入任务输入：%v", got)
+	}
+	if got["resolution"] != "1080P" {
+		t.Fatalf("超分应取清晰度默认值：%v", got)
+	}
+}
+
+func TestValidateInput_源视频必须恰好一个(t *testing.T) {
+	caps := mcVideoCaps()
+	caps.Ops = []string{modelcfg.OpEdit, modelcfg.OpExtend, modelcfg.OpUpscale}
+	caps.Refs.Video = modelcfg.RefSpec{On: false, Max: 0, MaxMB: 0}
+	caps.Params = modelcfg.ParamSet{
+		{Name: "resolution", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamEnum, Label: "清晰度", Open: true,
+			Options: []any{"720P", "1080P"}, Default: "1080P",
+		}},
+	}
+	for _, op := range []string{modelcfg.OpEdit, modelcfg.OpExtend, modelcfg.OpUpscale} {
+		for _, tc := range []struct {
+			name string
+			in   map[string]any
+			want string
+		}{
+			{"缺 videos", map[string]any{"prompt": "改颜色", "op": op}, "需要恰好 1 个源视频"},
+			{"videos 为空数组", map[string]any{"prompt": "改颜色", "op": op, "videos": []any{}}, "需要恰好 1 个源视频"},
+			{"videos 为 null", map[string]any{"prompt": "改颜色", "op": op, "videos": nil}, "需要恰好 1 个源视频"},
+			{"两个源视频", map[string]any{"prompt": "改颜色", "op": op, "videos": []any{9.0, 10.0}}, "需要恰好 1 个"},
+		} {
+			t.Run(op+"-"+tc.name, func(t *testing.T) {
+				_, errs := modelcfg.ValidateInput(modelcfg.KindVideo, caps, tc.in)
+				for _, e := range errs {
+					if e.Field == "videos" && strings.Contains(e.Message, tc.want) {
+						return
+					}
+				}
+				t.Fatalf("期望 videos 错误含 %q，实际 %v", tc.want, errs)
+			})
+		}
+	}
+}
+
+func TestValidateInput_超分清晰度来源与空白(t *testing.T) {
+	base := mcVideoCaps()
+	base.Ops = []string{modelcfg.OpUpscale}
+	base.Refs.Video = modelcfg.RefSpec{On: false, Max: 0, MaxMB: 0}
+	withResolution := func(field modelcfg.ParamField) modelcfg.Capabilities {
+		caps := base
+		caps.Params = modelcfg.ParamSet{{Name: "resolution", ParamField: field}}
+		return caps
+	}
+
+	cases := []struct {
+		name    string
+		field   modelcfg.ParamField
+		input   map[string]any
+		want    string
+		wantErr bool
+	}{
+		{
+			"开放值有效",
+			modelcfg.ParamField{Type: modelcfg.ParamEnum, Label: "清晰度", Open: true, Options: []any{"720P", "1080P"}, Default: "720P"},
+			map[string]any{"op": modelcfg.OpUpscale, "videos": []any{9.0}, "resolution": "1080P"},
+			"1080P", false,
+		},
+		{
+			"开放默认值有效",
+			modelcfg.ParamField{Type: modelcfg.ParamEnum, Label: "清晰度", Open: true, Options: []any{"720P", "1080P"}, Default: "720P"},
+			map[string]any{"op": modelcfg.OpUpscale, "videos": []any{9.0}},
+			"720P", false,
+		},
+		{
+			"不开放默认值有效",
+			modelcfg.ParamField{Type: modelcfg.ParamString, Label: "清晰度", Open: false, Default: "1080P"},
+			map[string]any{"op": modelcfg.OpUpscale, "videos": []any{9.0}},
+			"1080P", false,
+		},
+		{
+			"字符串参数空白默认值",
+			modelcfg.ParamField{Type: modelcfg.ParamString, Label: "清晰度", Open: true, Default: "   "},
+			map[string]any{"op": modelcfg.OpUpscale, "videos": []any{9.0}, "resolution": "   "},
+			"resolution", true,
+		},
+		{
+			"没有 resolution 参数",
+			modelcfg.ParamField{},
+			map[string]any{"op": modelcfg.OpUpscale, "videos": []any{9.0}},
+			"resolution", true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			caps := base
+			if tc.field.Type != "" {
+				caps = withResolution(tc.field)
+			}
+			got, errs := modelcfg.ValidateInput(modelcfg.KindVideo, caps, tc.input)
+			if tc.wantErr {
+				for _, e := range errs {
+					if e.Field == tc.want {
+						return
+					}
+				}
+				t.Fatalf("期望字段 %s 的错误，实际 %v", tc.want, errs)
+			}
+			if len(errs) > 0 {
+				t.Fatalf("不该有错误：%v", errs)
+			}
+			if got["resolution"] != tc.want {
+				t.Fatalf("resolution 应为 %q：%v", tc.want, got)
+			}
+		})
+	}
+}
+
+func TestValidateInput_字符串参数(t *testing.T) {
+	caps := mcVideoCaps()
+	caps.Params = modelcfg.ParamSet{
+		{Name: "style_note", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamString, Label: "风格说明", Open: true, Default: "电影感",
+		}},
+		{Name: "fixed_note", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamString, Label: "内置说明", Open: false, Default: "固定值",
+		}},
+		{Name: "quality", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamEnum, Label: "质量", Open: true,
+			Options: []any{"fast", "quality"}, Default: "quality",
+			AllowedWhen: []modelcfg.ParamAllowedWhen{{
+				When: map[string]any{"style_note": "写实"}, Allowed: []any{"quality"}, Message: "写实风格只能用质量模式",
+			}},
+		}},
+	}
+	got, errs := modelcfg.ValidateInput(modelcfg.KindVideo, caps, map[string]any{"prompt": "猫"})
+	if len(errs) > 0 {
+		t.Fatalf("不该有错误：%v", errs)
+	}
+	if got["style_note"] != "电影感" || got["fixed_note"] != "固定值" {
+		t.Fatalf("字符串默认值应规范化：%v", got)
+	}
+
+	got, errs = modelcfg.ValidateInput(modelcfg.KindVideo, caps, map[string]any{
+		"prompt": "猫", "style_note": "写实", "quality": "fast",
+	})
+	if len(errs) == 0 {
+		t.Fatalf("allowed_when 应拦截非法组合：%v", got)
+	}
+	if got != nil {
+		t.Fatalf("有错误时不应返回输入：%v", got)
+	}
+
+	// 非开放参数忽略用户值，继续用默认值。
+	got, errs = modelcfg.ValidateInput(modelcfg.KindVideo, caps, map[string]any{
+		"prompt": "猫", "fixed_note": "用户覆盖",
+	})
+	if len(errs) > 0 || got["fixed_note"] != "固定值" {
+		t.Fatalf("非开放 string 参数应取默认值：%v %v", got, errs)
+	}
+
+	// 严格接受字符串，数字不能当作文本。
+	_, errs = modelcfg.ValidateInput(modelcfg.KindVideo, caps, map[string]any{
+		"prompt": "猫", "style_note": 123.0,
+	})
+	if len(errs) == 0 || !strings.Contains(errs[0].Message, "文本") {
+		t.Fatalf("数字传给 string 参数应报错：%v", errs)
+	}
+}
+
+func TestValidateInput_数字离散选项(t *testing.T) {
+	caps := mcVideoCaps()
+	caps.Params = modelcfg.ParamSet{
+		{Name: "duration", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamNumber, Label: "时长", Open: true,
+			Min: mcInt(4), Max: mcInt(12), Default: 5.0,
+			Options: []any{5.0, 8.0, 10.0},
+		}},
+	}
+	got, errs := modelcfg.ValidateInput(modelcfg.KindVideo, caps, map[string]any{"prompt": "猫", "duration": 8.0})
+	if len(errs) > 0 || got["duration"] != 8.0 {
+		t.Fatalf("合法离散时长应通过：%v %v", got, errs)
+	}
+	_, errs = modelcfg.ValidateInput(modelcfg.KindVideo, caps, map[string]any{"prompt": "猫", "duration": 7.0})
+	if len(errs) == 0 || !strings.Contains(errs[0].Message, "5 / 8 / 10") {
+		t.Fatalf("不在离散选项里应报错：%v", errs)
+	}
+	_, errs = modelcfg.ValidateInput(modelcfg.KindVideo, caps, map[string]any{"prompt": "猫", "duration": 13.0})
+	if len(errs) == 0 || !strings.Contains(errs[0].Message, "不能大于 12") {
+		t.Fatalf("min/max 校验应保留：%v", errs)
+	}
+}
+
 func TestValidateInput_文本与音频没有生成方式(t *testing.T) {
 	caps := modelcfg.Capabilities{Prompt: modelcfg.PromptSpec{MaxLength: 100}}
 	got, errs := modelcfg.ValidateInput(modelcfg.KindText, caps, map[string]any{"prompt": "你好", "op": "t2v", "images": []any{1.0}})

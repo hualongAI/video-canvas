@@ -16,6 +16,8 @@ func testModelOps(model string) ([]string, bool) {
 		return []string{"t2v", "i2v", "omni"}, true
 	case "kling":
 		return []string{"t2v"}, true
+	case "editor":
+		return []string{"t2v", "edit", "extend", "upscale"}, true
 	case "flux":
 		return []string{"t2i", "i2i"}, true
 	}
@@ -88,6 +90,29 @@ func TestApplyMode_UnknownModelIsNotChecked(t *testing.T) {
 	g := mustParse(t, `{}`)
 	if _, err := applyMode(t, g, `[{"op":"create_node","kind":"video","model":"ghost","mode":"i2v"}]`); err != nil {
 		t.Fatalf("未知模型不该因 mode 被拒: %v", err)
+	}
+	for _, mode := range []string{"edit", "extend", "upscale"} {
+		if _, err := applyMode(t, g, `[{"op":"create_node","kind":"video","model":"ghost","mode":"`+mode+`"}]`); err != nil {
+			t.Fatalf("未知模型的视频编辑类方式 %s 不该被拒: %v", mode, err)
+		}
+	}
+}
+
+func TestApplyMode_SourceVideoOpsUseModelOps(t *testing.T) {
+	g := mustParse(t, `{}`)
+	for _, mode := range []string{"edit", "extend", "upscale"} {
+		raw := `[{"op":"create_node","tempId":"v","kind":"video","model":"editor","mode":"` + mode + `"}]`
+		res, err := applyMode(t, g, raw)
+		if err != nil {
+			t.Fatalf("模型支持 %s 时应允许设置：%v", mode, err)
+		}
+		if got := paramOp(node(t, res.Graph, res.IDMap["v"])); got != mode {
+			t.Fatalf("params.op = %v，想要 %s", got, mode)
+		}
+	}
+	_, err := applyMode(t, g, `[{"op":"create_node","kind":"video","model":"kling","mode":"edit"}]`)
+	if err == nil || !strings.Contains(err.Error(), "不支持") {
+		t.Fatalf("模型不支持 edit 时应报错：%v", err)
 	}
 }
 

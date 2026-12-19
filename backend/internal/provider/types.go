@@ -368,6 +368,10 @@ type ModelLister interface {
 	// ListUpstreamLimits 返回上游随模型一并给出的上下文规格（模型 id → 规格）；上游没给规格的模型不在结果里。
 	// 请求和失败分类与 ListUpstreamModels 相同。
 	ListUpstreamLimits(ctx context.Context, ch ChannelSnapshot, apiKey string) (map[string]UpstreamLimits, error)
+	// ListVideoCatalog 拉取 GET {base_url}/v1/video-models；失败返回 *PullError。
+	ListVideoCatalog(ctx context.Context, ch ChannelSnapshot, apiKey string) (*VideoCatalog, error)
+	// ListImageCatalog 拉取 GET {base_url}/v1/image-models；失败返回 *PullError。
+	ListImageCatalog(ctx context.Context, ch ChannelSnapshot, apiKey string) (*ImageCatalog, error)
 }
 
 // UpstreamLimits 是上游 /v1/models 随模型返回的上下文规格（Token）；某一项为 0 表示上游没给。

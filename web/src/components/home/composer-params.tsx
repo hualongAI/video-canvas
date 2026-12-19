@@ -87,7 +87,11 @@ export function composerParamPlan(
 ): ComposerParamPlan {
   const caps = model?.capabilities;
   const ops = caps?.ops ?? [];
-  const op = currentOp(caps, params, refs.some((ref) => ref.kind === "image"));
+  const op = currentOp(
+    caps,
+    params,
+    refs.some((ref) => ref.kind === "image"),
+  );
   const visible = caps
     ? openParams(caps).filter((field) => paramVisible(caps, field, params, op))
     : [];
@@ -144,12 +148,14 @@ export function ParamChips({
   caps,
   chips,
   params,
+  op,
   onChange,
   side = "bottom",
 }: {
   caps: Capabilities | undefined;
   chips: ParamEntry[];
   params: Record<string, unknown>;
+  op?: GenerationOp;
   onChange: (name: string, value: unknown) => void;
   side?: "top" | "bottom";
 }) {
@@ -171,7 +177,7 @@ export function ParamChips({
               <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
             </PopoverTrigger>
             <PopoverContent side={side} align="start" sideOffset={6}>
-              <ParamRow caps={caps} field={field} params={params} onChange={onChange} />
+              <ParamRow caps={caps} field={field} params={params} op={op} onChange={onChange} />
             </PopoverContent>
           </Popover>
         );
@@ -227,6 +233,7 @@ export function MoreParams({
           caps={caps}
           field={field}
           params={params}
+          op={plan.op}
           onChange={onChange}
         />
       ))}

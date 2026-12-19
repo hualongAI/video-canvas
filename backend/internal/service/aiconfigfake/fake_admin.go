@@ -272,13 +272,19 @@ func (p *Prechecker) Precheck(_ context.Context, code string) (*provider.Prechec
 
 // ModelLister 是 provider.ModelLister 的替身：返回预设的上游模型 id 或预设的错误，并记录最近一次调用收到的渠道与 Key。
 type ModelLister struct {
-	IDs    []string
-	Limits map[string]provider.UpstreamLimits // 上游随模型给出的规格
-	Err    error
+	IDs          []string
+	Limits       map[string]provider.UpstreamLimits // 上游随模型给出的规格
+	VideoCatalog *provider.VideoCatalog
+	VideoErr     error
+	ImageCatalog *provider.ImageCatalog
+	ImageErr     error
+	Err          error
 
-	Calls   int
-	Channel provider.ChannelSnapshot // 最近一次调用收到的渠道（地址、请求头、限流）
-	APIKey  string                   // 最近一次调用收到的 API Key 明文
+	Calls      int
+	VideoCalls int
+	ImageCalls int
+	Channel    provider.ChannelSnapshot // 最近一次调用收到的渠道（地址、请求头、限流）
+	APIKey     string                   // 最近一次调用收到的 API Key 明文
 }
 
 // ListUpstreamModels 记录调用并返回预设结果。
@@ -303,6 +309,36 @@ func (l *ModelLister) ListUpstreamLimits(_ context.Context, ch provider.ChannelS
 		out[k] = v
 	}
 	return out, nil
+}
+
+// ListVideoCatalog 记录调用并返回预设的视频模型目录。
+func (l *ModelLister) ListVideoCatalog(_ context.Context, ch provider.ChannelSnapshot, apiKey string) (*provider.VideoCatalog, error) {
+	l.VideoCalls++
+	l.Channel, l.APIKey = ch, apiKey
+	if l.VideoErr != nil {
+		return nil, l.VideoErr
+	}
+	if l.VideoCatalog == nil {
+		return &provider.VideoCatalog{Object: "list", Models: []provider.VideoCatalogModel{}}, nil
+	}
+	copied := *l.VideoCatalog
+	copied.Models = append([]provider.VideoCatalogModel(nil), l.VideoCatalog.Models...)
+	return &copied, nil
+}
+
+// ListImageCatalog 记录调用并返回预设的图片模型目录。
+func (l *ModelLister) ListImageCatalog(_ context.Context, ch provider.ChannelSnapshot, apiKey string) (*provider.ImageCatalog, error) {
+	l.ImageCalls++
+	l.Channel, l.APIKey = ch, apiKey
+	if l.ImageErr != nil {
+		return nil, l.ImageErr
+	}
+	if l.ImageCatalog == nil {
+		return &provider.ImageCatalog{Object: "list", Models: []provider.ImageCatalogModel{}}, nil
+	}
+	copied := *l.ImageCatalog
+	copied.Models = append([]provider.ImageCatalogModel(nil), l.ImageCatalog.Models...)
+	return &copied, nil
 }
 
 // Notifier 记录 Registry 刷新通知。

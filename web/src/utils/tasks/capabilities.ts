@@ -41,6 +41,9 @@ export const OP_LABEL: Record<GenerationOp, string> = {
   i2v: "图生视频",
   omni: "全能参考",
   flf: "首尾帧",
+  edit: "视频编辑",
+  extend: "视频延展",
+  upscale: "视频超分",
   t2i: "文生图",
   i2i: "图生图",
 };
@@ -63,7 +66,10 @@ export function withPromptFormat(caps: Capabilities, format: PromptFormat): Capa
   return format ? { ...rest, prompt_format: format } : rest;
 }
 
-/** 各生成方式能引用的素材种类：文生不引用，图生只引用图片，首尾帧恰好两张图片，全能参考不限类型（以 refs 里开启的为准） */
+/**
+ * 各生成方式能引用的素材种类：文生不引用，图生只引用图片，首尾帧恰好两张图片，全能参考不限类型，
+ * 视频编辑 / 延展 / 超分使用源视频（固定 1 个，不受 refs.video 开关控制）
+ */
 const REF_KINDS_OF_OP: Record<GenerationOp, RefKind[]> = {
   t2v: [],
   t2i: [],
@@ -71,7 +77,45 @@ const REF_KINDS_OF_OP: Record<GenerationOp, RefKind[]> = {
   i2i: ["image"],
   omni: ["image", "video", "audio"],
   flf: ["image"],
+  edit: ["video"],
+  extend: ["video"],
+  upscale: ["video"],
 };
+
+/** 视频编辑 / 延展 / 超分以一段源视频为固有输入，不受 refs.video（参考视频）开关控制 */
+export function isSourceVideoOp(op: GenerationOp | undefined): op is "edit" | "extend" | "upscale" {
+  return op === "edit" || op === "extend" || op === "upscale";
+}
+
+/** 模型是否支持任意一种以源视频为输入的方式 */
+export function hasSourceVideoOp(caps: Capabilities | undefined): boolean {
+  return (caps?.ops ?? []).some(isSourceVideoOp);
+}
+
+/**
+ * 某种素材在当前方式下是否按源视频处理：当前方式本身是编辑 / 延展 / 超分，
+ * 或模型有源视频方式且 refs.video 关闭（此时视频入口只能由源视频提供）。
+ * ComposerRefs、use-task-node、video-param-panel 共用这一条判定。
+ */
+export function isSourceVideoInput(
+  caps: Capabilities | undefined,
+  kind: RefKind,
+  op: GenerationOp | undefined,
+): boolean {
+  return (
+    kind === "video" && (isSourceVideoOp(op) || (!caps?.refs?.video?.on && hasSourceVideoOp(caps)))
+  );
+}
+
+/** 素材在当前上下文里的中文名：源视频或参考图片 / 参考视频 / 参考音频 */
+export function refLabelForOp(
+  caps: Capabilities | undefined,
+  kind: RefKind,
+  op: GenerationOp | undefined,
+): string {
+  if (isSourceVideoInput(caps, kind, op)) return "源视频";
+  return REF_KEYS.find((ref) => ref.kind === kind)?.label ?? "参考素材";
+}
 
 /**
  * 模型是否自动切换生成方式：同时支持文生图和图生图时，不让用户选，由有没有引用图片决定。
@@ -109,13 +153,15 @@ export function refPanelOp(
 }
 
 /**
- * 当前生成方式下，节点能接收的素材种类（已过 refs 开关）。
+ * 当前生成方式下，节点能接收的素材种类：普通方式按 refs 开关过滤，
+ * 视频编辑 / 延展 / 超分的源视频是固有输入，不受 refs.video 开关控制。
  * 没有生成方式的模型（音频）只能引用图片：后端不允许文本模型开图片参考，所以文本模型这里恒为空。
  */
 export function refKindsOf(
   caps: Capabilities | undefined,
   op: GenerationOp | undefined,
 ): RefKind[] {
+  if (isSourceVideoOp(op)) return ["video"];
   if (!caps) return [];
   if (!op) return caps.refs?.image?.on ? ["image"] : [];
   return REF_KINDS_OF_OP[op].filter((kind) => caps.refs?.[kind]?.on);
@@ -372,7 +418,7 @@ export function opDisabledHint(
   if (kinds.length === 0) return hasRefs ? `已有参考素材，${OP_LABEL[op]}不可用` : undefined;
   if (hasRefs) return undefined;
   const labels = kinds
-    .filter((kind) => caps.refs?.[kind]?.on)
+    .filter((kind) => (isSourceVideoOp(op) ? kind === "video" : caps.refs?.[kind]?.on))
     .map((kind) => REF_KEYS.find((ref) => ref.kind === kind)?.label.replace("参考", ""));
   return labels.length > 0 ? `需要连接${labels.join("/")}节点` : undefined;
 }
@@ -424,23 +470,56 @@ export function refKindOfFile(file: { type: string }): RefKind | null {
 }
 
 /**
- * 模型能接收哪些种类的参考素材：这种素材在 refs 里开着，并且至少有一种生成方式收它。
+ * 模型能接收哪些种类的参考素材：普通素材需要在 refs 里开着且至少有一种生成方式收它；
+ * 视频编辑 / 延展 / 超分的源视频固定可用，不依赖 refs.video。
  * 当前生成方式暂时不收的（比如「文生视频」不收图片）也算——加进来时会像画布连线一样自动切到收它的方式。
  * 画布的素材口、首页输入卡片的上传入口共用它。
  */
 export function acceptableRefKinds(caps: Capabilities | undefined): RefKind[] {
   if (!caps) return [];
   const ops = caps.ops ?? [];
-  return REF_KEYS.map((ref) => ref.kind).filter(
-    (kind) =>
-      caps.refs?.[kind]?.on &&
-      ops.some((op) => refKindsOf(caps, refPanelOp(caps, op)).includes(kind)),
-  );
+  return REF_KEYS.map((ref) => ref.kind).filter((kind) => {
+    if (kind === "video" && hasSourceVideoOp(caps)) return true;
+    return (
+      !!caps.refs?.[kind]?.on &&
+      ops.some((op) => refKindsOf(caps, refPanelOp(caps, op)).includes(kind))
+    );
+  });
 }
 
-/** 某种参考素材最多几个；模型不收这种素材为 0 */
-export const refMax = (caps: Capabilities | undefined, kind: RefKind): number =>
-  caps?.refs?.[kind]?.on ? caps.refs[kind].max : 0;
+/**
+ * 某种素材在当前生成方式下的有效配置：编辑 / 延展 / 超分的源视频固定开启且最多 1 个，
+ * 即使 refs.video（参考视频）关闭也允许作为源视频上传。
+ * @param caps 模型能力
+ * @param kind 素材种类
+ * @param op 当前生成方式
+ * @returns 有效配置；模型能力未加载时为 undefined
+ */
+export function refSpecForOp(
+  caps: Capabilities | undefined,
+  kind: RefKind,
+  op?: GenerationOp,
+): RefSpec | undefined {
+  if (!caps) return undefined;
+  if (isSourceVideoInput(caps, kind, op)) {
+    return {
+      on: true,
+      max: 1,
+      max_mb: caps.refs?.video?.max_mb ?? 0,
+    };
+  }
+  return caps.refs?.[kind];
+}
+
+/** 某种素材最多几个；模型不收这种素材为 0，编辑 / 延展 / 超分的源视频固定为 1 */
+export const refMax = (
+  caps: Capabilities | undefined,
+  kind: RefKind,
+  op?: GenerationOp,
+): number => {
+  const spec = refSpecForOp(caps, kind, op);
+  return spec?.on ? spec.max : 0;
+};
 
 /**
  * 上传一个参考素材前的校验：模型收不收这种素材、这种素材是不是已经满了、单个文件会不会太大。
@@ -456,8 +535,8 @@ export function refUploadError(
   kind: RefKind,
   file: { size: number },
   used: number,
+  label = REF_KEYS.find((ref) => ref.kind === kind)?.label ?? "参考素材",
 ): string | null {
-  const label = REF_KEYS.find((ref) => ref.kind === kind)?.label ?? "参考素材";
   const max = spec?.on ? spec.max : 0;
   if (max <= 0) return `当前模型不支持${label}`;
   if (used >= max) return `${label}最多 ${max} 个`;
@@ -492,13 +571,52 @@ export function paramConditionValue(
   op?: GenerationOp,
 ) {
   if (name === "op") return op ?? params.op;
-  return params[name] ?? caps.params?.[name]?.default;
+  const field = caps.params?.[name];
+  if (!field) return params[name];
+  const raw = paramRawValue(field, params, name);
+  if (raw === undefined) return undefined;
+  const checked = checkParam(field, raw);
+  return "error" in checked ? undefined : checked.value;
 }
 
-/** 条件值是标量表示相等，是数组表示 one-of。 */
+/** 条件值是标量表示相等，是数组表示 one-of；与后端 valuesEqual 一致，数字按数值比较。 */
 export function paramConditionMatches(expected: ParamConditionValue, actual: unknown): boolean {
   const values = Array.isArray(expected) ? expected : [expected];
-  return values.some((value) => String(value) === String(actual));
+  return values.some((value) => conditionValuesEqual(value, actual));
+}
+
+function conditionValuesEqual(a: unknown, b: unknown): boolean {
+  return a === b;
+}
+
+/**
+ * 一个参数在条件求值里的候选值：开放参数取用户填的值（空白回退默认值），
+ * 非开放参数忽略用户值、始终取默认值；布尔未填按 false，与后端 rawParamValue 一致。
+ */
+function paramRawValue(field: ParamField, params: Record<string, unknown>, name: string): unknown {
+  let raw = field.open ? params[name] : undefined;
+  if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) {
+    raw = field.default;
+  }
+  if (raw === undefined || raw === null) return field.type === "boolean" ? false : undefined;
+  return raw;
+}
+
+/** 规范化后的条件取值表（含 op 与全部参数的候选值），与后端 normalizedParamConditionValues 同口径。 */
+export function paramConditionValues(
+  caps: Capabilities,
+  params: Record<string, unknown>,
+  op?: GenerationOp,
+): Record<string, unknown> {
+  const values: Record<string, unknown> = {};
+  if (op !== undefined) values.op = op;
+  for (const field of paramEntries(caps)) {
+    const raw = paramRawValue(field, params, field.name);
+    if (raw === undefined) continue;
+    const checked = checkParam(field, raw);
+    if (!("error" in checked)) values[field.name] = checked.value;
+  }
+  return values;
 }
 
 /** 参数只在全部声明条件命中时显示和提交；未声明时始终有效。 */
@@ -583,12 +701,24 @@ function checkParam(field: ParamField, value: unknown): { value: unknown } | { e
         return { error: `${field.label}不能小于 ${field.min}` };
       if (field.max !== undefined && n > field.max)
         return { error: `${field.label}不能大于 ${field.max}` };
+      if (field.options?.length && !field.options.some((option) => Number(option) === n))
+        return {
+          error: `${field.label}必须是 ${field.options.map(String).join(" / ")} 之一`,
+        };
+      if (field.multiple_of && n % field.multiple_of !== 0)
+        return { error: `${field.label}必须是 ${field.multiple_of} 的倍数` };
       return { value: n };
     }
+    case "string":
+      return typeof value === "string" ? { value } : { error: `${field.label}必须是文本` };
     case "image": {
       const assetID = toAssetNumber(value);
       return assetID === null ? { error: `请选择有效的${field.label}` } : { value: assetID };
     }
+    case "boolean":
+      if (value === true || value === "true") return { value: true };
+      if (value === false || value === "false") return { value: false };
+      return { error: `${field.label}需要是 true 或 false` };
     default:
       return { value: value === true || value === "true" };
   }
@@ -806,9 +936,29 @@ export function buildTaskInput(
 
   if (op) input.op = op;
 
+  // 条件求值与跨字段约束需要所有可见参数的规范化值：开放参数取已填 / 默认值，非开放参数取默认值；
+  // 隐藏参数不参与提交，也不在下面报跨字段错误。
+  const conditionValues = paramConditionValues(caps, params, op);
+  const resolvedParams: Record<string, unknown> = {};
+  for (const field of paramEntries(caps)) {
+    if (!paramVisible(caps, field, params, op)) continue;
+    const raw = paramRawValue(field, params, field.name);
+    if (raw === undefined) continue;
+    const checked = checkParam(field, raw);
+    if (!("error" in checked)) resolvedParams[field.name] = checked.value;
+  }
+
   // 生成参数：只提交开放给用户的
   for (const field of openParams(caps)) {
     if (!paramVisible(caps, field, params, op)) continue;
+    if (field.type === "string") {
+      const value = paramRawValue(field, params, field.name);
+      if (value === undefined) continue;
+      const checked = checkParam(field, value);
+      if ("error" in checked) errors[field.name] = checked.error;
+      else input[field.name] = checked.value;
+      continue;
+    }
     const value = effectiveValue(field, params, field.name);
     if (isEmptyValue(value)) {
       if (field.type === "boolean") input[field.name] = false;
@@ -820,14 +970,39 @@ export function buildTaskInput(
     else input[field.name] = checked.value;
   }
 
+  // 跨字段约束：与后端 inputParamConstraints 同口径，pair_with 错误记在声明约束的字段上，allowed_when 用规则自己的文案。
+  for (const field of paramEntries(caps)) {
+    if (errors[field.name] || !paramVisible(caps, field, params, op)) continue;
+    const value = resolvedParams[field.name];
+    if (value === undefined) continue;
+    if (field.pair_with && resolvedParams[field.pair_with] !== undefined) {
+      const message = pairedParamError(field, value, resolvedParams[field.pair_with]);
+      if (message) {
+        errors[field.name] = message;
+        continue;
+      }
+    }
+    for (const rule of field.allowed_when ?? []) {
+      if (
+        conditionMatchesAll(conditionValues, rule.when) &&
+        !rule.allowed.some((allowed) => conditionValuesEqual(allowed, value))
+      ) {
+        errors[field.name] = rule.message;
+        break;
+      }
+    }
+  }
+
   // 参考素材
   const kinds = refKindsOf(caps, op);
   let total = 0;
+  const linkedByRef: Partial<Record<RefKey, number>> = {};
   // 连着当前方式收的素材节点（哪怕还没出图）就算有引用，不再拦着
   let linked = 0;
   for (const ref of REF_KEYS) {
     if (!kinds.includes(ref.kind)) continue;
     linked += bindings[ref.key].length;
+    linkedByRef[ref.key] = bindings[ref.key].length;
     // 还没出图的上游直接跳过：它在引用条里标着「还没生成」，不拦着整次提交
     const ordinary = bindings[ref.key].filter((item) => !item.fromCharacter);
     const characters = bindings[ref.key].filter((item) => item.fromCharacter);
@@ -839,10 +1014,14 @@ export function buildTaskInput(
       .map((item) => toAssetNumber(item.assetId))
       .filter((id): id is number => id !== null);
     const all = [...new Set(ids)];
-    const max = caps.refs[ref.kind].max;
+    const sourceVideo = isSourceVideoOp(op) && ref.kind === "video";
+    const max = sourceVideo ? 1 : caps.refs[ref.kind].max;
     if (op === "flf" && ref.kind === "image" && all.length > 0 && all.length !== 2)
       errors[ref.key] ??= "首尾帧需要恰好 2 张参考图片（第 1 张首帧、第 2 张尾帧）";
-    if (all.length > max) errors[ref.key] ??= `${ref.label}最多 ${max} 个，请移除多余的`;
+    if (all.length > max)
+      errors[ref.key] ??= sourceVideo
+        ? "源视频最多 1 个，请移除多余的"
+        : `${ref.label}最多 ${max} 个，请移除多余的`;
     if (all.length > 0) input[ref.key] = all;
     total += all.length;
   }
@@ -857,6 +1036,26 @@ export function buildTaskInput(
     !Object.keys(errors).some((k) => k in REF_INDEX)
   )
     errors.images = "全能参考需要至少 1 个参考素材";
+  if (
+    (op === "edit" || op === "extend" || op === "upscale") &&
+    !input.videos &&
+    !errors.videos &&
+    !(linkedByRef.videos && linkedByRef.videos > 0)
+  )
+    errors.videos = `${OP_LABEL[op]}需要至少 1 个源视频`;
+  if (op === "upscale" && !errors.resolution) {
+    const resolutionField = caps.params?.resolution;
+    const resolutionEntry = resolutionField
+      ? { ...resolutionField, name: "resolution" }
+      : undefined;
+    const hasResolution =
+      !isEmptyValue(input.resolution) ||
+      (!!resolutionEntry &&
+        !resolutionEntry.open &&
+        paramVisible(caps, resolutionEntry, params, op) &&
+        !isEmptyValue(effectiveValue(resolutionEntry, params, "resolution")));
+    if (!hasResolution) errors.resolution = "视频超分需要清晰度（resolution）";
+  }
 
   // 提示词：手填的先展开 @ 的素材，没被 @ 的上游文字按连线顺序追加在后面，手填为空就只剩上游文字
   const link = bindings.prompt;
@@ -876,21 +1075,53 @@ export function buildTaskInput(
     errors.generate_audio = "使用角色音色时请开启声音生成";
   const body = composePrompt(typed, links, link, input, character.names);
   const prompt = [body, ...character.blocks].filter(Boolean).join("\n\n");
-  const promptError = !body
-    ? link
-      ? `上游「${link.sourceLabel}」还没有文字`
-      : "请填写提示词"
-    : maxLength > 0 && [...prompt].length > maxLength
-      ? promptPresets(typed).length > 0
-        ? `预设展开后提示词超过 ${maxLength} 个字，请去掉一个预设或缩短文字`
-        : `提示词不能超过 ${maxLength} 个字`
-      : null;
+  const promptOptional = op === "upscale";
+  const promptError =
+    !body && !promptOptional
+      ? link
+        ? `上游「${link.sourceLabel}」还没有文字`
+        : "请填写提示词"
+      : maxLength > 0 && [...prompt].length > maxLength
+        ? promptPresets(typed).length > 0
+          ? `预设展开后提示词超过 ${maxLength} 个字，请去掉一个预设或缩短文字`
+          : `提示词不能超过 ${maxLength} 个字`
+        : null;
   // 素材编号要等参考素材收齐才能展开，所以提示词最后算；报错仍排在最前，节点上先提示它
   if (promptError) return { input, errors: { prompt: promptError, ...errors } };
-  return { input: { prompt, ...input }, errors };
+  return { input: { ...(prompt ? { prompt } : {}), ...input }, errors };
 }
 
 const REF_INDEX: Record<string, true> = { images: true, videos: true, audios: true };
+
+/** 条件对象全部命中时返回真；值来自 paramConditionValues（含 op、已提交值和非开放参数默认值）。 */
+function conditionMatchesAll(
+  values: Record<string, unknown>,
+  cond: Record<string, ParamConditionValue>,
+): boolean {
+  return Object.entries(cond).every(([name, expected]) =>
+    paramConditionMatches(expected, values[name]),
+  );
+}
+
+/** pair_with 的跨字段约束，与后端 validatePairedParam 同口径（双方均为正整数时校验）。 */
+function pairedParamError(field: ParamField, raw: unknown, rawOther: unknown): string | null {
+  const a = typeof raw === "number" ? raw : Number(raw);
+  const b = typeof rawOther === "number" ? rawOther : Number(rawOther);
+  if (!Number.isInteger(a) || !Number.isInteger(b) || a <= 0 || b <= 0) return null;
+  const label = field.label;
+  const product = a * b;
+  if (field.min_product !== undefined && product < field.min_product)
+    return `${label} 与配对参数的像素总量不能少于 ${field.min_product}`;
+  if (field.max_product !== undefined && product > field.max_product)
+    return `${label} 与配对参数的像素总量不能超过 ${field.max_product}`;
+  if (field.max_aspect_ratio !== undefined) {
+    const long = Math.max(a, b);
+    const short = Math.min(a, b);
+    if (long / short > field.max_aspect_ratio + 1e-9)
+      return `${label} 与配对参数的长短边比例不能超过 ${field.max_aspect_ratio}`;
+  }
+  return null;
+}
 
 /** 某个参数值在新字段定义下还成不成立 */
 function valueFits(field: ParamField, value: unknown): boolean {

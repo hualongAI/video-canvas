@@ -5,11 +5,7 @@ import { credentialForActiveSession } from "@/components/credentials/generation-
 import { cn } from "@/lib/utils";
 import { useBillingStore } from "@/store/billing";
 import { useHualongCredentialsStore } from "@/store/credentials";
-import {
-  KEY_USAGE_LABELS,
-  useCurrentKeyUsage,
-  useKeyDrawerStore,
-} from "@/store/key-drawer";
+import { KEY_USAGE_LABELS, useCurrentKeyUsage, useKeyDrawerStore } from "@/store/key-drawer";
 import { useModelsStore } from "@/store/models";
 import { currentSessionScope } from "@/utils/storage/user-id";
 
@@ -82,11 +78,7 @@ export function SidebarKeyCard() {
           </span>
         </span>
         <span className="text-muted-foreground mt-0.5 block truncate text-xs">
-          {loading
-            ? " "
-            : credential
-              ? `${groups} · ${label}`
-              : "生成前需要先配置 Key"}
+          {loading ? " " : credential ? `${groups} · ${label}` : "生成前需要先配置 Key"}
         </span>
       </button>
 

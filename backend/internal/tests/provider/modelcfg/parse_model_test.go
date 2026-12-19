@@ -106,6 +106,19 @@ func TestParseModel_夹具通过校验(t *testing.T) {
 	}
 }
 
+func TestParseModel_SourceVideoOpsDoNotRequireReferenceVideo(t *testing.T) {
+	m := mcLoadFixture(t, "model_video.json")
+	mcDig(m, "capabilities")["ops"] = []any{
+		modelcfg.OpT2V, modelcfg.OpEdit, modelcfg.OpExtend, modelcfg.OpUpscale,
+	}
+	// 夹具本身 refs.video 是关闭的：编辑 / 延展 / 超分不应要求打开参考视频。
+	pricing := mcDig(m, "pricing")
+	pricing["tiers"] = pricing["tiers"].([]any)[:2]
+	if _, issues := modelcfg.ParseModel(mcMarshal(t, m)); len(issues) > 0 {
+		t.Fatalf("源视频方式不应要求 refs.video.on：%v", mcIssueList(issues))
+	}
+}
+
 func TestParseModel_补默认值(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
@@ -322,7 +335,37 @@ func TestParseModel_能力规则(t *testing.T) {
 		{"number 步长小于 1", func(m map[string]any) { mcParam(m, "duration")["step"] = 0 }, "capabilities.params.duration.step", "1"},
 		{"number 不能做规格维度", func(m map[string]any) { mcParam(m, "duration")["spec"] = true }, "capabilities.params.duration.spec", "number"},
 		{"enum 写了 min", func(m map[string]any) { mcParam(m, "resolution")["min"] = 1 }, "capabilities.params.resolution", "number"},
-		{"number 写了 options", func(m map[string]any) { mcParam(m, "duration")["options"] = []any{1} }, "capabilities.params.duration.options", "enum"},
+		{"number 选项不是整数", func(m map[string]any) {
+			mcParam(m, "duration")["options"] = []any{4, 5.5}
+			mcParam(m, "duration")["default"] = 4
+		}, "capabilities.params.duration.options[1]", "整数"},
+		{"number 选项超出范围", func(m map[string]any) {
+			mcParam(m, "duration")["options"] = []any{4, 13}
+			mcParam(m, "duration")["default"] = 4
+		}, "capabilities.params.duration.options[1]", "4 – 12"},
+		{"number 选项重复", func(m map[string]any) {
+			mcParam(m, "duration")["options"] = []any{4, 5, 5}
+			mcParam(m, "duration")["default"] = 4
+		}, "capabilities.params.duration.options[2]", "重复"},
+		{"number 默认值不在选项里", func(m map[string]any) {
+			mcParam(m, "duration")["options"] = []any{4, 5}
+			mcParam(m, "duration")["default"] = 6
+		}, "capabilities.params.duration.default", "可选值之一"},
+		{"number 选项不能是字符串", func(m map[string]any) {
+			mcParam(m, "duration")["options"] = []any{"5"}
+		}, "capabilities.params.duration.options[0]", "整数"},
+		{"string 默认值类型错误", func(m map[string]any) {
+			mcParams(m)["style_note"] = map[string]any{"type": "string", "label": "备注", "open": true, "default": 5}
+		}, "capabilities.params.style_note.default", "文本"},
+		{"string 不能写 options", func(m map[string]any) {
+			mcParams(m)["style_note"] = map[string]any{"type": "string", "label": "备注", "open": true, "options": []any{"a"}}
+		}, "capabilities.params.style_note.options", "enum"},
+		{"boolean 不能写 options", func(m map[string]any) {
+			mcParam(m, "generate_audio")["options"] = []any{true}
+		}, "capabilities.params.generate_audio.options", "enum"},
+		{"不开放的 string 参数必须有默认值", func(m map[string]any) {
+			mcParams(m)["style_note"] = map[string]any{"type": "string", "label": "备注", "open": false}
+		}, "capabilities.params.style_note.default", "不开放"},
 		{"boolean 默认值类型错误", func(m map[string]any) { mcParam(m, "generate_audio")["default"] = "yes" }, "capabilities.params.generate_audio.default", "true / false"},
 		{"不开放的参数必须有默认值", func(m map[string]any) {
 			mcParams(m)["flag"] = map[string]any{"type": "boolean", "label": "F", "open": false}
@@ -564,6 +607,19 @@ func TestParseModel_合法变体(t *testing.T) {
 			mcParams(m)["seed"] = map[string]any{"type": "number", "label": "种子", "open": false, "min": 1, "max": 100, "default": 7}
 		}},
 		{"number 不写步长", func(m map[string]any) { delete(mcParam(m, "duration"), "step") }},
+		{"number 带离散选项", func(m map[string]any) {
+			mcParam(m, "duration")["options"] = []any{5, 8, 10}
+			mcParam(m, "duration")["default"] = 5
+		}},
+		{"string 参数", func(m map[string]any) {
+			mcParams(m)["style_note"] = map[string]any{"type": "string", "label": "备注", "open": true}
+		}},
+		{"string 参数带默认值", func(m map[string]any) {
+			mcParams(m)["style_note"] = map[string]any{"type": "string", "label": "备注", "open": true, "default": "电影感"}
+		}},
+		{"不开放的 string 参数有默认值", func(m map[string]any) {
+			mcParams(m)["style_note"] = map[string]any{"type": "string", "label": "备注", "open": false, "default": ""}
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

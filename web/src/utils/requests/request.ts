@@ -4,7 +4,12 @@ import type { AxiosInstance, AxiosResponse, InternalAxiosRequestConfig } from "a
 import { clearSession } from "../storage/session";
 import { getToken } from "../storage/token";
 import { getErrorAction } from "./error-actions";
-import { recordRequest, redactRequestBody, shouldLogRequest } from "./request-log";
+import {
+  recordRequest,
+  redactRequestBody,
+  redactResponseBody,
+  shouldLogRequest,
+} from "./request-log";
 
 declare module "axios" {
   interface AxiosRequestConfig {
@@ -150,7 +155,7 @@ function logResponse(
     request: redactRequestBody(url, config.data),
     status,
     code: isApiResponse(response) ? response.code : undefined,
-    response,
+    response: redactResponseBody(response),
     ok,
   });
 }

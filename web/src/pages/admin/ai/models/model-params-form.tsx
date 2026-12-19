@@ -1,5 +1,15 @@
+import { useState } from "react";
+import { Plus } from "lucide-react";
+
 import type { ConfigIssue } from "@/api/admin/ai/type.d";
-import type { Capabilities, GenerationOp, ParamField, RefKind, RefSpec } from "@/api/model/type.d";
+import type {
+  Capabilities,
+  GenerationOp,
+  ParamField,
+  ParamType,
+  RefKind,
+  RefSpec,
+} from "@/api/model/type.d";
 import { FormField } from "@/components/admin-ui/form-field";
 import {
   FormSection,
@@ -8,6 +18,7 @@ import {
 } from "@/components/admin-ui/form-section";
 import { ToggleChip } from "@/components/admin-ui/toggle-chip";
 import { OptionSelect } from "@/components/admin-ui/option-select";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -25,12 +36,15 @@ import { PROMPT_FORMATS, withPromptFormat } from "@/utils/tasks/capabilities";
 import { ContextLimitsAssist } from "./context-limits-assist";
 import {
   ContextEditor,
+  createParamField,
   LIMITS,
   OPS_OF_KIND,
   OpsEditor,
+  PARAM_TYPE_OPTIONS,
   paramSetOps,
   ParamRowEditor,
   RefCardEditor,
+  validateParamName,
 } from "./capability-editors";
 import { issueFor } from "./model-fields";
 
@@ -95,6 +109,9 @@ export function ModelParamsForm({
   const kind = readModelKind(body);
   const caps = readCaps(body);
   const params = caps.params ?? {};
+  const [newParamName, setNewParamName] = useState("");
+  const [newParamType, setNewParamType] = useState<ParamType>("enum");
+  const [newParamError, setNewParamError] = useState<string | null>(null);
   const hasRefs = kind === "video" || kind === "image" || kind === "audio";
   const setField = (field: string, value: unknown) =>
     onChange((body) => withModelField(body, field, value));
@@ -103,6 +120,16 @@ export function ModelParamsForm({
   const setRef = (refKind: RefKind, value: RefSpec) =>
     patch({ refs: { ...caps.refs, [refKind]: value } });
   const setParams = (next: Record<string, ParamField>) => patch({ params: next });
+  const addParam = () => {
+    const message = validateParamName(newParamName, Object.keys(params));
+    if (message) {
+      setNewParamError(message);
+      return;
+    }
+    setParams(paramSetOps.add(params, newParamName, createParamField(newParamName, newParamType)));
+    setNewParamName("");
+    setNewParamError(null);
+  };
   const refKinds: RefKind[] = kind === "video" ? ["image", "audio", "video"] : ["image"];
   const promptIssue = issueFor(issues, "capabilities.prompt");
   const promptOut =
@@ -337,6 +364,58 @@ export function ModelParamsForm({
             <FormSectionTitle>生成参数</FormSectionTitle>
           </FormSectionHeader>
           <div id="model-capabilities-params" className="space-y-3">
+            <div className="rounded-lg border border-dashed p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  aria-label="新参数名"
+                  placeholder="参数名，如 quality"
+                  className="h-8 w-44 font-mono text-xs"
+                  value={newParamName}
+                  onChange={(event) => {
+                    setNewParamName(event.target.value);
+                    if (newParamError) setNewParamError(null);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing || event.key !== "Enter") return;
+                    event.preventDefault();
+                    addParam();
+                  }}
+                />
+                <div
+                  className="flex flex-wrap items-center gap-1.5"
+                  role="group"
+                  aria-label="新参数类型"
+                >
+                  {PARAM_TYPE_OPTIONS.map((option) => (
+                    <ToggleChip
+                      key={option.value}
+                      aria-label={`${option.label} ${option.value}`}
+                      pressed={newParamType === option.value}
+                      onClick={() => {
+                        setNewParamType(option.value);
+                        if (newParamError) setNewParamError(null);
+                      }}
+                    >
+                      {option.label}
+                    </ToggleChip>
+                  ))}
+                </div>
+                <Button type="button" variant="outline" size="sm" onClick={addParam}>
+                  <Plus />
+                  新增参数
+                </Button>
+              </div>
+              {newParamError ? (
+                <p className="text-destructive mt-2 text-xs" role="alert">
+                  {newParamError}
+                </p>
+              ) : (
+                <p className="text-muted-foreground mt-2 text-xs">
+                  参数名需以小写字母开头，仅含小写字母、数字、下划线，最多 32
+                  个字符；不可使用保留键。
+                </p>
+              )}
+            </div>
             {Object.keys(params).length === 0 && (
               <p className="text-muted-foreground rounded-md border border-dashed p-3 text-center text-xs">
                 暂无生成参数

@@ -420,6 +420,10 @@ func New(mode, jwtSecret string, h Handlers) *gin.Engine {
 		models.GET("", h.AdminCatalog.ListModels)
 		models.GET("/options", h.AdminCatalog.ModelOptions)
 		models.GET("/limits", h.AdminCatalog.ModelLimits) // 静态段，与 /:key 同层，Gin 优先匹配静态段
+		// sub2api 视频目录同步：先预览（一次性 token），再人工确认应用，可回滚
+		models.POST("/catalog-sync/preview", h.AdminAI.PreviewCatalogSync)
+		models.POST("/catalog-sync/apply", h.AdminAI.ApplyCatalogSync)
+		models.POST("/catalog-sync/rollback", h.AdminAI.RollbackCatalogSync)
 		models.POST("", h.AdminAI.Create)
 		models.GET("/:key", h.AdminAI.Get)
 		models.PUT("/:key", h.AdminAI.Update)

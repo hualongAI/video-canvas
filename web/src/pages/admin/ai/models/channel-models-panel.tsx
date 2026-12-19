@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Box, Plus, RefreshCw } from "lucide-react";
+import { Box, Download, Plus, RefreshCw } from "lucide-react";
 import { useSearchParams } from "react-router";
 
 import { listModels, setChannelModelOrder } from "@/api/admin/ai";
@@ -19,6 +19,7 @@ import { modelListQuery } from "@/utils/admin/model-list";
 import { useAliveRef, type LoadStatus } from "../../use-admin";
 import { useAdminList } from "../../use-admin-list";
 import { BatchBar } from "./batch-bar";
+import { CatalogSyncDialog } from "./catalog-sync-dialog";
 import { ModelEditorDialogs } from "./model-editor-dialogs";
 import { useModelPanelRoute } from "./model-route";
 import { ModelTable } from "./model-table";
@@ -137,6 +138,7 @@ function PanelBody({
 
   // ---- 勾选与批量：只作用于当前渠道的当前页，换页、换搜索 / 筛选后清空
   const [selected, setSelected] = useState<string[]>([]);
+  const [syncOpen, setSyncOpen] = useState(false);
   const { q, page, filters } = list;
   const filterKey = JSON.stringify(filters);
   useEffect(() => setSelected([]), [q, page, filterKey, list.pageSize]);
@@ -186,6 +188,10 @@ function PanelBody({
           <Button variant="outline" onClick={onPull}>
             <RefreshCw />
             拉取模型
+          </Button>
+          <Button variant="outline" onClick={() => setSyncOpen(true)}>
+            <Download />
+            从主站同步模型
           </Button>
           <Button onClick={ws.startNew}>
             <Plus />
@@ -244,6 +250,14 @@ function PanelBody({
         catalog={catalog}
         testOnly={testOnly}
         seed={list.items.find((item) => item.key === ws.modelKey)}
+      />
+
+      <CatalogSyncDialog
+        open={syncOpen}
+        channel={channel}
+        initialKind={list.filters.kind === "image" ? "image" : "video"}
+        onClose={() => setSyncOpen(false)}
+        onSynced={reloadAll}
       />
     </section>
   );

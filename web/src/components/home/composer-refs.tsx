@@ -4,7 +4,12 @@ import { Loader2, Lock, Music, Play, Plus, RotateCw, X } from "lucide-react";
 import type { Capabilities, GenerationOp, RefKind } from "@/api/model/type";
 import { cn } from "@/lib/utils";
 import type { ComposerRef } from "@/utils/conversation/submission";
-import { refMax } from "@/utils/tasks/capabilities";
+import {
+  acceptableRefKinds,
+  refLabelForOp,
+  refMax,
+  refSpecForOp,
+} from "@/utils/tasks/capabilities";
 
 /** 模型清单的加载状态：决定槽位置灰时写「加载中」还是「暂无可用模型」 */
 type ModelsStatus = "idle" | "loading" | "ready" | "error";
@@ -40,7 +45,7 @@ const TILE = "size-14";
 
 /**
  * 输入卡片的参考素材槽位：参考图（多张）、首帧、尾帧、参考音频；
- * 模型开了参考视频时再多一格参考视频（对话里「用作参考」带进来的视频要有地方看得见）。
+ * 模型开了参考视频或有视频编辑 / 延展 / 超分方式时，再显示参考视频 / 源视频槽（源视频不受 refs.video 控制，固定 1 个）。
  * 能不能放完全由模型能力决定（caps.refs 的 on / max / max_mb），放不下的槽置灰，原因写在槽位下方。
  * 首帧只在图生视频、首尾帧时生效：网关按 images[0] 当首帧，选中首帧时由输入卡片把生成方式切到 i2v。
  * 尾帧只在首尾帧（flf）时生效：模型支持首尾帧才能放，选中尾帧时这张图放到图片队列第 2 位、生成方式切到 flf。
@@ -82,12 +87,16 @@ export function ComposerRefs({
   const base = useId();
   const isVideo = mode === "video";
   const ops = caps?.ops ?? [];
+  const accepted = caps ? acceptableRefKinds(caps) : [];
   const imageMax = refMax(caps, "image");
   const audioMax = refMax(caps, "audio");
-  const videoMax = refMax(caps, "video");
+  const videoSpec = refSpecForOp(caps, "video", op);
+  const videoMax = videoSpec?.on ? videoSpec.max : 0;
   const imageMb = caps?.refs.image.max_mb ?? 0;
   const audioMb = caps?.refs.audio.max_mb ?? 0;
-  const videoMb = caps?.refs.video.max_mb ?? 0;
+  const videoMb = videoSpec?.max_mb ?? 0;
+  const videoLabel = refLabelForOp(caps, "video", op);
+  const showVideoSlot = accepted.includes("video");
 
   const images = refs.filter((ref) => ref.kind === "image");
   const audios = refs.filter((ref) => ref.kind === "audio");
@@ -117,6 +126,7 @@ export function ComposerRefs({
       multiple: true,
       reason: firstReason(
         noModel,
+        caps && !accepted.includes("image") ? "当前模型不支持参考图片" : null,
         !caps?.refs.image.on ? "当前模型不收参考图" : null,
         references.length >= imageMax ? `参考图已满（最多 ${imageMax} 张）` : null,
       ),
@@ -163,6 +173,7 @@ export function ComposerRefs({
       reason: firstReason(
         noModel,
         isVideo ? null : "图片生成不收参考音频",
+        caps && !accepted.includes("audio") ? "当前模型不支持参考音频" : null,
         !caps?.refs.audio.on ? "当前模型不收音频" : null,
         audios.length >= audioMax ? `参考音频已满（最多 ${audioMax} 个）` : null,
       ),
@@ -171,18 +182,21 @@ export function ComposerRefs({
     },
   ];
 
-  /** 模型开了参考视频才多一格：对话里「用作参考」带进来的视频要看得见，否则会被悄悄提交 */
-  if (caps?.refs.video.on) {
+  /**
+   * 参考视频与视频编辑 / 延展 / 超分共用一个素材槽：模型开了参考视频，或支持源视频方式时都要显示；
+   * 源视频不受 refs.video 开关控制，固定只收 1 个。
+   */
+  if (showVideoSlot) {
     slots.push({
       key: "video",
-      label: "参考视频",
+      label: videoLabel,
       kind: "video",
       items: videos,
-      multiple: true,
+      multiple: videoMax > 1,
       reason: firstReason(
         noModel,
-        isVideo ? null : "图片生成不收参考视频",
-        videos.length >= videoMax ? `参考视频已满（最多 ${videoMax} 个）` : null,
+        isVideo ? null : `图片生成不收${videoLabel}`,
+        videos.length >= videoMax ? `${videoLabel}已满（最多 ${videoMax} 个）` : null,
       ),
       hint: videoMb > 0 ? `最多 ${videoMax} 个 · 单个 ≤ ${videoMb} MB` : `最多 ${videoMax} 个`,
       icon: "plus",

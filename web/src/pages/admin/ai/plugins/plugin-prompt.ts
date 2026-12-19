@@ -52,7 +52,7 @@ ctx = {
   channel: { baseUrl, settings },                  // settings：运营在模型的协议设置里填的值（meta.channelSettings 声明）
   now      // Unix 秒
 }
-- ctx.input 由宿主按运营配置的模型能力校验后传入：prompt（提示词）、op（生成方式 t2v / i2v / omni / t2i / i2i，仅视频和图片）、运营起了名字的生成参数（如 duration、aspect_ratio、resolution，已按类型规范化）、参考素材数组 images / videos / audios（每项是文件引用字符串 "input:images.0"）；文本模型另有 system 与 max_tokens。没开放、没填的可选键没有。请在文件顶部注释里列出读取了哪些键、对应上游的哪个字段。
+- ctx.input 由宿主按运营配置的模型能力校验后传入：prompt（提示词）、op（生成方式 t2v / i2v / omni / flf / edit / extend / upscale / t2i / i2i，仅视频和图片）、运营起了名字的生成参数（如 duration、aspect_ratio、resolution，已按类型规范化）、参考素材数组 images / videos / audios（每项是文件引用字符串 "input:images.0"）；文本模型另有 system 与 max_tokens。没开放、没填的可选键没有。请在文件顶部注释里列出读取了哪些键、对应上游的哪个字段。
 - 模型上没有别的配置：插件需要的一切，要么来自 ctx.input（面板配置的输入），要么是写在插件代码里的固定行为。积分、并发、生成数量都由宿主处理：插件不要处理积分、不要自己限流排队，也不要让上游一次出多个结果（一个任务只对应一个结果）。按秒计费的视频模型有个 duration 参数（秒），传给上游的时长字段即可。
 
 # 五、请求描述（build* 的返回值）

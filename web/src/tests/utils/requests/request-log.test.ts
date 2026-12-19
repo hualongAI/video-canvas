@@ -5,6 +5,7 @@ import {
   getRequestLog,
   recordRequest,
   redactRequestBody,
+  redactResponseBody,
   shouldLogRequest,
 } from "@/utils/requests/request-log";
 
@@ -79,6 +80,32 @@ describe("redactRequestBody", () => {
     expect(redactRequestBody("/admin/ai/models/a", '{"key":"a"}')).toEqual({ key: "a" });
     expect(redactRequestBody("/admin/ai/models/a", undefined)).toBeUndefined();
   });
+
+  test("目录同步请求里的确认 token 被隐藏，其余字段保留", () => {
+    const logged = redactRequestBody("/admin/ai/models/catalog-sync/apply", {
+      token: "confirm-token-123",
+      confirm: true,
+    }) as Record<string, unknown>;
+    expect(logged).toEqual({ token: "（已隐藏）", confirm: true });
+    expect(JSON.stringify(logged)).not.toContain("confirm-token-123");
+  });
+});
+
+describe("redactResponseBody：目录同步响应里的 token", () => {
+  test("递归隐藏 token，摘要和模型列表照常保留", () => {
+    const raw = {
+      token: "preview-token-456",
+      channel: "main",
+      summary: { create: 1, update: 0, unchanged: 2, skipped: 0 },
+      models: [{ key: "m1", action: "create" }],
+    };
+    const logged = redactResponseBody(raw) as Record<string, unknown>;
+    expect(logged.token).toBe("（已隐藏）");
+    expect(logged.channel).toBe("main");
+    expect(logged.summary).toEqual(raw.summary);
+    expect(logged.models).toEqual(raw.models);
+    expect(JSON.stringify(logged)).not.toContain("preview-token-456");
+  });
 });
 
 describe("recordRequest", () => {
@@ -90,5 +117,21 @@ describe("recordRequest", () => {
     expect(getRequestLog().map((entry) => entry.url)).toEqual(["/admin/ai/b", "/admin/ai/a"]);
     clearRequestLog();
     expect(getRequestLog()).toEqual([]);
+  });
+
+  test("写入日志前也会隐藏响应里的 token", () => {
+    clearRequestLog();
+    recordRequest({
+      time: 0,
+      duration: 1,
+      method: "POST",
+      url: "/admin/ai/models/catalog-sync/preview",
+      status: 200,
+      ok: true,
+      response: { code: 0, data: { token: "preview-token-789", channel: "main" } },
+    });
+    expect(JSON.stringify(getRequestLog())).not.toContain("preview-token-789");
+    expect(JSON.stringify(getRequestLog())).toContain('"channel":"main"');
+    clearRequestLog();
   });
 });

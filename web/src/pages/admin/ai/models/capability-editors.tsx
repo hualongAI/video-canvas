@@ -7,6 +7,7 @@ import type {
   ParamField,
   ParamOption,
   ParamSet,
+  ParamType,
   RefKind,
   RefSpec,
 } from "@/api/model/type.d";
@@ -25,14 +26,96 @@ export const LIMITS = {
   promptLength: [1, 1_000_000],
   numberValue: [0, 100_000],
   enumOptions: 64,
+  params: 20,
   fanout: [1, 8],
   contextWindow: [1, 10_000_000],
   contextOutput: [256, 1_000_000],
 } as const;
 
+/** 参数名格式：小写字母开头，仅包含小写字母、数字、下划线，最长 32 位（与后端 validate_caps.go 一致） */
+export const PARAM_NAME_RE = /^[a-z][a-z0-9_]{0,31}$/;
+
+/** 任务输入里由宿主占用的保留键，生成参数不能使用 */
+export const RESERVED_PARAM_NAMES: readonly string[] = [
+  "prompt",
+  "op",
+  "system",
+  "max_tokens",
+  "images",
+  "videos",
+  "audios",
+  "model",
+];
+
+/** 新增生成参数的可选类型 */
+export type ParamTypeOption = {
+  /** 参数类型 */
+  value: ParamType;
+  /** 类型选择按钮上的中文名 */
+  label: string;
+};
+
+/** 参数类型的中文标签 */
+export const PARAM_TYPE_LABEL: Record<ParamType, string> = {
+  enum: "枚举",
+  number: "数字",
+  boolean: "开关",
+  string: "文本",
+  image: "图片",
+};
+
+/** 新增生成参数时可选的类型，顺序即按钮顺序 */
+export const PARAM_TYPE_OPTIONS: ReadonlyArray<ParamTypeOption> = [
+  { value: "enum", label: "枚举" },
+  { value: "number", label: "数字" },
+  { value: "boolean", label: "开关" },
+  { value: "string", label: "文本" },
+  { value: "image", label: "图片" },
+];
+
+/**
+ * 校验新增参数的名称：必填、格式、保留键、重名与总数上限。
+ * @param name 用户输入的新参数名
+ * @param existingNames 当前已经存在的参数名
+ * @returns 不合法时返回给用户看的原因；合法返回 null
+ */
+export function validateParamName(
+  name: string,
+  existingNames: readonly string[] = [],
+): string | null {
+  if (!name.trim()) return "请输入参数名";
+  if (!PARAM_NAME_RE.test(name))
+    return "参数名需以小写字母开头，仅包含小写字母、数字和下划线，最多 32 个字符";
+  if (RESERVED_PARAM_NAMES.includes(name)) return `参数名「${name}」是系统保留键，请换一个`;
+  if (existingNames.includes(name)) return `参数名「${name}」已存在`;
+  if (existingNames.length >= LIMITS.params) return `最多 ${LIMITS.params} 个生成参数`;
+  return null;
+}
+
+/**
+ * 按类型初始化一个新生成参数：默认可编辑（open），并给出能直接通过后端校验的起始结构。
+ * @param name 已校验的参数名
+ * @param type 参数类型
+ * @returns 新参数的默认定义
+ */
+export function createParamField(name: string, type: ParamType): ParamField {
+  switch (type) {
+    case "enum":
+      return { type, label: name, open: true, options: ["选项1"], default: "选项1" };
+    case "number":
+      return { type, label: name, open: true, min: 0, max: 10, step: 1, default: 0 };
+    case "boolean":
+      return { type, label: name, open: true, default: false };
+    case "string":
+      return { type, label: name, open: true, default: "" };
+    case "image":
+      return { type, label: name, open: true };
+  }
+}
+
 /** 各种类可选的生成方式（和后端 opsOfKind 一致） */
 export const OPS_OF_KIND: Record<string, GenerationOp[]> = {
-  video: ["t2v", "i2v", "omni", "flf"],
+  video: ["t2v", "i2v", "omni", "flf", "edit", "extend", "upscale"],
   image: ["t2i", "i2i"],
 };
 
@@ -43,6 +126,9 @@ const OP_REFS: Record<GenerationOp, string> = {
   i2i: "图片",
   omni: "任意参考素材",
   flf: "恰好 2 张图片（首帧 + 尾帧）",
+  edit: "源视频（固定 1 个）",
+  extend: "源视频（固定 1 个）",
+  upscale: "源视频（固定 1 个）+ 清晰度（resolution），提示词可留空",
 };
 
 const REF_LABEL: Record<RefKind, string> = {
@@ -53,7 +139,7 @@ const REF_LABEL: Record<RefKind, string> = {
 const REF_USED: Record<RefKind, string> = {
   image: "图生、首尾帧、全能参考",
   audio: "全能参考",
-  video: "全能参考",
+  video: "全能参考、视频编辑 / 延展 / 超分的源视频",
 };
 
 /** 整数输入框：空输入当作 0，超出范围标红（范围来自后端固定上下限） */
@@ -85,7 +171,12 @@ function IntInput({
       value={value === undefined ? "" : String(value)}
       onChange={(event) => {
         const raw = event.target.value;
-        onChange(raw === "" ? undefined : Math.trunc(Number(raw)));
+        if (raw === "") {
+          onChange(undefined);
+          return;
+        }
+        const n = Number(raw);
+        onChange(Number.isFinite(n) ? Math.trunc(n) : undefined);
       }}
     />
   );
@@ -123,7 +214,9 @@ export function OpsEditor({
               className={cn("border-b last:border-0", !ops.includes(op) && "opacity-40")}
             >
               <td className="w-24 py-1.5 font-medium">{OP_LABEL[op]}</td>
-              <td className="text-muted-foreground py-1.5">提示词 + {OP_REFS[op]}</td>
+              <td className="text-muted-foreground py-1.5">
+                {op === "upscale" ? OP_REFS[op] : `提示词 + ${OP_REFS[op]}`}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -305,7 +398,9 @@ function OptionsEditor({
               <button
                 type="button"
                 aria-label={`删除可选值 ${option}`}
-                className="hover:bg-foreground/10 rounded-sm"
+                title={options.length <= 1 ? "至少保留一个可选值" : undefined}
+                disabled={options.length <= 1}
+                className="hover:bg-foreground/10 rounded-sm disabled:pointer-events-none disabled:opacity-40"
                 onClick={() => setOptions(options.filter((item) => item !== option))}
               >
                 <X className="size-3.5" />
@@ -355,7 +450,30 @@ function NumberEditor({
   const max = field.max;
   const def = typeof field.default === "number" ? field.default : undefined;
   const step = field.step ?? 1;
+  const options = (field.options ?? [])
+    .map((option) => Number(option))
+    .filter((option) => Number.isFinite(option) && Number.isInteger(option));
+  const [draft, setDraft] = useState("");
   const set = (patch: Partial<ParamField>) => onChange({ ...field, ...patch });
+  const setOptions = (next: number[]) => {
+    const keepDefault = def !== undefined && next.includes(def);
+    onChange({
+      ...field,
+      options: next.length > 0 ? next : undefined,
+      default: keepDefault ? def : (next[0] ?? def),
+    });
+  };
+  const addOption = () => {
+    const text = draft.trim();
+    setDraft("");
+    if (!text) return;
+    const value = Number(text);
+    if (!Number.isInteger(value) || options.includes(value)) return;
+    if (options.length >= LIMITS.enumOptions) return;
+    setOptions([...options, value]);
+  };
+  const removeOption = (value: number) => setOptions(options.filter((item) => item !== value));
+  const defaultMismatch = options.length > 0 && def !== undefined && !options.includes(def);
   const pct =
     min !== undefined && max !== undefined && def !== undefined && max > min
       ? Math.min(100, Math.max(0, ((def - min) / (max - min)) * 100))
@@ -392,6 +510,67 @@ function NumberEditor({
           />
         </label>
       </div>
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-muted-foreground text-xs">离散选项</span>
+          {options.map((option) => {
+            const isDefault = def === option;
+            return (
+              <span
+                key={option}
+                className={cn(
+                  "inline-flex h-7 items-center gap-1 rounded-md border pr-1 pl-1.5 text-xs",
+                  isDefault && "border-foreground/60 bg-accent",
+                )}
+              >
+                <button
+                  type="button"
+                  aria-label={isDefault ? `${option} 是默认值` : `设 ${option} 为默认值`}
+                  aria-pressed={isDefault}
+                  onClick={() => set({ default: option })}
+                >
+                  <Star
+                    className={cn(
+                      "size-3.5",
+                      isDefault ? "fill-sky-500 text-sky-500" : "text-muted-foreground",
+                    )}
+                  />
+                </button>
+                {option}
+                <button
+                  type="button"
+                  aria-label={`删除离散选项 ${option}`}
+                  className="hover:bg-foreground/10 rounded-sm"
+                  onClick={() => removeOption(option)}
+                >
+                  <X className="size-3.5" />
+                </button>
+              </span>
+            );
+          })}
+          <Input
+            aria-label="添加离散选项"
+            placeholder="整数，回车添加"
+            className="h-7 w-36 text-xs"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.key !== "Enter") return;
+              event.preventDefault();
+              addOption();
+            }}
+            onBlur={addOption}
+          />
+        </div>
+        {options.length === 0 ? (
+          <p className="text-muted-foreground text-[10px]">留空时按连续滑块（min – max）渲染</p>
+        ) : (
+          <p className="text-muted-foreground text-[10px]">
+            有离散选项时画布只显示这些整数；默认值与所有选项都须在 min – max 内
+          </p>
+        )}
+        {defaultMismatch && <p className="text-destructive text-xs">默认值必须是离散选项之一</p>}
+      </div>
       <div className="px-1">
         <div className="bg-muted relative h-1.5 rounded-full" aria-hidden>
           <div className="bg-foreground/40 h-full rounded-full" style={{ width: `${pct}%` }} />
@@ -406,6 +585,29 @@ function NumberEditor({
         </div>
       </div>
     </div>
+  );
+}
+
+/** string 参数：默认值输入框（不开放给用户时必填） */
+function StringEditor({
+  field,
+  onChange,
+}: {
+  field: ParamField;
+  onChange: (next: ParamField) => void;
+}) {
+  const value = typeof field.default === "string" ? field.default : "";
+  return (
+    <label className="flex items-center gap-1.5 text-xs">
+      默认值
+      <Input
+        aria-label={`${field.label}默认值`}
+        className="h-8 w-56 text-xs"
+        placeholder="不开放给用户时必填"
+        value={value}
+        onChange={(event) => onChange({ ...field, default: event.target.value })}
+      />
+    </label>
   );
 }
 
@@ -440,7 +642,7 @@ export function ParamRowEditor({
           onChange={(event) => onChange({ ...field, label: event.target.value })}
         />
         <code className="text-muted-foreground bg-muted rounded px-1.5 py-0.5 text-xs">{name}</code>
-        <Tag>{{ enum: "枚举", number: "数字", boolean: "开关", image: "图片" }[field.type]}</Tag>
+        <Tag>{PARAM_TYPE_LABEL[field.type]}</Tag>
         {field.fanout && <Tag tone="violet">拆成 N 个任务</Tag>}
         {field.spec && <Tag tone="info">规格价格维度</Tag>}
         <label className="ml-auto flex items-center gap-1.5 text-xs">
@@ -477,6 +679,7 @@ export function ParamRowEditor({
       <div className="mt-3">
         {field.type === "enum" && <OptionsEditor name={name} field={field} onChange={onChange} />}
         {field.type === "number" && <NumberEditor field={field} onChange={onChange} />}
+        {field.type === "string" && <StringEditor field={field} onChange={onChange} />}
         {field.type === "image" && (
           <p className="text-muted-foreground text-xs">
             用户上传单个图片素材；未上传时不发送。适合只在真实支持的编辑模型上开放遮罩等输入。
@@ -547,8 +750,11 @@ export function ParamRowEditor({
   );
 }
 
-/** 在有序参数集里改 / 移 / 删一项，返回新的 ParamSet（保持书写顺序） */
+/** 在有序参数集里改 / 增 / 移 / 删一项，返回新的 ParamSet（保持书写顺序） */
 export const paramSetOps = {
+  add(set: ParamSet, name: string, field: ParamField): ParamSet {
+    return { ...set, [name]: field };
+  },
   patch(set: ParamSet, name: string, field: ParamField): ParamSet {
     return Object.fromEntries(Object.entries(set).map(([k, v]) => [k, k === name ? field : v]));
   },

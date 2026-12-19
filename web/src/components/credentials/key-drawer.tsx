@@ -571,7 +571,9 @@ function CandidateRow({
       </span>
       <span className="text-foreground min-w-0 truncate font-medium">{credential.name}</span>
       <span className="shrink-0 font-mono">{credential.maskedKey}</span>
-      <span className="ml-auto min-w-0 truncate">{credential.groupNames.join("、") || "未分组"}</span>
+      <span className="ml-auto min-w-0 truncate">
+        {credential.groupNames.join("、") || "未分组"}
+      </span>
       {invalid && <span className="text-destructive shrink-0 font-medium">已失效</span>}
     </button>
   );
@@ -651,7 +653,12 @@ function SavedKeyRow({
       {confirming ? (
         <div className="flex shrink-0 items-center gap-1">
           <span className="text-destructive text-xs">移出画布？</span>
-          <Button size="xs" variant="ghost" disabled={removing} onClick={() => setConfirming(false)}>
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={removing}
+            onClick={() => setConfirming(false)}
+          >
             取消
           </Button>
           <Button

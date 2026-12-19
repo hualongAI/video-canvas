@@ -327,6 +327,9 @@ docker compose logs agent plugin-runner | grep '<编号>'
 | PUT      | /api/v1/admin/ai/models/:key/enabled、/sort     | admin       | 启用 / 停用（启用前检查配置、渠道与 Key）/ 排序                                                                                                        |
 | GET      | /api/v1/admin/ai/models/:key/delete-check       | admin       | 删除预检，kind 为 `model_enabled`                                                                                    |
 | DELETE   | /api/v1/admin/ai/models/:key                    | admin       | 硬删除模型（必须先下架，否则 409 / 50031），不可恢复；之后同名 key 可以重新新建 / 导入                   |
+| POST     | /api/v1/admin/ai/models/catalog-sync/preview    | admin       | 手动拉取 sub2api 目录（`kind=video` 默认读 `/v1/video-models`，`kind=image` 读 `/v1/image-models`）并返回差异与一次性确认 token（10 分钟有效，不落模型） |
+| POST     | /api/v1/admin/ai/models/catalog-sync/apply      | admin       | 人工确认（`confirm=true`）后应用预览批次：新模型未启用，已启用模型变更前重新校验，写审计与回滚备份                 |
+| POST     | /api/v1/admin/ai/models/catalog-sync/rollback   | admin       | 回滚已应用批次：恢复未被人工改动过的模型，删除本次新建且未启用的模型；指纹不一致时跳过并报告                       |
 | GET      | /api/v1/admin/ai/schema/model                   | admin       | 模型配置的 JSON Schema                                                                                               |
 
 统一响应格式：

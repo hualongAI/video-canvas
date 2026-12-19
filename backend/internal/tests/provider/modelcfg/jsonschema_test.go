@@ -62,10 +62,49 @@ func TestJSONSchema_channels与枚举(t *testing.T) {
 		t.Fatalf("kind 枚举 = %v", kinds)
 	}
 	text := string(modelcfg.JSONSchema())
-	for _, want := range []string{`"text"`, `"boolean"`, `"audio"`, `"image"`, `"flf"`, `"visible_when"`, `"multiple_of"`, `"min_product"`, `"allowed_when"`, `"external_billing"`} {
+	for _, want := range []string{`"text"`, `"boolean"`, `"audio"`, `"image"`, `"string"`, `"flf"`, `"edit"`, `"extend"`, `"upscale"`, `"visible_when"`, `"multiple_of"`, `"min_product"`, `"allowed_when"`, `"external_billing"`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("schema 缺少 %s", want)
 		}
+	}
+}
+
+func TestJSONSchema_参数类型与离散选项(t *testing.T) {
+	var schema map[string]any
+	if err := json.Unmarshal(modelcfg.JSONSchema(), &schema); err != nil {
+		t.Fatal(err)
+	}
+	caps := schema["properties"].(map[string]any)["capabilities"].(map[string]any)
+	ops := caps["properties"].(map[string]any)["ops"].(map[string]any)["items"].(map[string]any)["enum"].([]any)
+	for _, want := range []string{"edit", "extend", "upscale"} {
+		found := false
+		for _, op := range ops {
+			if op == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("ops 枚举缺少 %s：%v", want, ops)
+		}
+	}
+	param := caps["properties"].(map[string]any)["params"].(map[string]any)["additionalProperties"].(map[string]any)
+	props := param["properties"].(map[string]any)
+	types := props["type"].(map[string]any)["enum"].([]any)
+	hasString := false
+	for _, value := range types {
+		if value == "string" {
+			hasString = true
+			break
+		}
+	}
+	if !hasString {
+		t.Errorf("参数类型缺少 string：%v", types)
+	}
+	options, _ := props["options"].(map[string]any)
+	desc, _ := options["description"].(string)
+	if !strings.Contains(desc, "number") || !strings.Contains(desc, "离散") {
+		t.Errorf("options 描述应说明 number 离散整数值：%q", desc)
 	}
 }
 

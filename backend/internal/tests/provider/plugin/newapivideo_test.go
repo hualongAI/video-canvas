@@ -2,31 +2,47 @@ package plugin_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"video-canvas/internal/provider"
 	"video-canvas/internal/provider/modelcfg"
 	"video-canvas/internal/provider/plugin"
 	"video-canvas/internal/provider/pluginmeta"
+	"video-canvas/internal/provider/pluginproto"
 	"video-canvas/internal/provider/pluginrunner"
 	"video-canvas/plugins"
 )
 
 // newAPIVideoEnv 用真实 runner 预检并装载内置 new-api-video.js（华龙网关方言），元数据取自预检结果。
 type newAPIVideoEnv struct {
-	exec *plugin.Executor
-	meta *pluginmeta.Meta
-	sha  string
+	exec   *plugin.Executor
+	meta   *pluginmeta.Meta
+	sha    string
+	runner plugin.RunnerClient
+	code   string
 }
 
 func newNewAPIVideoEnv(t *testing.T, mod func(*plugin.Options)) *newAPIVideoEnv {
 	t.Helper()
-	src, err := plugins.Source("new-api-video")
+	return newNewAPIVideoEnvBySource(t, "new-api-video", mod)
+}
+
+// newNewAPIVideoV3Env 装载统一接口 3.0.0，文件名 new-api-video-v3.js，meta.key 仍保持 new-api-video。
+func newNewAPIVideoV3Env(t *testing.T, mod func(*plugin.Options)) *newAPIVideoEnv {
+	t.Helper()
+	return newNewAPIVideoEnvBySource(t, "new-api-video-v3", mod)
+}
+
+func newNewAPIVideoEnvBySource(t *testing.T, source string, mod func(*plugin.Options)) *newAPIVideoEnv {
+	t.Helper()
+	src, err := plugins.Source(source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +53,7 @@ func newNewAPIVideoEnv(t *testing.T, mod func(*plugin.Options)) *newAPIVideoEnv 
 		t.Fatal(err)
 	}
 	if !pre.OK {
-		t.Fatalf("内置 new-api-video.js 预检没有通过：%+v", pre.Issues)
+		t.Fatalf("内置 %s.js 预检没有通过：%+v", source, pre.Issues)
 	}
 	meta, err := pluginmeta.Parse(pre.Meta)
 	if err != nil {
@@ -51,7 +67,7 @@ func newNewAPIVideoEnv(t *testing.T, mod func(*plugin.Options)) *newAPIVideoEnv 
 	if mod != nil {
 		mod(&opts)
 	}
-	return &newAPIVideoEnv{exec: plugin.New(opts), meta: meta, sha: pre.SHA256}
+	return &newAPIVideoEnv{exec: plugin.New(opts), meta: meta, sha: pre.SHA256, runner: runner, code: code}
 }
 
 func (e *newAPIVideoEnv) snapshot(baseURL string) *provider.Snapshot {
@@ -63,6 +79,29 @@ func (e *newAPIVideoEnv) snapshot(baseURL string) *provider.Snapshot {
 		Plugin:          provider.PluginSnapshot{Key: "new-api-video", Version: e.meta.Version, SHA256: e.sha, Meta: *e.meta},
 		ModelRevisionID: 1,
 	}
+}
+
+// callHook 装载当前插件后直接调用一个钩子，用于验证宿主规范化之前的插件输出。
+func (e *newAPIVideoEnv) callHook(t *testing.T, hook string, args ...any) json.RawMessage {
+	t.Helper()
+	ctx := context.Background()
+	loaded, err := e.runner.Load(ctx, e.sha, e.code)
+	if err != nil || loaded == nil || !loaded.OK || loaded.Error != nil {
+		t.Fatalf("装载插件失败：%+v %v", loaded, err)
+	}
+	rawArgs := make([]json.RawMessage, 0, len(args))
+	for _, arg := range args {
+		raw, err := json.Marshal(arg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawArgs = append(rawArgs, raw)
+	}
+	resp, err := e.runner.Call(ctx, e.sha, hook, rawArgs, time.Second)
+	if err != nil || resp == nil || resp.Error != nil {
+		t.Fatalf("调用钩子 %s 失败：%+v %v", hook, resp, err)
+	}
+	return resp.Result
 }
 
 // newAPIVideoCaps 是网关侧视频模型的能力：文生、图生（首帧 / 首尾帧）、全能参考，时长 5–30 秒。
@@ -781,6 +820,8 @@ func TestNewAPIVideoJWSFullRejectsUnsupportedMediaCombos(t *testing.T) {
 		"参考音频没有图": {"prompt": "x", "op": "omni", "audios": []uint64{3}},
 		"文生视频带视频": {"prompt": "x", "op": "t2v", "videos": []uint64{2}},
 		"图生视频带音频": {"prompt": "x", "op": "i2v", "images": []uint64{1}, "audios": []uint64{3}},
+		"首尾帧带音频":  {"prompt": "x", "op": "flf", "images": []uint64{1, 2}, "audios": []uint64{3}},
+		"首尾帧带视频":  {"prompt": "x", "op": "flf", "images": []uint64{1, 2}, "videos": []uint64{2}},
 	}
 	for name, input := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -866,5 +907,540 @@ func TestNewAPIVideoJWSFullTaskLifecycle(t *testing.T) {
 	}
 	if saver.body != "JWS-MP4" {
 		t.Fatalf("应取到 mp4 内容：%q", saver.body)
+	}
+}
+
+func newAPIVideoV3Caps() modelcfg.Capabilities {
+	caps := newAPIVideoCaps()
+	caps.Refs.Video = modelcfg.RefSpec{On: true, Max: 10, MaxMB: 50}
+	caps.Refs.Audio = modelcfg.RefSpec{On: true, Max: 3, MaxMB: 50}
+	minSeed, maxSeed := 0, 4294967295
+	caps.Params = append(caps.Params,
+		modelcfg.ParamEntry{Name: "generate_audio", ParamField: modelcfg.ParamField{Type: modelcfg.ParamBoolean, Label: "生成音频", Open: true}},
+		modelcfg.ParamEntry{Name: "seed", ParamField: modelcfg.ParamField{Type: modelcfg.ParamNumber, Label: "随机种子", Open: true, Min: &minSeed, Max: &maxSeed}},
+		modelcfg.ParamEntry{Name: "watermark", ParamField: modelcfg.ParamField{Type: modelcfg.ParamBoolean, Label: "水印", Open: true}},
+		modelcfg.ParamEntry{Name: "keep_original_sound", ParamField: modelcfg.ParamField{Type: modelcfg.ParamBoolean, Label: "保留原声", Open: true}},
+		modelcfg.ParamEntry{Name: "variant", ParamField: modelcfg.ParamField{Type: modelcfg.ParamEnum, Label: "版本", Open: true, Options: []any{"pro", "standard"}}},
+		modelcfg.ParamEntry{Name: "scale", ParamField: modelcfg.ParamField{Type: modelcfg.ParamEnum, Label: "倍率", Open: true, Options: []any{"1k", "2k"}}},
+		modelcfg.ParamEntry{Name: "camera_motion", ParamField: modelcfg.ParamField{Type: modelcfg.ParamEnum, Label: "镜头运动", Open: true, Options: []any{"pan", "zoom"}}},
+		modelcfg.ParamEntry{Name: "output_format", ParamField: modelcfg.ParamField{Type: modelcfg.ParamEnum, Label: "输出格式", Open: true, Options: []any{"mp4", "mov"}}},
+	)
+	return caps
+}
+
+// newAPIVideoV3SecondsCaps 模拟旧模型只声明 seconds 时长参数的情形。
+func newAPIVideoV3SecondsCaps() modelcfg.Capabilities {
+	caps := newAPIVideoV3Caps()
+	for i := range caps.Params {
+		if caps.Params[i].Name == "duration" {
+			caps.Params[i].Name = "seconds"
+		}
+	}
+	return caps
+}
+
+func decodeV3Submit(t *testing.T, raw json.RawMessage) (string, string, map[string]any) {
+	t.Helper()
+	var desc struct {
+		Method string         `json:"method"`
+		Path   string         `json:"path"`
+		JSON   map[string]any `json:"json"`
+	}
+	if err := json.Unmarshal(raw, &desc); err != nil {
+		t.Fatalf("提交请求描述不是合法 JSON：%v（%s）", err, raw)
+	}
+	return desc.Method, desc.Path, desc.JSON
+}
+
+func assertFileRefList(t *testing.T, value any, wantRefs []string) {
+	t.Helper()
+	list, ok := value.([]any)
+	if !ok || len(list) != len(wantRefs) {
+		t.Fatalf("文件引用数组长度不符，期望 %d：%#v", len(wantRefs), value)
+	}
+	for i, want := range wantRefs {
+		item, ok := list[i].(map[string]any)
+		if !ok || len(item) != 2 || item["__fileRef"] != want || item["as"] != "url" {
+			t.Fatalf("第 %d 项应为 {__fileRef:%q, as:\"url\"}：%#v", i, want, list[i])
+		}
+	}
+}
+
+func assertResolvedURLList(t *testing.T, value any, want int) {
+	t.Helper()
+	list, ok := value.([]any)
+	if !ok || len(list) != want {
+		t.Fatalf("宿主替换后的素材数组应有 %d 项：%#v", want, value)
+	}
+	for i, item := range list {
+		if item != newAPIVideoRefURL {
+			t.Fatalf("第 %d 项应替换成签名地址：%#v", i, item)
+		}
+	}
+}
+
+func TestNewAPIVideoV3PrecheckAndMeta(t *testing.T) {
+	env := newNewAPIVideoV3Env(t, nil)
+	if env.meta.Key != "new-api-video" || env.meta.Version != "3.0.0" || env.meta.Auth.Type != pluginmeta.AuthBearer || env.meta.Vendor != "new-api" {
+		t.Fatalf("meta 不符合预期：%+v", env.meta)
+	}
+	if ep, ok := env.meta.Endpoint("video"); !ok || ep.Mode != pluginmeta.ModeAsync || ep.Method != "POST" || ep.Path != "/v1/videos" {
+		t.Fatalf("video 应是 async POST /v1/videos：%+v", ep)
+	}
+	asField, ok := env.meta.ChannelSettings.Get("as")
+	if !ok || asField.Default != "url" {
+		t.Fatalf("应保留 as 协议设置兼容旧模型：%+v", env.meta.ChannelSettings)
+	}
+	if _, ok := env.meta.ChannelSettings.Get("dialect"); ok {
+		t.Fatalf("3.0.0 不应再声明 dialect：%+v", env.meta.ChannelSettings)
+	}
+}
+
+// 直接调用插件钩子，验证宿主替换前的完整透传、文件引用和 false/0 保留。
+func TestNewAPIVideoV3BuildSubmitPassthroughAndFileRefs(t *testing.T) {
+	env := newNewAPIVideoV3Env(t, nil)
+	raw := env.callHook(t, pluginproto.HookBuildSubmitRequest, map[string]any{
+		"model": map[string]any{"upstreamModel": "Seedance 2.5 ·原生过脸"},
+		"input": map[string]any{
+			"model": "should-not-override", "prompt": "参考图和视频一起生成", "op": "omni",
+			"duration": float64(5), "seconds": "8",
+			"resolution": "720p", "aspect_ratio": "16:9",
+			"generate_audio": false, "seed": float64(0), "watermark": false,
+			"variant": "pro", "scale": "1k", "camera_motion": "pan",
+			"unset_null": nil, "unset_blank": "", "unset_empty": []any{},
+			"images": []any{"input:images.0", "input:images.1"},
+			"videos": []any{"input:videos.0"},
+			"audios": []any{"input:audios.0", "input:audios.1"},
+		},
+	})
+	method, path, body := decodeV3Submit(t, raw)
+	if method != "POST" || path != "/v1/videos" {
+		t.Fatalf("提交请求描述不符：%s %s", method, path)
+	}
+	if body["model"] != "Seedance 2.5 ·原生过脸" || body["prompt"] != "参考图和视频一起生成" || body["op"] != "omni" {
+		t.Fatalf("标准字段不符：%#v", body)
+	}
+	if body["duration"] != float64(5) || body["resolution"] != "720p" || body["aspect_ratio"] != "16:9" {
+		t.Fatalf("时长与规格字段不符：%#v", body)
+	}
+	if _, ok := body["seconds"]; ok {
+		t.Fatalf("不应把 seconds 透传到请求体：%#v", body)
+	}
+	if v, ok := body["generate_audio"].(bool); !ok || v {
+		t.Fatalf("generate_audio=false 应原样保留：%#v", body["generate_audio"])
+	}
+	if v, ok := body["seed"].(float64); !ok || v != 0 {
+		t.Fatalf("seed=0 应原样保留：%#v", body["seed"])
+	}
+	if v, ok := body["watermark"].(bool); !ok || v {
+		t.Fatalf("watermark=false 应原样保留：%#v", body["watermark"])
+	}
+	if body["variant"] != "pro" || body["scale"] != "1k" || body["camera_motion"] != "pan" {
+		t.Fatalf("额外能力参数应原样透传：%#v", body)
+	}
+	for _, key := range []string{"unset_null", "unset_blank", "unset_empty"} {
+		if _, ok := body[key]; ok {
+			t.Fatalf("%s 视为未提供，不应进入请求体：%#v", key, body)
+		}
+	}
+	assertFileRefList(t, body["images"], []string{"input:images.0", "input:images.1"})
+	assertFileRefList(t, body["videos"], []string{"input:videos.0"})
+	assertFileRefList(t, body["audios"], []string{"input:audios.0", "input:audios.1"})
+}
+
+func TestNewAPIVideoV3SecondsAliasToDuration(t *testing.T) {
+	cases := []struct {
+		name        string
+		input       map[string]any
+		want        float64
+		wantPresent bool
+	}{
+		{"seconds 数字", map[string]any{"seconds": float64(8)}, 8, true},
+		{"seconds 数字字符串", map[string]any{"seconds": "12"}, 12, true},
+		{"seconds=0 保留", map[string]any{"seconds": float64(0)}, 0, true},
+		{"duration 优先", map[string]any{"duration": float64(5), "seconds": "8"}, 5, true},
+		{"duration 字符串转数字", map[string]any{"duration": "6"}, 6, true},
+		{"duration 空串回退 seconds", map[string]any{"duration": "", "seconds": "9"}, 9, true},
+		{"duration 为 null 回退 seconds", map[string]any{"duration": nil, "seconds": "7"}, 7, true},
+		{"duration 非法回退 seconds", map[string]any{"duration": "abc", "seconds": "8"}, 8, true},
+		{"duration 非有限数回退 seconds", map[string]any{"duration": "Infinity", "seconds": float64(6)}, 6, true},
+		{"seconds 无效时不生成 duration", map[string]any{"seconds": "abc"}, 0, false},
+		{"duration 与 seconds 都非法时不生成", map[string]any{"duration": "abc", "seconds": "bad"}, 0, false},
+	}
+	env := newNewAPIVideoV3Env(t, nil)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			input := map[string]any{"prompt": "x", "op": "t2v"}
+			for k, v := range tc.input {
+				input[k] = v
+			}
+			raw := env.callHook(t, pluginproto.HookBuildSubmitRequest, map[string]any{
+				"model": map[string]any{"upstreamModel": "m"}, "input": input,
+			})
+			_, _, body := decodeV3Submit(t, raw)
+			got, ok := body["duration"]
+			if ok != tc.wantPresent {
+				t.Fatalf("duration 是否出现不符：present=%v body=%#v", ok, body)
+			}
+			if ok && got != tc.want {
+				t.Fatalf("duration 应为 %v：%#v", tc.want, got)
+			}
+			if _, hasSeconds := body["seconds"]; hasSeconds {
+				t.Fatalf("请求体不应出现 seconds：%#v", body)
+			}
+		})
+	}
+}
+
+func TestNewAPIVideoV3SubmitPassesExtraParamsAndResolvedMedia(t *testing.T) {
+	srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"data":{"id":"video:11111111-2222-4333-8444-555555555555","status":"queued"}}`))
+	env := newNewAPIVideoV3Env(t, nil)
+	snap := env.snapshot(srv.URL)
+	snap.Model.UpstreamModel = "Seedance 2.5 ·原生过脸"
+	snap.Model.Capabilities = newAPIVideoV3Caps()
+	sub, err := env.exec.Submit(context.Background(), snap, provider.SubmitInput{
+		Task: provider.TaskRef{ID: 21, UserID: 9},
+		Input: map[string]any{
+			"prompt": "参考图视频和音频", "op": "omni",
+			"duration": float64(10), "resolution": "1080p", "aspect_ratio": "9:16",
+			"generate_audio": false, "seed": float64(0), "watermark": false,
+			"keep_original_sound": true, "variant": "pro", "scale": "2k",
+			"camera_motion": "zoom", "output_format": "mp4",
+			"images": []uint64{1, 2}, "videos": []uint64{3}, "audios": []uint64{1, 3},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sub.ProviderTaskID != "video:11111111-2222-4333-8444-555555555555" {
+		t.Fatalf("任务 id 应从 data.id 提取：%+v", sub)
+	}
+	got := up.last()
+	if got.Method != "POST" || got.Path != "/v1/videos" || got.Auth != "Bearer nv-key" {
+		t.Fatalf("上游请求不符：%+v", got)
+	}
+	b := got.Body
+	if b["model"] != "Seedance 2.5 ·原生过脸" || b["op"] != "omni" || b["duration"] != float64(10) ||
+		b["resolution"] != "1080p" || b["aspect_ratio"] != "9:16" {
+		t.Fatalf("标准字段不符：%#v", b)
+	}
+	if v, ok := b["generate_audio"].(bool); !ok || v {
+		t.Fatalf("generate_audio=false 应透传：%#v", b["generate_audio"])
+	}
+	if v, ok := b["seed"].(float64); !ok || v != 0 {
+		t.Fatalf("seed=0 应透传：%#v", b["seed"])
+	}
+	if v, ok := b["watermark"].(bool); !ok || v {
+		t.Fatalf("watermark=false 应透传：%#v", b["watermark"])
+	}
+	if b["keep_original_sound"] != true || b["variant"] != "pro" || b["scale"] != "2k" ||
+		b["camera_motion"] != "zoom" || b["output_format"] != "mp4" {
+		t.Fatalf("额外参数未完整透传：%#v", b)
+	}
+	assertResolvedURLList(t, b["images"], 2)
+	assertResolvedURLList(t, b["videos"], 1)
+	assertResolvedURLList(t, b["audios"], 2)
+	for _, key := range []string{"mode", "image", "last_frame", "reference_images", "video_urls", "audio_urls"} {
+		if _, ok := b[key]; ok {
+			t.Fatalf("3.0.0 不应做方言字段改写，发现 %s：%#v", key, b)
+		}
+	}
+}
+
+func TestNewAPIVideoV3SecondsAliasThroughExecutor(t *testing.T) {
+	srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"id":"legacy_seconds_task"}`))
+	env := newNewAPIVideoV3Env(t, nil)
+	snap := env.snapshot(srv.URL)
+	snap.Model.Capabilities = newAPIVideoV3SecondsCaps()
+	if _, err := env.exec.Submit(context.Background(), snap, provider.SubmitInput{
+		Task:  provider.TaskRef{ID: 22, UserID: 9},
+		Input: map[string]any{"prompt": "旧模型 seconds", "op": "t2v", "seconds": float64(8)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b := up.last().Body
+	if b["duration"] != float64(8) {
+		t.Fatalf("旧模型 seconds 应兼容成 duration：%#v", b)
+	}
+	if _, ok := b["seconds"]; ok {
+		t.Fatalf("旧模型 seconds 不应同时透传：%#v", b)
+	}
+}
+
+// channelSettings.as 声明的三种素材格式必须真正写进 __fileRef 的 as，默认 url。
+func TestNewAPIVideoV3MediaAsSetting(t *testing.T) {
+	env := newNewAPIVideoV3Env(t, nil)
+	cases := []struct {
+		name     string
+		settings map[string]any
+		want     string
+	}{
+		{"默认 url", nil, "url"},
+		{"url", map[string]any{"as": "url"}, "url"},
+		{"dataUrl", map[string]any{"as": "dataUrl"}, "dataUrl"},
+		{"base64", map[string]any{"as": "base64"}, "base64"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := map[string]any{
+				"model": map[string]any{"upstreamModel": "m"},
+				"input": map[string]any{
+					"prompt": "x", "op": "omni",
+					"images": []any{"input:images.0"},
+					"videos": []any{"input:videos.0"},
+					"audios": []any{"input:audios.0"},
+				},
+			}
+			if tc.settings != nil {
+				ctx["channel"] = map[string]any{"settings": tc.settings}
+			}
+			raw := env.callHook(t, pluginproto.HookBuildSubmitRequest, ctx)
+			_, _, body := decodeV3Submit(t, raw)
+			for _, key := range []string{"images", "videos", "audios"} {
+				list, ok := body[key].([]any)
+				if !ok || len(list) != 1 {
+					t.Fatalf("%s 应有 1 项：%#v", key, body[key])
+				}
+				item, ok := list[0].(map[string]any)
+				if !ok || item["as"] != tc.want || item["__fileRef"] == nil {
+					t.Fatalf("%s 引用应使用 as=%q：%#v", key, tc.want, list[0])
+				}
+			}
+		})
+	}
+}
+
+// 宿主按 as 解析文件引用：base64 得到纯 base64，dataUrl 得到 data URI，url 得到签名地址。
+func TestNewAPIVideoV3MediaAsResolvedByHost(t *testing.T) {
+	cases := []struct {
+		as   string
+		want string
+	}{
+		{"url", newAPIVideoRefURL},
+		{"base64", "YQ=="},
+		{"dataUrl", "data:image/png;base64,YQ=="},
+	}
+	for _, tc := range cases {
+		t.Run(tc.as, func(t *testing.T) {
+			srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"id":"media_as_task"}`))
+			env := newNewAPIVideoV3Env(t, nil)
+			snap := env.snapshot(srv.URL)
+			snap.Model.Capabilities = newAPIVideoV3Caps()
+			snap.Channel.Settings = map[string]any{"as": tc.as}
+			if _, err := env.exec.Submit(context.Background(), snap, provider.SubmitInput{
+				Task:  provider.TaskRef{ID: 31, UserID: 9},
+				Input: map[string]any{"prompt": "x", "op": "i2v", "images": []uint64{1}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			list, ok := up.last().Body["images"].([]any)
+			if !ok || len(list) != 1 || list[0] != tc.want {
+				t.Fatalf("images 应解析成 %q：%#v", tc.want, up.last().Body["images"])
+			}
+		})
+	}
+}
+
+func TestNewAPIVideoV3OpPassThroughWithoutDialectRewrite(t *testing.T) {
+	cases := []struct {
+		name   string
+		op     string
+		images []uint64
+	}{
+		{"首尾帧不改写为 last_frame", "flf", []uint64{1, 2}},
+		{"图生视频不改写为 image", "i2v", []uint64{1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, up := newAPIVideoUpstream(t, newAPIVideoJSON(`{"id":"op_task"}`))
+			env := newNewAPIVideoV3Env(t, nil)
+			snap := env.snapshot(srv.URL)
+			snap.Model.UpstreamModel = "unified-video-model"
+			snap.Model.Capabilities = newAPIVideoV3Caps()
+			if _, err := env.exec.Submit(context.Background(), snap, provider.SubmitInput{
+				Task: provider.TaskRef{ID: 23, UserID: 9},
+				Input: map[string]any{
+					"prompt": "原样透传 op", "op": tc.op, "images": tc.images,
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			b := up.last().Body
+			if b["op"] != tc.op || b["model"] != "unified-video-model" {
+				t.Fatalf("op / model 应原样透传：%#v", b)
+			}
+			assertResolvedURLList(t, b["images"], len(tc.images))
+			for _, key := range []string{"mode", "image", "last_frame", "reference_images"} {
+				if _, ok := b[key]; ok {
+					t.Fatalf("不应按 op=%s 改写字面字段 %s：%#v", tc.op, key, b)
+				}
+			}
+		})
+	}
+}
+
+func TestNewAPIVideoV3TaskIDShapes(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		id   string
+	}{
+		{"顶层 id 优先于 data.id", `{"id":"top_1","data":{"id":"nested_1"}}`, "top_1"},
+		{"顶层 request_id", `{"request_id":"req_1","id":"ignored"}`, "req_1"},
+		{"data.request_id 优先于 data.id", `{"data":{"request_id":"dr_1","id":"di_1"}}`, "dr_1"},
+		{"data.id（JWS / Seedance 风格）", `{"data":{"id":"video:11111111-2222-4333-8444-555555555555"}}`, "video:11111111-2222-4333-8444-555555555555"},
+		{"video.request_id 优先于 video.id", `{"video":{"request_id":"vr_1","id":"vi_1"}}`, "vr_1"},
+		{"顶层 task_id", `{"task_id":"task_1"}`, "task_1"},
+	}
+	env := newNewAPIVideoV3Env(t, nil)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newAPIVideoUpstream(t, newAPIVideoJSON(tc.body))
+			snap := env.snapshot(srv.URL)
+			snap.Model.Capabilities = newAPIVideoV3Caps()
+			sub, err := env.exec.Submit(context.Background(), snap, provider.SubmitInput{
+				Task: provider.TaskRef{ID: 24, UserID: 9}, Input: map[string]any{"prompt": "x", "op": "t2v"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sub.ProviderTaskID != tc.id {
+				t.Fatalf("任务 id 应是 %s：%+v", tc.id, sub)
+			}
+		})
+	}
+}
+
+func TestNewAPIVideoV3QueryLifecycle(t *testing.T) {
+	const taskID = "video:11111111-2222-4333-8444-555555555555"
+	var mu sync.Mutex
+	var escapedPaths []string
+	up := &fakeNewAPI{}
+	up.handler = func(w http.ResponseWriter, r *http.Request, _ map[string]any) {
+		mu.Lock()
+		escapedPaths = append(escapedPaths, r.URL.EscapedPath())
+		mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/videos":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{"id":"` + taskID + `","status":"queued"}}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/content"):
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write([]byte("V3-MP4"))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/videos/generations/"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"` + taskID + `","status":"done","video":{"url":"/v1/videos/` + taskID + `/content"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}
+	srv := httptest.NewServer(up)
+	defer srv.Close()
+
+	saver := &fakeSaver{}
+	env := newNewAPIVideoV3Env(t, func(o *plugin.Options) { o.Saver = saver })
+	snap := env.snapshot(srv.URL)
+	snap.Model.Capabilities = newAPIVideoV3Caps()
+	ref := provider.TaskRef{ID: 25, UserID: 9}
+	sub, err := env.exec.Submit(context.Background(), snap, provider.SubmitInput{
+		Task: ref, Input: map[string]any{"prompt": "统一视频查询", "op": "t2v"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sub.ProviderTaskID != taskID {
+		t.Fatalf("任务号不符：%+v", sub)
+	}
+	ref.ProviderTaskID = sub.ProviderTaskID
+	done, err := env.exec.Query(context.Background(), snap, ref)
+	if err != nil || done.Status != provider.StatusRunning {
+		t.Fatalf("done 第一轮应先返回 running 并准备取片：%+v %v", done, err)
+	}
+	ref.State = done.State
+	finished, err := env.exec.Query(context.Background(), snap, ref)
+	if err != nil || finished.Status != provider.StatusSucceeded || len(finished.Outputs) != 1 {
+		t.Fatalf("第二轮应取片成功：%+v %v", finished, err)
+	}
+	if out := finished.Outputs[0]; out.Type != provider.OutputAsset || out.AssetID != 77 || out.MediaType != "video" {
+		t.Fatalf("产物应是落库的 video 素材：%+v", out)
+	}
+	if saver.body != "V3-MP4" || saver.got.Kind != "video" || saver.got.UserID != 9 {
+		t.Fatalf("二进制应按 video 落库：%+v %q", saver.got, saver.body)
+	}
+	encoded := "/v1/videos/generations/video%3A11111111-2222-4333-8444-555555555555"
+	mu.Lock()
+	gotPaths := append([]string(nil), escapedPaths...)
+	mu.Unlock()
+	wantPaths := []string{"/v1/videos", encoded, encoded + "/content"}
+	if strings.Join(gotPaths, ",") != strings.Join(wantPaths, ",") {
+		t.Fatalf("请求路径（含 task id 编码）不符：%v，期望 %v", gotPaths, wantPaths)
+	}
+}
+
+func TestNewAPIVideoV3QueryFailureClassification(t *testing.T) {
+	cases := []struct {
+		name  string
+		body  string
+		class provider.ErrorClass
+	}{
+		{"审核拦截", `{"status":"failed","error":{"code":"moderation_blocked","message":"blocked by moderation"}}`, provider.ClassModeration},
+		{"余额不足", `{"status":"failed","error":{"message":"insufficient balance"}}`, provider.ClassProviderBalance},
+		{"其它失败", `{"status":"failed","error":{"message":"renderer crashed"}}`, provider.ClassTerminal},
+	}
+	env := newNewAPIVideoV3Env(t, nil)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newAPIVideoUpstream(t, newAPIVideoJSON(tc.body))
+			snap := env.snapshot(srv.URL)
+			snap.Model.Capabilities = newAPIVideoV3Caps()
+			q, err := env.exec.Query(context.Background(), snap, provider.TaskRef{ID: 26, UserID: 9, ProviderTaskID: "x"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if q.Status != provider.StatusFailed || q.ErrorClass != tc.class || q.ErrorMessage == "" {
+				t.Fatalf("失败分类不符：%+v", q)
+			}
+		})
+	}
+}
+
+func TestNewAPIVideoV3ClassifyHTTPErrors(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  int
+		body    string
+		class   provider.ErrorClass
+		code    string
+		message string
+	}{
+		{"审核拒绝", 400, `{"error":{"code":"moderation_blocked","message":"blocked"}}`, provider.ClassModeration, "", ""},
+		{"额度用尽", 429, `{"error":{"code":"insufficient_quota","message":"quota exceeded"}}`, provider.ClassProviderBalance, "", ""},
+		{"参数错误带原文", 400, `{"code":"invalid_request_error","message":"duration must be an integer"}`, provider.ClassTerminal, "invalid_request_error", "duration must be an integer"},
+		{"限流重试", 429, `{"error":{"message":"Rate limit reached"}}`, provider.ClassRetryable, "", ""},
+		{"上游 5xx 重试", 503, `bad gateway`, provider.ClassRetryable, "", ""},
+	}
+	env := newNewAPIVideoV3Env(t, nil)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newAPIVideoUpstream(t, func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			snap := env.snapshot(srv.URL)
+			snap.Model.Capabilities = newAPIVideoV3Caps()
+			_, err := env.exec.Submit(context.Background(), snap, provider.SubmitInput{
+				Task: provider.TaskRef{ID: 27, UserID: 9}, Input: map[string]any{"prompt": "x", "op": "t2v"},
+			})
+			if err == nil || provider.ClassOf(err) != tc.class {
+				t.Fatalf("分类应是 %s：%v", tc.class, err)
+			}
+			if tc.code != "" && provider.CodeOf(err) != tc.code {
+				t.Fatalf("错误码应是 %s：%v", tc.code, err)
+			}
+			var pe *provider.Error
+			if tc.message != "" && (!errors.As(err, &pe) || pe.Message != tc.message) {
+				t.Fatalf("应带出上游原文 %q：%v", tc.message, err)
+			}
+		})
 	}
 }

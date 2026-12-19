@@ -226,6 +226,9 @@ function rejectUnsupportedInput(input, dialect) {
   if (op === "i2v" && (videoCount > 0 || audioCount > 0)) {
     throw new Error("当前华龙视频图生视频只接受图片；参考视频 / 音频请改用全能参考");
   }
+  if (op === "flf" && (videoCount > 0 || audioCount > 0)) {
+    throw new Error("首尾帧只接受两张参考图片，不接受参考视频 / 音频");
+  }
   if (op === "flf" && dialect === "jws") {
     throw new Error("当前渠道（JWS 标准接口）未开放首尾帧，请在模型能力里去掉首尾帧方式");
   }

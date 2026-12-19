@@ -6,7 +6,11 @@ import { findPreset } from "@/constants/presets";
 import { formatPromptPreset, formatPromptRef } from "@/utils/canvas/prompt-tokens";
 import {
   acceptableRefKinds,
+  hasSourceVideoOp,
+  isSourceVideoInput,
   refKindOfFile,
+  refLabelForOp,
+  refSpecForOp,
   refUploadError,
   buildTaskInput,
   acceptsSourceKind,
@@ -23,6 +27,7 @@ import {
   paramSummary,
   readParams,
   refKindsOf,
+  refMax,
   refPanelOp,
   resolveBindings,
   switchModelParams,
@@ -235,6 +240,161 @@ describe("buildTaskInput", () => {
     expect(buildTaskInput(video(), { prompt: "x", duration: "8" }).input.duration).toBe(8);
   });
 
+  test("number 离散选项与 multiple_of 校验；string 正常取值并严格检查类型", () => {
+    const caps = video();
+    caps.params = {
+      ...caps.params,
+      duration: {
+        type: "number",
+        label: "时长",
+        open: true,
+        min: 4,
+        max: 12,
+        default: 8,
+        options: [5, 8, 10],
+      },
+      width: {
+        type: "number",
+        label: "宽度",
+        open: true,
+        min: 16,
+        max: 64,
+        step: 8,
+        default: 32,
+        multiple_of: 16,
+      },
+      style_note: { type: "string", label: "风格说明", open: true, default: "电影感" },
+    };
+    const ok = buildTaskInput(caps, { prompt: "x", duration: 10, width: 32, style_note: "写实" });
+    expect(ok.errors).toEqual({});
+    expect(ok.input).toMatchObject({ duration: 10, width: 32, style_note: "写实" });
+
+    const badOption = buildTaskInput(caps, { prompt: "x", duration: 7 });
+    expect(badOption.errors.duration).toContain("5 / 8 / 10");
+
+    const badMultiple = buildTaskInput(caps, { prompt: "x", width: 40 });
+    expect(badMultiple.errors.width).toContain("16 的倍数");
+
+    const badString = buildTaskInput(caps, { prompt: "x", style_note: 42 });
+    expect(badString.errors.style_note).toContain("文本");
+
+    expect(buildTaskInput(caps, { prompt: "x" }).input.style_note).toBe("电影感");
+
+    const emptyDefault = video();
+    emptyDefault.params = {
+      ...emptyDefault.params,
+      style_note: { type: "string", label: "风格说明", open: true, default: "" },
+      optional_note: { type: "string", label: "可选说明", open: true },
+    };
+    const empty = buildTaskInput(emptyDefault, { prompt: "x", style_note: "" });
+    expect(empty.errors).toEqual({});
+    expect(empty.input.style_note).toBe("");
+    expect("optional_note" in empty.input).toBe(false);
+  });
+
+  test("allowed_when：条件包含 op、已提交值和非开放参数默认值，隐藏参数不误报", () => {
+    const caps = video();
+    caps.params = {
+      ...caps.params,
+      fixed_mode: {
+        type: "enum",
+        label: "内置模式",
+        open: false,
+        options: ["a", "b"],
+        default: "a",
+      },
+      output_format: {
+        type: "enum",
+        label: "格式",
+        open: true,
+        options: ["mp4", "mov"],
+        default: "mp4",
+      },
+      quality: {
+        type: "enum",
+        label: "质量",
+        open: true,
+        options: ["fast", "quality"],
+        default: "quality",
+        allowed_when: [
+          {
+            when: { op: "t2v", output_format: "mov", fixed_mode: "a" },
+            allowed: ["quality"],
+            message: "内置模式下只能用质量模式",
+          },
+        ],
+      },
+      hidden_note: {
+        type: "enum",
+        label: "隐藏项",
+        open: true,
+        options: ["a", "b"],
+        default: "b",
+        visible_when: { op: "i2v" },
+        allowed_when: [{ when: { op: "t2v" }, allowed: ["b"], message: "隐藏项不该报错" }],
+      },
+    };
+    const blocked = buildTaskInput(caps, {
+      prompt: "x",
+      output_format: "mov",
+      quality: "fast",
+      hidden_note: "a",
+    });
+    expect(blocked.errors.quality).toBe("内置模式下只能用质量模式");
+    expect(blocked.errors.hidden_note).toBeUndefined();
+    expect(blocked.input.hidden_note).toBeUndefined();
+
+    // 条件未全部命中（output_format 仍是默认 mp4）时不报错。
+    const notMatched = buildTaskInput(caps, { prompt: "x", quality: "fast" });
+    expect(notMatched.errors).toEqual({});
+
+    const passed = buildTaskInput(caps, {
+      prompt: "x",
+      output_format: "mov",
+      quality: "quality",
+    });
+    expect(passed.errors).toEqual({});
+  });
+
+  test("pair_with：按后端口径校验像素总量与长宽比，错误记在声明约束的字段", () => {
+    const caps = video();
+    caps.params = {
+      ...caps.params,
+      width: {
+        type: "number",
+        label: "宽度",
+        open: true,
+        min: 0,
+        max: 4000,
+        default: 1024,
+        pair_with: "height",
+        min_product: 655360,
+        max_product: 4000000,
+        max_aspect_ratio: 3,
+      },
+      height: {
+        type: "number",
+        label: "高度",
+        open: false,
+        min: 0,
+        max: 4000,
+        default: 1024,
+      },
+    };
+    const low = buildTaskInput(caps, { prompt: "x", width: 512 });
+    expect(low.errors.width).toContain("不能少于 655360");
+    expect(low.errors.height).toBeUndefined();
+
+    const high = buildTaskInput(caps, { prompt: "x", width: 4000 });
+    expect(high.errors.width).toContain("不能超过 4000000");
+
+    const ratio = buildTaskInput(caps, { prompt: "x", width: 3840 });
+    expect(ratio.errors.width).toContain("长短边比例");
+
+    const square = buildTaskInput(caps, { prompt: "x", width: 1024 });
+    expect(square.errors).toEqual({});
+  });
+
   test("图生：必须有图片；连线 + 手动添加合并去重，超上限报错", () => {
     expect(buildTaskInput(video(), { prompt: "x", op: "i2v" }).errors.images).toContain(
       "至少 1 张",
@@ -373,6 +533,14 @@ describe("其它", () => {
     expect(
       paramSummary(video(), { aspect_ratio: "16:9", duration: 8, generate_audio: false }),
     ).toBe("16:9 · 8秒 · 生成音频关");
+    const withText = video();
+    withText.params!.style_note = {
+      type: "string",
+      label: "风格",
+      open: true,
+      unit: "风",
+    };
+    expect(paramSummary(withText, { style_note: "电影感" })).toContain("电影感风");
   });
 });
 
@@ -487,6 +655,34 @@ describe("图片：生成方式自动切换", () => {
     const switched = switchModelParams(image(), image(), { prompt: "x", images: ["3"] });
     expect(switched.params.images).toEqual(["3"]);
     expect(switched.droppedLabels).toEqual([]);
+  });
+
+  test("switchModelParams：同类型 string 参数保留，换成非 string 时丢弃并报出", () => {
+    const oldCaps = video();
+    oldCaps.params!.style_note = {
+      type: "string",
+      label: "风格说明",
+      open: true,
+      default: "电影感",
+    };
+    const same = switchModelParams(oldCaps, oldCaps, {
+      prompt: "x",
+      style_note: "写实",
+    });
+    expect(same.params.style_note).toBe("写实");
+    expect(same.droppedNames).toEqual([]);
+
+    const next = video();
+    next.params!.style_note = {
+      type: "enum",
+      label: "风格说明",
+      open: true,
+      options: ["写实", "电影感"],
+      default: "电影感",
+    };
+    const changed = switchModelParams(oldCaps, next, { prompt: "x", style_note: "写实" });
+    expect(changed.params.style_note).toBeUndefined();
+    expect(changed.droppedLabels).toEqual(["风格说明"]);
   });
 });
 
@@ -654,5 +850,125 @@ describe("首尾帧（视频）：恰好两张图，顺序有意义", () => {
   test("文生视频下加第一张图切到图生视频；首尾帧要两张，不当第一张图的落点", () => {
     expect(opForNewManualRef(frames(), "t2v", "image")).toBe("i2v");
     expect(opForNewManualRef(frames(), "flf", "image")).toBeUndefined();
+  });
+});
+
+describe("视频编辑、延展、超分", () => {
+  const sourceVideoCaps = (): Capabilities => ({
+    ops: ["edit", "extend", "upscale"],
+    refs: {
+      image: { on: true, max: 2, max_mb: 10 },
+      audio: { on: false, max: 0, max_mb: 0 },
+      video: { on: false, max: 0, max_mb: 0 },
+    },
+    prompt: { max_length: 100 },
+    params: {
+      resolution: {
+        type: "enum",
+        label: "清晰度",
+        open: true,
+        options: ["720P", "1080P"],
+        default: "1080P",
+      },
+    },
+  });
+
+  test("中文名、引用素材种类与输入口按后端规则映射", () => {
+    expect(OP_LABEL.edit).toBe("视频编辑");
+    expect(OP_LABEL.extend).toBe("视频延展");
+    expect(OP_LABEL.upscale).toBe("视频超分");
+    const caps = sourceVideoCaps();
+    expect(refKindsOf(caps, "edit")).toEqual(["video"]);
+    expect(refKindsOf(caps, "extend")).toEqual(["video"]);
+    expect(refKindsOf(caps, "upscale")).toEqual(["video"]);
+    expect(inputPorts(caps, "edit").map((item) => item.id)).toEqual(["prompt", "videos"]);
+    expect(inputPorts(caps, "upscale").map((item) => item.id)).toEqual(["prompt", "videos"]);
+    expect(acceptableRefKinds(caps)).toEqual(["video"]);
+  });
+
+  test("refs.video 关闭时，编辑 / 延展 / 超分仍能连入源视频并固定上限 1 个", () => {
+    const caps = sourceVideoCaps();
+    const source = link({
+      edgeId: "v1",
+      sourceId: "video-node",
+      sourceKind: "video",
+      sourceLabel: "源视频",
+      assetId: "9",
+    });
+    for (const op of ["edit", "extend", "upscale"] as const) {
+      expect(acceptsSourceKind(caps, op, "video")).toBe(true);
+      const bound = resolveBindings(caps, op, [source]);
+      expect(bound.videos.map((item) => item.edgeId)).toEqual(["v1"]);
+      expect(refMax(caps, "video", op)).toBe(1);
+    }
+    expect(opToAcceptSource({ ...caps, ops: ["t2v", "upscale"] }, "t2v", "video")).toBe("upscale");
+  });
+
+  test("共享 helper：源视频规格与标签不依赖 refs.video，且上传视频会自动切到收它的方式", () => {
+    const caps = sourceVideoCaps();
+    caps.ops = ["t2v", "upscale"];
+    expect(hasSourceVideoOp(caps)).toBe(true);
+    expect(isSourceVideoInput(caps, "video", "t2v")).toBe(true);
+    expect(refLabelForOp(caps, "video", "t2v")).toBe("源视频");
+    expect(refSpecForOp(caps, "video", "t2v")).toMatchObject({ on: true, max: 1 });
+    expect(acceptableRefKinds(caps)).toEqual(["video"]);
+    expect(opForNewManualRef(caps, "t2v", "video")).toBe("upscale");
+
+    // refs.video 打开且当前方式是全能参考时，视频仍按参考视频处理；编辑方式本身固定源视频 1 个。
+    const both = sourceVideoCaps();
+    both.ops = ["t2v", "omni", "edit"];
+    both.refs.video = { on: true, max: 3, max_mb: 20 };
+    expect(isSourceVideoInput(both, "video", "t2v")).toBe(false);
+    expect(refLabelForOp(both, "video", "t2v")).toBe("参考视频");
+    expect(refSpecForOp(both, "video", "t2v")).toMatchObject({ on: true, max: 3 });
+    expect(isSourceVideoInput(both, "video", "edit")).toBe(true);
+    expect(refLabelForOp(both, "video", "edit")).toBe("源视频");
+    expect(refSpecForOp(both, "video", "edit")).toMatchObject({ on: true, max: 1 });
+  });
+
+  test("edit / extend 必须有源视频和提示词，提交的 input 带 op 与 videos", () => {
+    const caps = sourceVideoCaps();
+    for (const op of ["edit", "extend"] as const) {
+      expect(buildTaskInput(caps, { prompt: "保持原镜头", op }).errors.videos).toContain("源视频");
+      expect(buildTaskInput(caps, { prompt: "", op, videos: [9] }).errors.prompt).toBe(
+        "请填写提示词",
+      );
+      const built = buildTaskInput(caps, { prompt: "保持原镜头", op, videos: [9] });
+      expect(built.errors).toEqual({});
+      expect(built.input).toMatchObject({ prompt: "保持原镜头", op, videos: [9] });
+      expect(built.input.images).toBeUndefined();
+    }
+  });
+
+  test("upscale 必须有源视频和清晰度，但可以没有提示词", () => {
+    const caps = sourceVideoCaps();
+    expect(buildTaskInput(caps, { op: "upscale", resolution: "1080P" }).errors.videos).toContain(
+      "源视频",
+    );
+    const built = buildTaskInput(caps, { op: "upscale", videos: [9] });
+    expect(built.errors).toEqual({});
+    expect(built.input).toMatchObject({ op: "upscale", videos: [9], resolution: "1080P" });
+    expect(built.input.prompt).toBeUndefined();
+
+    const noResolution = { ...caps, params: {} };
+    const missing = buildTaskInput(noResolution, { op: "upscale", videos: [9] });
+    expect(missing.errors.resolution).toContain("resolution");
+    expect(missing.errors.prompt).toBeUndefined();
+  });
+
+  test("编辑 / 延展 / 超分的源视频不依赖 refs.video，但超过 1 个会报错", () => {
+    const caps = sourceVideoCaps();
+    const single = buildTaskInput(caps, { op: "upscale", videos: [9] });
+    expect(single.errors).toEqual({});
+    expect(single.input.videos).toEqual([9]);
+    const over = buildTaskInput(caps, { op: "upscale", videos: [9, 10] });
+    expect(over.errors.videos).toContain("最多 1 个");
+    expect(over.errors.videos).toContain("源视频");
+  });
+
+  test("生成方式禁用提示按源视频说明", () => {
+    const caps = sourceVideoCaps();
+    expect(opDisabledHint(caps, "upscale", false)).toBe("需要连接视频节点");
+    expect(opDisabledHint(caps, "edit", false)).toBe("需要连接视频节点");
   });
 });

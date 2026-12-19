@@ -10,6 +10,8 @@ import {
   currentOp,
   opToAcceptSource,
   refKindOfFile,
+  refLabelForOp,
+  refSpecForOp,
   refUploadError,
 } from "@/utils/tasks/capabilities";
 import { selectModelByKey } from "@/utils/models/selection";
@@ -46,6 +48,14 @@ function switchOpToAccept(model: ModelInfo, kind: RefKind) {
   if (next) store.setParam(model.key, "op", next);
 }
 
+/** 输入卡片当前模型此刻生效的生成方式，用来判断源视频等固有输入的上传上限 */
+function currentOpOf(model: ModelInfo) {
+  const store = useComposerStore.getState();
+  const params = store.paramsByModel[model.key] ?? {};
+  const hasImage = store.refs.some((ref) => ref.kind === "image");
+  return currentOp(model.capabilities, params, hasImage);
+}
+
 /** 这种素材已经放进输入卡片几个 */
 const usedOf = (kind: RefKind) =>
   useComposerStore.getState().refs.filter((ref) => ref.kind === kind).length;
@@ -80,9 +90,10 @@ export function addReferenceFiles(model: ModelInfo | undefined, files: File[]) {
       toast.error("参考只支持图片、视频和音频");
       continue;
     }
-    const reason = accepted.includes(kind)
-      ? refUploadError(caps.refs[kind], kind, file, usedOf(kind))
-      : refUploadError(undefined, kind, file, 0);
+    const op = currentOpOf(model);
+    const spec = accepted.includes(kind) ? refSpecForOp(caps, kind, op) : undefined;
+    const label = refLabelForOp(caps, kind, op);
+    const reason = refUploadError(spec, kind, file, usedOf(kind), label);
     if (reason) {
       toast.error(reason);
       continue;
@@ -113,12 +124,14 @@ export function addReferenceAsset(
     toast.info("已经在参考里了");
     return;
   }
+  const op = model ? currentOpOf(model) : undefined;
   const reason = model
     ? refUploadError(
-        model.capabilities.refs[asset.kind],
+        refSpecForOp(model.capabilities, asset.kind, op),
         asset.kind,
         { size: 0 },
         usedOf(asset.kind),
+        refLabelForOp(model.capabilities, asset.kind, op),
       )
     : "暂无可用模型";
   store.addRef({ id: crypto.randomUUID(), status: "done", ...asset });

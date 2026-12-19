@@ -51,11 +51,34 @@ describe("ModelParamsForm", () => {
     },
   );
 
-  test("视频模型仍然渲染生成参数面板，但不能再手动添加新参数", () => {
+  test("视频模型渲染生成参数面板，可以从空参数开始新增", () => {
     const html = render("video");
     expect(html).toContain("生成参数");
-    expect(html).not.toContain("添加参数");
-    expect(html).not.toContain("新参数名");
+    expect(html).toContain("新增参数");
+    expect(html).toContain('aria-label="新参数名"');
+    const empty = renderToStaticMarkup(
+      <ModelParamsForm
+        body={{
+          kind: "video",
+          capabilities: { ...defaultCapabilities("video"), params: {} },
+        }}
+        issues={[]}
+        warnings={[]}
+        onChange={() => {}}
+      />,
+    );
+    expect(empty).toContain("暂无生成参数");
+    expect(empty).toContain("新增参数");
+  });
+
+  test("视频模型的生成方式包含视频编辑、延展和超分，并说明源视频与清晰度要求", () => {
+    const html = render("video");
+    expect(html).toContain("视频编辑");
+    expect(html).toContain("视频延展");
+    expect(html).toContain("视频超分");
+    expect(html).toContain("源视频");
+    expect(html).toContain("清晰度（resolution）");
+    expect(html).toContain("视频编辑 / 延展 / 超分的源视频");
   });
 
   test("音频模型能在「参考素材」里开图片参考，但没有视频和音频参考", () => {
@@ -131,5 +154,32 @@ describe("ModelParamsForm", () => {
     const html = render("video");
     expect(html).toContain("短剧片场按这里判断提示词写法");
     expect(html).toContain("不看模型名称");
+  });
+
+  test("已有 string 参数以文本默认值编辑器回显，保存结构不丢字段", () => {
+    const html = renderToStaticMarkup(
+      <ModelParamsForm
+        body={{
+          kind: "video",
+          capabilities: {
+            ...defaultCapabilities("video"),
+            params: {
+              style_note: {
+                type: "string",
+                label: "风格说明",
+                open: true,
+                default: "电影感",
+              },
+            },
+          },
+        }}
+        issues={[]}
+        warnings={[]}
+        onChange={() => {}}
+      />,
+    );
+    expect(html).toContain('aria-label="风格说明默认值"');
+    expect(html).toContain('value="电影感"');
+    expect(html).toContain("文本");
   });
 });

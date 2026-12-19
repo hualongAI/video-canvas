@@ -352,6 +352,7 @@ export function Composer({
           caps={model?.capabilities}
           chips={plan.chips}
           params={params}
+          op={plan.op}
           onChange={handleParamChange}
           side={menuSide}
         />

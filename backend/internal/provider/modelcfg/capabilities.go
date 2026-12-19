@@ -11,17 +11,20 @@ import (
 
 // 生成方式。
 const (
-	OpT2V  = "t2v"  // 文生视频
-	OpI2V  = "i2v"  // 图生视频
-	OpOmni = "omni" // 全能参考：不限素材类型，已开启的类型都能引用
-	OpFlf  = "flf"  // 首尾帧：恰好两张图片，第 1 张首帧、第 2 张尾帧（顺序有意义）
-	OpT2I  = "t2i"  // 文生图
-	OpI2I  = "i2i"  // 图生图
+	OpT2V     = "t2v"     // 文生视频
+	OpI2V     = "i2v"     // 图生视频
+	OpOmni    = "omni"    // 全能参考：不限素材类型，已开启的类型都能引用
+	OpFlf     = "flf"     // 首尾帧：恰好两张图片，第 1 张首帧、第 2 张尾帧（顺序有意义）
+	OpEdit    = "edit"    // 视频编辑：以一段源视频为基础改内容
+	OpExtend  = "extend"  // 视频延展：以一段源视频为基础延长时长
+	OpUpscale = "upscale" // 视频超分：以一段源视频为基础提升清晰度
+	OpT2I     = "t2i"     // 文生图
+	OpI2I     = "i2i"     // 图生图
 )
 
 // opsOfKind 是各种类允许的生成方式；text / audio 没有生成方式。
 var opsOfKind = map[string][]string{
-	KindVideo: {OpT2V, OpI2V, OpOmni, OpFlf},
+	KindVideo: {OpT2V, OpI2V, OpOmni, OpFlf, OpEdit, OpExtend, OpUpscale},
 	KindImage: {OpT2I, OpI2I},
 }
 
@@ -44,6 +47,7 @@ const (
 	ParamEnum    = "enum"
 	ParamNumber  = "number"
 	ParamBoolean = "boolean"
+	ParamString  = "string"
 	ParamImage   = "image"
 )
 
@@ -110,12 +114,12 @@ type ContextSpec struct {
 
 // ParamField 是一个生成参数。
 type ParamField struct {
-	Type     string `json:"type"` // enum / number / boolean / image
+	Type     string `json:"type"` // enum / number / boolean / string / image
 	Label    string `json:"label"`
 	Open     bool   `json:"open"`               // true：出现在画布参数面板；false：不出现，按 default 发送
 	Hint     string `json:"hint,omitempty"`     // 控件下方的能力说明
 	Advanced bool   `json:"advanced,omitempty"` // true：收进“高级参数”，常用项保持简短
-	Options  []any  `json:"options,omitempty"`  // enum：可选值（字符串或数字）
+	Options  []any  `json:"options,omitempty"`  // enum：可选值（字符串或数字）；number：离散整数值
 	Default  any    `json:"default,omitempty"`
 	Min      *int   `json:"min,omitempty"`    // number：画布上拖动滑块的范围
 	Max      *int   `json:"max,omitempty"`    // number

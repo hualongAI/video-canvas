@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -42,7 +43,7 @@ func newOpenAIImageEnv(t *testing.T) *openaiimageEnv {
 
 func newOpenAIImageEnvWithRunner(t *testing.T, failParse bool) *openaiimageEnv {
 	t.Helper()
-	assets := &fakeAssets{userID: 9, files: map[uint64][]byte{1: []byte("PNG1"), 2: []byte("PNG2")}}
+	assets := &fakeAssets{userID: 9, files: map[uint64][]byte{1: []byte("PNG1"), 2: []byte("PNG2"), 3: []byte("PNG3")}}
 	return newOpenAIImageEnvForAssets(t, failParse, assets)
 }
 
@@ -108,6 +109,25 @@ func openaiimageCaps() modelcfg.Capabilities {
 		{Name: "aspect_ratio", ParamField: enum("1:1", "3:2", "2:3", "16:9", "9:16", "4:3", "3:4", "21:9")},
 		{Name: "n", ParamField: modelcfg.ParamField{Type: modelcfg.ParamNumber, Label: "x", Open: true, Min: &lo, Max: &hi}},
 	}
+	return caps
+}
+
+func openaiimageResolutionCaps() modelcfg.Capabilities {
+	return openaiimageWithResolutionCaps(openaiimageCaps())
+}
+
+func openaiimageAdvancedCapsWithResolution() modelcfg.Capabilities {
+	return openaiimageWithResolutionCaps(openaiimageAdvancedCaps())
+}
+
+func openaiimageWithResolutionCaps(caps modelcfg.Capabilities) modelcfg.Capabilities {
+	caps.Params = append(caps.Params, modelcfg.ParamEntry{
+		Name: "resolution",
+		ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamEnum, Label: "分辨率", Open: true,
+			Options: []any{"0.5K", "1K", "1.5K", "2K", "4K", "8K"},
+		},
+	})
 	return caps
 }
 
@@ -189,7 +209,7 @@ func (e *openaiimageEnv) submit(t *testing.T, baseURL, model string, input map[s
 
 func TestOpenAIImagePrecheckAndMeta(t *testing.T) {
 	env := newOpenAIImageEnv(t)
-	if env.meta.Key != "openai-image" || env.meta.Name != "OpenAI · 图片" || env.meta.Version != "1.4.0" || env.meta.Auth.Type != pluginmeta.AuthBearer {
+	if env.meta.Key != "openai-image" || env.meta.Name != "OpenAI · 图片" || env.meta.Version != "1.4.2" || env.meta.Auth.Type != pluginmeta.AuthBearer {
 		t.Fatalf("meta 不符合预期：%+v", env.meta)
 	}
 	if len(env.meta.Endpoints) != 1 {
@@ -242,6 +262,9 @@ func openaiimageAdvancedCaps() modelcfg.Capabilities {
 		modelcfg.ParamEntry{Name: "mask", ParamField: modelcfg.ParamField{
 			Type: modelcfg.ParamImage, Label: "遮罩", Open: true,
 		}},
+		modelcfg.ParamEntry{Name: "markup", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamImage, Label: "Markup", Open: true, VisibleWhen: map[string]any{"op": "i2i"},
+		}},
 	)
 	return caps
 }
@@ -275,13 +298,249 @@ func TestOpenAIImageAdvancedGenerateFields(t *testing.T) {
 	}
 }
 
+func TestOpenAIImageResolutionGenerateJSON(t *testing.T) {
+	srv, up := openaiimageServer(t, 0, openaiimageOK)
+	env := newOpenAIImageEnv(t)
+	_, err := env.exec.Submit(context.Background(), env.snapshotWithCaps(srv.URL, "gpt-image-2.6-flare-official", openaiimageResolutionCaps()), provider.SubmitInput{
+		Task: provider.TaskRef{ID: 2, UserID: 9},
+		Input: map[string]any{
+			"prompt": "p", "resolution": "2K", "aspect_ratio": "16:9",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := up.last().JSON
+	if body["resolution"] != "2K" || body["size"] != "1536x1024" {
+		t.Fatalf("JSON 生成应转发 resolution 并保持 GPT 画幅换算：%v", body)
+	}
+}
+
+func TestOpenAIImageResolutionEditMultipart(t *testing.T) {
+	srv, up := openaiimageServer(t, 0, openaiimageOK)
+	env := newOpenAIImageEnv(t)
+	_, err := env.exec.Submit(context.Background(), env.snapshotWithCaps(srv.URL, "Seedream 5.5", openaiimageResolutionCaps()), provider.SubmitInput{
+		Task: provider.TaskRef{ID: 2, UserID: 9},
+		Input: map[string]any{
+			"prompt": "p", "op": "i2i", "images": []uint64{1},
+			"resolution": "1.5K", "aspect_ratio": "16:9",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := up.last()
+	if got.Path != "/v1/images/edits" || got.Fields["resolution"] != "1.5K" || got.Fields["size"] != "16:9" {
+		t.Fatalf("multipart 编辑应转发 resolution 并直传兼容模型画幅：%+v", got)
+	}
+}
+
+func TestOpenAIImageGPTDoesNotSendResolutionWhenAbsent(t *testing.T) {
+	srv, up := openaiimageServer(t, 0, openaiimageOK)
+	env := newOpenAIImageEnv(t)
+	_, err := env.exec.Submit(context.Background(), env.snapshotWithCaps(srv.URL, "gpt-image-1", openaiimageResolutionCaps()), provider.SubmitInput{
+		Task: provider.TaskRef{ID: 2, UserID: 9},
+		Input: map[string]any{
+			"prompt": "p", "aspect_ratio": "16:9",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := up.last().JSON
+	if _, ok := body["resolution"]; ok {
+		t.Fatalf("未提供 resolution 时 GPT 不应发送该字段：%v", body)
+	}
+	if body["size"] != "1536x1024" {
+		t.Fatalf("GPT 原有画幅换算不应改变：%v", body)
+	}
+}
+
+func TestOpenAIImageCompatibleModelResolutionAspectRatioPassThrough(t *testing.T) {
+	srv, up := openaiimageServer(t, 0, openaiimageOK)
+	env := newOpenAIImageEnv(t)
+	cases := []struct {
+		name  string
+		input map[string]any
+		size  string
+	}{
+		{
+			name: "resolution 和画幅直传",
+			input: map[string]any{
+				"prompt": "p", "resolution": "2K", "aspect_ratio": "16:9",
+			},
+			size: "16:9",
+		},
+		{
+			name: "显式 size 优先",
+			input: map[string]any{
+				"prompt": "p", "resolution": "2K", "aspect_ratio": "16:9", "size": "1024x1024",
+			},
+			size: "1024x1024",
+		},
+		{
+			name: "custom 宽高优先",
+			input: map[string]any{
+				"prompt": "p", "resolution": "2K", "aspect_ratio": "16:9", "size": "custom",
+				"width": float64(1344), "height": float64(768),
+			},
+			size: "1344x768",
+		},
+		{
+			name: "未提供 resolution 时保持旧换算",
+			input: map[string]any{
+				"prompt": "p", "aspect_ratio": "16:9",
+			},
+			size: "1536x1024",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := env.exec.Submit(context.Background(), env.snapshotWithCaps(srv.URL, "flux-pro", openaiimageAdvancedCapsWithResolution()), provider.SubmitInput{
+				Task: provider.TaskRef{ID: 2, UserID: 9}, Input: tc.input,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := up.last().JSON
+			if body["size"] != tc.size {
+				t.Fatalf("size = %#v，期望 %#v；body=%v", body["size"], tc.size, body)
+			}
+		})
+	}
+}
+
+func TestOpenAIImageDalleIgnoresResolution(t *testing.T) {
+	srv, up := openaiimageServer(t, 0, openaiimageOK)
+	env := newOpenAIImageEnv(t)
+	_, err := env.exec.Submit(context.Background(), env.snapshotWithCaps(srv.URL, "dall-e-3", openaiimageResolutionCaps()), provider.SubmitInput{
+		Task: provider.TaskRef{ID: 2, UserID: 9},
+		Input: map[string]any{
+			"prompt": "p", "resolution": "2K",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := up.last().JSON["resolution"]; ok {
+		t.Fatalf("dall-e 不应发送 resolution：%v", up.last().JSON)
+	}
+}
+
+func TestOpenAIImageResolutionAutoIsOmitted(t *testing.T) {
+	srv, up := openaiimageServer(t, 0, openaiimageOK)
+	env := newOpenAIImageEnv(t)
+	caps := openaiimageAdvancedCapsWithResolution()
+	resolution := &caps.Params[len(caps.Params)-1]
+	resolution.Options = append([]any{"auto"}, resolution.Options...)
+	_, err := env.exec.Submit(context.Background(), env.snapshotWithCaps(srv.URL, "seedream-5.5", caps), provider.SubmitInput{
+		Task: provider.TaskRef{ID: 2, UserID: 9},
+		Input: map[string]any{
+			"prompt": "p", "resolution": "auto", "aspect_ratio": "16:9",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := up.last().JSON["resolution"]; ok {
+		t.Fatalf("resolution=auto 不应发送到上游：%v", up.last().JSON)
+	}
+	_, err = env.exec.Submit(context.Background(), env.snapshotWithCaps(srv.URL, "seedream-5.5", caps), provider.SubmitInput{
+		Task: provider.TaskRef{ID: 2, UserID: 9},
+		Input: map[string]any{
+			"prompt": "p", "op": "i2i", "images": []uint64{1}, "resolution": "auto",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := up.last().Fields["resolution"]; ok {
+		t.Fatalf("multipart 的 resolution=auto 也不应发送：%v", up.last().Fields)
+	}
+}
+
+func TestOpenAIImageCatalogExtraFields(t *testing.T) {
+	srv, up := openaiimageServer(t, 0, openaiimageOK)
+	env := newOpenAIImageEnv(t)
+	caps := openaiimageAdvancedCaps()
+	for i := range caps.Params {
+		switch caps.Params[i].Name {
+		case "output_format":
+			caps.Params[i].Options = []any{"auto", "png", "jpeg", "webp"}
+			caps.Params[i].Default = "auto"
+		case "background":
+			caps.Params[i].Default = "auto"
+		}
+	}
+	caps.Params = append(caps.Params,
+		modelcfg.ParamEntry{Name: "moderation", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamEnum, Label: "审核", Open: true, Options: []any{"auto", "low"}, Default: "auto",
+		}},
+		modelcfg.ParamEntry{Name: "thinking_level", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamEnum, Label: "思考", Open: true, Options: []any{"auto", "minimal", "high"}, Default: "auto",
+		}},
+		modelcfg.ParamEntry{Name: "layer_decomposition", ParamField: modelcfg.ParamField{
+			Type: modelcfg.ParamBoolean, Label: "拆层", Open: true, Default: false,
+		}},
+	)
+	_, err := env.exec.Submit(context.Background(), env.snapshotWithCaps(srv.URL, "nano-banana-3", caps), provider.SubmitInput{
+		Task: provider.TaskRef{ID: 2, UserID: 9},
+		Input: map[string]any{
+			"prompt": "p", "moderation": "low", "thinking_level": "high", "layer_decomposition": true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := up.last().JSON
+	if body["moderation"] != "low" || body["thinking_level"] != "high" || body["layer_decomposition"] != true {
+		t.Fatalf("新增图片参数应原样透传：%v", body)
+	}
+	_, err = env.exec.Submit(context.Background(), env.snapshotWithCaps(srv.URL, "nano-banana-3", caps), provider.SubmitInput{
+		Task: provider.TaskRef{ID: 2, UserID: 9},
+		Input: map[string]any{
+			"prompt": "p", "output_format": "auto", "background": "auto", "moderation": "auto",
+			"thinking_level": "auto", "layer_decomposition": false,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = up.last().JSON
+	for _, key := range []string{"output_format", "background", "moderation"} {
+		if _, ok := body[key]; ok {
+			t.Fatalf("%s=auto 不应发送：%v", key, body)
+		}
+	}
+	if _, ok := body["thinking_level"]; ok {
+		t.Fatalf("thinking_level=auto 不应发送：%v", body)
+	}
+	if _, ok := body["layer_decomposition"]; ok {
+		t.Fatalf("layer_decomposition=false 不应发送：%v", body)
+	}
+	_, err = env.exec.Submit(context.Background(), env.snapshotWithCaps(srv.URL, "nano-banana-3", caps), provider.SubmitInput{
+		Task: provider.TaskRef{ID: 2, UserID: 9},
+		Input: map[string]any{
+			"prompt": "p", "op": "i2i", "images": []uint64{1},
+			"moderation": "low", "thinking_level": "high", "layer_decomposition": true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := up.last().Fields
+	if fields["moderation"] != "low" || fields["thinking_level"] != "high" || fields["layer_decomposition"] != "true" {
+		t.Fatalf("multipart 也应透传新增图片参数：%v", fields)
+	}
+}
+
 func TestOpenAIImageEditMaskAndFields(t *testing.T) {
 	srv, up := openaiimageServer(t, 0, openaiimageOK)
 	env := newOpenAIImageEnv(t)
 	_, err := env.exec.Submit(context.Background(), env.snapshotWithCaps(srv.URL, "gpt-image-2.5-sunburst-official", openaiimageAdvancedCaps()), provider.SubmitInput{
 		Task: provider.TaskRef{ID: 2, UserID: 9},
 		Input: map[string]any{
-			"prompt": "p", "op": "i2i", "images": []uint64{1}, "mask": uint64(2),
+			"prompt": "p", "op": "i2i", "images": []uint64{1}, "mask": uint64(2), "markup": uint64(3),
 			"output_format": "png", "background": "transparent",
 		},
 	})
@@ -297,6 +556,9 @@ func TestOpenAIImageEditMaskAndFields(t *testing.T) {
 	}
 	if len(got.Files["mask"]) != 1 || got.Files["mask"][0] != "PNG2" {
 		t.Fatalf("mask 应走独立文件字段：%v", got.Files)
+	}
+	if len(got.Files["markup"]) != 1 || got.Files["markup"][0] != "PNG3" {
+		t.Fatalf("markup 应走独立文件字段：%v", got.Files)
 	}
 }
 
@@ -691,6 +953,28 @@ func TestOpenAIImageBase64MultipleOutputs(t *testing.T) {
 	}
 }
 
+func TestOpenAIImageBase64GIFAndSVGURL(t *testing.T) {
+	image := realImage(t, "gif")
+	body, _ := json.Marshal(map[string]any{"data": []any{
+		map[string]any{"b64_json": base64.StdEncoding.EncodeToString(image)},
+		map[string]any{"url": "https://cdn.example.com/vector.svg"},
+	}})
+	srv, _ := openaiimageServer(t, 0, string(body))
+	env := newOpenAIImageEnv(t)
+	sub, err := env.submit(t, srv.URL, "gpt-image-2.6-flare-official", map[string]any{"prompt": "p", "n": float64(2)})
+	if err != nil || sub.Immediate == nil || sub.Immediate.Status != provider.StatusSucceeded {
+		t.Fatalf("GIF / SVG 响应解析失败：%+v %v", sub, err)
+	}
+	outs := sub.Immediate.Outputs
+	if len(outs) != 2 || outs[0].Type != provider.OutputAsset || outs[0].Mime != "image/gif" ||
+		outs[1].Type != provider.OutputURL || outs[1].Mime != "image/svg+xml" {
+		t.Fatalf("GIF / SVG 产物 MIME 不对：%+v", outs)
+	}
+	if len(env.saver.inputs) != 1 || env.saver.inputs[0].MimeType != "image/gif" {
+		t.Fatalf("GIF 保存 MIME 不对：%+v", env.saver.inputs)
+	}
+}
+
 func TestOpenAIImageBase64InvalidIsTerminal(t *testing.T) {
 	png := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nimage"))
 	tooMany := strings.Repeat(`{"b64_json":"`+png+`"},`, 10) + `{"b64_json":"` + png + `"}`
@@ -760,6 +1044,8 @@ func realImage(t *testing.T, format string) []byte {
 	var err error
 	if format == "jpeg" {
 		err = jpeg.Encode(&b, img, nil)
+	} else if format == "gif" {
+		err = gif.Encode(&b, img, nil)
 	} else {
 		err = png.Encode(&b, img)
 	}

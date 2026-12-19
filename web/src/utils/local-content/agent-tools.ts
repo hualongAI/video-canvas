@@ -63,7 +63,9 @@ const opSchema = {
     label: { type: "string" },
     prompt: { type: "string" },
     model: { type: "string" },
-    mode: { enum: ["t2v", "i2v", "omni", "flf", "t2i", "i2i"] },
+    mode: {
+      enum: ["t2v", "i2v", "omni", "flf", "edit", "extend", "upscale", "t2i", "i2i"],
+    },
     params: { type: "object" },
     parentGroup: { type: "string" },
     assetId: { type: "string" },

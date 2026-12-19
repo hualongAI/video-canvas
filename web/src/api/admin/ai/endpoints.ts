@@ -30,6 +30,9 @@
  *   GET    /admin/ai/models                            模型分页列表（?q=&kind=&channel=&status=&page=&page_size=）
  *   GET    /admin/ai/models/options                    全部模型的列表项（不分页）
  *   GET    /admin/ai/models/limits                     按上游模型名识别上下文窗口 / 最大输出（?name=&channel=）
+ *   POST   /admin/ai/models/catalog-sync/preview       预览从 sub2api 同步视频或图片模型的差异（不落库）
+ *   POST   /admin/ai/models/catalog-sync/apply         人工确认后应用同步批次
+ *   POST   /admin/ai/models/catalog-sync/rollback      回滚已应用的同步批次
  *   POST   /admin/ai/models                            新建（保存，默认未启用）
  *   GET|PUT  /admin/ai/models/:key                     详情 / 更新（已启用的保存即生效）
  *   POST   /admin/ai/models/:key/{validate|dry-run|test-run}
@@ -72,6 +75,9 @@ export const adminAiEndpoints = {
   models: () => `${P}/models`,
   modelOptions: () => `${P}/models/options`,
   modelLimits: () => `${P}/models/limits`,
+  catalogSyncPreview: () => `${P}/models/catalog-sync/preview`,
+  catalogSyncApply: () => `${P}/models/catalog-sync/apply`,
+  catalogSyncRollback: () => `${P}/models/catalog-sync/rollback`,
   model,
   modelValidate: (key: string) => `${model(key)}/validate`,
   modelEnabled: (key: string) => `${model(key)}/enabled`,

@@ -70,6 +70,7 @@ import {
 } from "@/utils/drama/start-settings";
 import { pickVideoModel } from "@/utils/drama/video-models";
 import { isCurrentPreset, PROMPT_STEPS } from "@/utils/drama/prompts";
+import { currentOp } from "@/utils/tasks/capabilities";
 
 import { useSourceEstimate } from "./use-source-estimate";
 
@@ -125,6 +126,7 @@ function AssetParamChip({
   if (!ratio && !resolution) return null;
   const ratioValue = ratio && settled[ratio.name];
   const label = [ratioValue, resolution && settled[resolution.name]].filter(Boolean).join(" · ");
+  const op = currentOp(model?.capabilities, settled);
   return (
     <ChipPopover
       variant="field"
@@ -143,6 +145,7 @@ function AssetParamChip({
                 caps={model?.capabilities}
                 field={field}
                 params={settled}
+                op={op}
                 onChange={(name, value) =>
                   onPick(
                     name === ratio?.name ? { ratio: String(value) } : { resolution: String(value) },

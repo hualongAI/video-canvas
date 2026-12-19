@@ -13,6 +13,10 @@ import type {
   ChannelUpdateRequest,
   ChannelLoad,
   ChannelView,
+  CatalogSyncApplyResult,
+  CatalogSyncKind,
+  CatalogSyncPreview,
+  CatalogSyncRollbackResult,
   ConfigDetail,
   ConfigListItem,
   DeleteCheckResult,
@@ -359,6 +363,74 @@ export const getModelLimits = async (name: string, channel?: string): Promise<Mo
     name,
     ...(channel ? { channel } : {}),
   })) ?? { found: false, context_window: 0, max_output: 0 };
+
+/**
+ * 预览从 sub2api 同步视频或图片模型的差异：不修改任何模型，返回一次性确认 token 与模型列表
+ * @param channel 渠道 key
+ * @param kind 模型类型，默认 video
+ * @returns 预览结果；缺失的数组和计数补零
+ */
+export const previewCatalogSync = async (
+  channel: string,
+  kind: CatalogSyncKind = "video",
+): Promise<CatalogSyncPreview> => {
+  const result = await service.post<CatalogSyncPreview | null>(ep.catalogSyncPreview(), {
+    channel,
+    kind,
+  });
+  return {
+    ...result,
+    token: result?.token ?? "",
+    expires_at: result?.expires_at ?? "",
+    channel: result?.channel ?? channel,
+    kind: result?.kind ?? kind,
+    catalog_revision: result?.catalog_revision ?? 0,
+    summary: {
+      create: result?.summary?.create ?? 0,
+      update: result?.summary?.update ?? 0,
+      unchanged: result?.summary?.unchanged ?? 0,
+      skipped: result?.summary?.skipped ?? 0,
+    },
+    models: result?.models ?? [],
+  };
+};
+
+/**
+ * 人工确认后应用一次目录同步；必须确认，且确认 token 一次性
+ * @param token 预览返回的一次性确认 token
+ * @returns 应用结果；缺失的数组和计数补零
+ */
+export const applyCatalogSync = async (token: string): Promise<CatalogSyncApplyResult> => {
+  const result = await service.post<CatalogSyncApplyResult | null>(ep.catalogSyncApply(), {
+    token,
+    confirm: true,
+  });
+  return {
+    applied: result?.applied ?? 0,
+    created: result?.created ?? 0,
+    updated: result?.updated ?? 0,
+    skipped: result?.skipped ?? 0,
+    catalog_revision: result?.catalog_revision ?? 0,
+    models: result?.models ?? [],
+  };
+};
+
+/**
+ * 回滚一次已应用的目录同步：恢复未被人工修改的模型，删除本次新建且仍停用的模型
+ * @param token 原预览返回的确认 token
+ * @returns 回滚结果；缺失的数组和计数补零
+ */
+export const rollbackCatalogSync = async (token: string): Promise<CatalogSyncRollbackResult> => {
+  const result = await service.post<CatalogSyncRollbackResult | null>(ep.catalogSyncRollback(), {
+    token,
+  });
+  return {
+    restored: result?.restored ?? 0,
+    deleted: result?.deleted ?? 0,
+    skipped: result?.skipped ?? 0,
+    models: result?.models ?? [],
+  };
+};
 
 /**
  * 模型详情（配置正文 + 启用状态）

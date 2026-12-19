@@ -36,6 +36,7 @@ func All() []any {
 		&AIConfigRevision{},
 		&AISecret{},
 		&AIAuditLog{},
+		&AICatalogSyncBatch{},
 		&ImageProcessor{},
 		&ImageProcessorVersion{},
 		&UserLoginLog{},

@@ -40,7 +40,9 @@ import {
   priceSpecOf,
   readParams,
   refKindsOf,
+  refLabelForOp,
   refPanelOp,
+  refSpecForOp,
   refUploadError,
   resolveBindings,
   switchModelParams,
@@ -315,14 +317,17 @@ export function useTaskNode(
   const uploadKinds = useMemo<UploadKind[]>(
     () =>
       caps
-        ? REF_KEYS.filter((ref) => acceptableRefKinds(caps).includes(ref.kind)).map((ref) => ({
-            key: ref.key,
-            kind: ref.kind,
-            label: ref.label,
-            maxMb: caps.refs[ref.kind].max_mb,
-          }))
+        ? REF_KEYS.filter((ref) => acceptableRefKinds(caps).includes(ref.kind)).map((ref) => {
+            const spec = refSpecForOp(caps, ref.kind, op);
+            return {
+              key: ref.key,
+              kind: ref.kind,
+              label: refLabelForOp(caps, ref.kind, op),
+              maxMb: spec?.max_mb ?? 0,
+            };
+          })
         : [],
-    [caps],
+    [caps, op],
   );
   /** 这种素材已经用了几个：连线的（角色卡除外）和手动添加的都算，上传前按 refs 上限校验 */
   const usedOfKind = useCallback(
@@ -334,8 +339,10 @@ export function useTaskNode(
   /** 上传前的校验与首页输入卡片共用：种类、数量上限、单个大小；通过才发起上传 */
   const validateUpload = useCallback(
     (file: File, kind: RefKind) =>
-      caps ? refUploadError(caps.refs[kind], kind, file, usedOfKind(kind)) : "模型清单还没加载",
-    [caps, usedOfKind],
+      caps
+        ? refUploadError(refSpecForOp(caps, kind, op), kind, file, usedOfKind(kind))
+        : "模型清单还没加载",
+    [caps, op, usedOfKind],
   );
 
   // ---- 本地计价：每个任务的积分 × 生成数量；只用于显示，下单以后端算的为准 ----

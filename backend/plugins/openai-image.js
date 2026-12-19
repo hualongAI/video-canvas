@@ -26,9 +26,12 @@
  * 用户输入（宿主按模型能力 capabilities 校验后传入）：
  *   prompt（必填）、op（t2i / i2i）、images（参考图，有则走编辑）、n 或 count、size、quality、style、aspect_ratio、resolution
  *   size 优先用用户给的；size=custom 时用 width x height；没给时有 aspect_ratio 就换算成该系列允许的最接近的 size；
- *   都没有就不发，让上游用默认。resolution 本接口没有对应概念，忽略。
- *   output_format / background / output_compression / complexity / input_fidelity 仅在模型能力显式开放后才出现，按原字段转发。
- *   mask 是模型能力显式开放的单个图片参数，只在编辑请求里作为独立 multipart 文件 mask 发送。
+ *   其它兼容模型同时显式提供 resolution 与 aspect_ratio 时，直接把 aspect_ratio 原值作为 size；
+ *   都没有就不发，让上游用默认。resolution 仅对非 dall-e 系列且显式提供时原样转发。
+ *   output_format / background / output_compression / complexity / input_fidelity / moderation /
+ *   thinking_level / layer_decomposition 仅在模型能力显式开放后才出现，按原字段转发。
+ *   resolution / output_format / background / moderation / thinking_level 的 auto 表示沿用上游默认，不发送该字段。
+ *   mask / markup 是模型能力显式开放的单个图片参数，只在编辑请求里作为独立 multipart 文件发送。
  * 产物：URL 或宿主保存的图片素材，URL 的 MIME 按扩展名猜。
  *
  * 刻意没做：
@@ -46,7 +49,7 @@ module.exports = {
     apiVersion: 1,
     key: "openai-image",
     name: "OpenAI · 图片",
-    version: "1.4.0",
+    version: "1.4.2",
     vendor: "openai",
     description: "对接 OpenAI Images API：文生图与图片编辑（同步，支持 URL 与 base64 图片）",
     auth: { type: "bearer" },
@@ -167,6 +170,10 @@ function buildGenerateRequest(ctx) {
   if (size) {
     body.size = size;
   }
+  var resolution = imageResolution(series, input);
+  if (resolution) {
+    body.resolution = resolution;
+  }
   var quality = firstString(input.quality);
   if (quality && series !== "dalle2") {
     body.quality = quality;
@@ -189,6 +196,7 @@ function buildEditRequest(ctx) {
   var prompt = requirePrompt(input, model);
   var images = refList(input.images);
   var mask = firstString(input.mask);
+  var markup = firstString(input.markup);
 
   if (series === "dalle3") {
     throw new Error(model + " 不支持图片编辑，不能带参考图");
@@ -199,6 +207,9 @@ function buildEditRequest(ctx) {
   if (mask && (series === "dalle2" || series === "dalle3")) {
     throw new Error(model + " 不支持遮罩编辑");
   }
+  if (markup && (series === "dalle2" || series === "dalle3")) {
+    throw new Error(model + " 不支持 markup 图片");
+  }
 
   var fields = { model: model, prompt: prompt };
   var n = imageCount(input, series, model);
@@ -208,6 +219,10 @@ function buildEditRequest(ctx) {
   var size = imageSize(series, input);
   if (size) {
     fields.size = size;
+  }
+  var resolution = imageResolution(series, input);
+  if (resolution) {
+    fields.resolution = multipartValue(true, resolution);
   }
   var quality = firstString(input.quality);
   if (quality && series !== "dalle2") {
@@ -227,6 +242,9 @@ function buildEditRequest(ctx) {
   if (mask) {
     parts.push({ name: "mask", fileRef: mask });
   }
+  if (markup) {
+    parts.push({ name: "markup", fileRef: markup });
+  }
   return { method: "POST", path: apiPath(ctx, "/images/edits"), multipart: { fields: fields, parts: parts }, responseType: "image_json", timeout: 120 };
 }
 
@@ -237,15 +255,16 @@ function addAdvancedFields(body, input, series, isMultipart) {
     return;
   }
   var outputFormat = firstString(input.output_format);
-  if (outputFormat) {
+  if (outputFormat && outputFormat.toLowerCase() !== "auto") {
     body.output_format = multipartValue(isMultipart, outputFormat);
   }
   var background = firstString(input.background);
-  if (background) {
+  if (background && background.toLowerCase() !== "auto") {
     body.background = multipartValue(isMultipart, background);
   }
   var compression = firstNumber(input.output_compression);
-  if (compression !== undefined && (outputFormat === "jpeg" || outputFormat === "webp")) {
+  var format = outputFormat ? outputFormat.toLowerCase() : "";
+  if (compression !== undefined && (format === "jpeg" || format === "webp")) {
     body.output_compression = multipartValue(isMultipart, compression);
   }
   var complexity = firstString(input.complexity);
@@ -255,6 +274,17 @@ function addAdvancedFields(body, input, series, isMultipart) {
   var inputFidelity = firstString(input.input_fidelity);
   if (inputFidelity) {
     body.input_fidelity = multipartValue(isMultipart, inputFidelity);
+  }
+  var moderation = firstString(input.moderation);
+  if (moderation && moderation.toLowerCase() !== "auto") {
+    body.moderation = multipartValue(isMultipart, moderation);
+  }
+  var thinkingLevel = firstString(input.thinking_level);
+  if (thinkingLevel && thinkingLevel.toLowerCase() !== "auto") {
+    body.thinking_level = multipartValue(isMultipart, thinkingLevel);
+  }
+  if (input.layer_decomposition === true) {
+    body.layer_decomposition = multipartValue(isMultipart, true);
   }
 }
 
@@ -289,7 +319,8 @@ function imageCount(input, series, model) {
   return n;
 }
 
-// size 优先用用户给的；否则按 aspect_ratio 选该系列最接近的合法 size；都没有返回空串（不发）。
+// size 优先用用户给的；否则用 custom 宽高；否则按 aspect_ratio 选该系列最接近的合法 size；都没有返回空串（不发）。
+// 兼容模型同时显式给出 resolution 时，aspect_ratio 原值就是上游 size，不能改写成 GPT 像素尺寸。
 function imageSize(series, input) {
   var size = firstString(input.size);
   if (size && size !== "custom") {
@@ -299,7 +330,11 @@ function imageSize(series, input) {
   if (custom) {
     return custom;
   }
-  var ratio = parseRatio(input.aspect_ratio);
+  var ratioText = firstString(input.aspect_ratio);
+  if (series === "other" && imageResolution(series, input) && ratioText) {
+    return ratioText;
+  }
+  var ratio = parseRatio(ratioText);
   if (!ratio) {
     return "";
   }
@@ -315,6 +350,18 @@ function imageSize(series, input) {
     }
   }
   return best;
+}
+
+// resolution 只对非 dall-e 系列且显式提供时原样转发；dall-e 系列保持不发送。
+function imageResolution(series, input) {
+  if (series === "dalle2" || series === "dalle3") {
+    return "";
+  }
+  var resolution = firstString(input.resolution);
+  if (resolution.toLowerCase() === "auto") {
+    return "";
+  }
+  return resolution;
 }
 
 // 自定义宽高由能力校验保证为正整数；插件仍防御性检查，避免拼出 "NaNxNaN"。
@@ -379,6 +426,9 @@ function mimeOfImage(url) {
   }
   if (ext === "gif") {
     return "image/gif";
+  }
+  if (ext === "svg") {
+    return "image/svg+xml";
   }
   return "image/png";
 }

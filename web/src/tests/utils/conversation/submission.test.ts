@@ -194,6 +194,63 @@ describe("视频、音频参考（与画布同一套规则：生成方式由用�
     expect(state.canSend).toBe(false);
     expect(state.hint).toBe("当前模型不支持视频参考，请移除或换个模型");
   });
+
+  test("视频超分：源视频走 videos，input 带 op；无提示词也可提交", () => {
+    const upscale = model("video", defaultPricing("video"));
+    upscale.capabilities = {
+      ...upscale.capabilities,
+      ops: ["t2v", "upscale"],
+      refs: {
+        ...upscale.capabilities.refs,
+        video: { on: false, max: 0, max_mb: 0 },
+      },
+    };
+    const state = evaluateSend({
+      ...base,
+      model: upscale,
+      text: "",
+      params: { op: "upscale" },
+      refs: [done("2", "video")],
+    });
+    expect(state.canSend).toBe(true);
+    expect(state.hint).toBeNull();
+    expect(state.input).toMatchObject({
+      op: "upscale",
+      videos: [2],
+      resolution: "720P",
+    });
+    expect(state.input.prompt).toBeUndefined();
+  });
+
+  test("视频编辑：refs.video 关闭时源视频仍可提交，缺少提示词会被拦住", () => {
+    const edit = model("video", defaultPricing("video"));
+    edit.capabilities = {
+      ...edit.capabilities,
+      ops: ["edit"],
+      refs: {
+        ...edit.capabilities.refs,
+        video: { on: false, max: 0, max_mb: 0 },
+      },
+    };
+    const missingPrompt = evaluateSend({
+      ...base,
+      model: edit,
+      text: "",
+      params: { op: "edit" },
+      refs: [done("2", "video")],
+    });
+    expect(missingPrompt.canSend).toBe(false);
+    expect(missingPrompt.hint).toBeNull();
+    const ready = evaluateSend({
+      ...base,
+      model: edit,
+      text: "改成雪夜",
+      params: { op: "edit" },
+      refs: [done("2", "video")],
+    });
+    expect(ready.canSend).toBe(true);
+    expect(ready.input).toMatchObject({ op: "edit", prompt: "改成雪夜", videos: [2] });
+  });
 });
 
 describe("refIdsByKind", () => {

@@ -89,13 +89,9 @@ export function KeyChip() {
           {credential.maskedKey}
         </span>
       )}
-      {!credential && !loading && (
-        <span className="hidden shrink-0 lg:inline">未配置</span>
-      )}
+      {!credential && !loading && <span className="hidden shrink-0 lg:inline">未配置</span>}
       <StatusDot
-        state={
-          invalid ? "invalid" : credential ? "ready" : loading ? "loading" : "missing"
-        }
+        state={invalid ? "invalid" : credential ? "ready" : loading ? "loading" : "missing"}
       />
     </button>
   );

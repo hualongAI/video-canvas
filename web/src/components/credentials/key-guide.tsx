@@ -69,9 +69,7 @@ export function KeyGuide({ usage }: { usage: KeyUsage }) {
         <KeyRound className="size-4" strokeWidth={1.8} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-sm font-medium">
-          还差一步：选一把{label} Key 就能开始生成
-        </span>
+        <span className="block text-sm font-medium">还差一步：选一把{label} Key 就能开始生成</span>
         <span className="text-muted-foreground block text-xs">
           已有 Key 直接选，没有的话在抽屉里自动创建一把；费用仍从华龙余额扣除。
         </span>

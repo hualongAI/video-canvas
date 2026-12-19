@@ -67,90 +67,124 @@ type PublishedModel struct {
 func (r *AIConfigRepository) SaveModel(ctx context.Context, in SaveModelInput) (*model.AIConfigRevision, error) {
 	var rev *model.AIConfigRevision
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 1. upsert 指针行：新建时写初始值，已存在时只同步冗余字段（不动 enabled / sort）
-		if err := upsertPointer(tx, in); err != nil {
-			return err
-		}
-		var ptr model.AIModel
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&ptr, "key = ?", in.Pointer.Key).Error; err != nil {
-			return err
-		}
-		// 助手重放先返回原审计；正常更新在持有同一模型行锁时比对，防止人工保存穿过 SHA 检查。
-		if in.Audit != nil {
-			var prior model.AIAuditLog
-			var detail map[string]any
-			if err := json.Unmarshal(in.Audit.DetailJSON, &detail); err != nil {
-				return err
-			}
-			err := tx.Where("action = ? AND target_key = ? AND detail_json->>'approval_id' = ? AND detail_json->>'index' = ?", model.AuditModelUpdate, in.Pointer.Key, detail["approval_id"], fmt.Sprint(detail["index"])).First(&prior).Error
-			if err == nil {
-				in.Audit.ID = prior.ID
-				return tx.First(&rev, *ptr.PublishedRevisionID).Error
-			}
-			if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
-			}
-		}
-		if in.BaseSHA256 != "" {
-			var current model.AIConfigRevision
-			if ptr.PublishedRevisionID == nil {
-				return ErrRevisionConflict
-			}
-			if err := tx.First(&current, *ptr.PublishedRevisionID).Error; err != nil {
-				return err
-			}
-			if configbody.ModelSHA256(current.BodyJSON, ptr.Enabled) != in.BaseSHA256 || (in.ExpectedEnabled != nil && *in.ExpectedEnabled != ptr.Enabled) {
-				return ErrRevisionConflict
-			}
-		}
-		if in.Enabled != nil {
-			if err := tx.Model(&ptr).Update("enabled", *in.Enabled).Error; err != nil {
-				return err
-			}
-		}
-		if in.Audit != nil {
-			if err := tx.Create(in.Audit).Error; err != nil {
-				return err
-			}
-		}
-		// 2. 已有配置行：原地覆盖
-		if ptr.PublishedRevisionID != nil {
-			var cur model.AIConfigRevision
-			if err := tx.First(&cur, *ptr.PublishedRevisionID).Error; err == nil {
-				cur.BodyJSON, cur.CreatedBy, cur.Note = model.JSONText(in.Body), in.CreatedBy, in.Note
-				if err := tx.Model(&cur).Select("body_json", "created_by", "note").Updates(&cur).Error; err != nil {
-					return err
-				}
-				rev = &cur
-				return nil
-			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
-			}
-		}
-		// 3. 第一次保存：插入唯一的一行并让指针指向它
-		n := &model.AIConfigRevision{
-			Target:     in.Pointer.Target,
-			TargetKey:  in.Pointer.Key,
-			RevisionNo: 1,
-			BodyJSON:   model.JSONText(in.Body),
-			Status:     model.RevisionPublished,
-			CreatedBy:  in.CreatedBy,
-			Note:       in.Note,
-		}
-		if err := tx.Create(n).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&model.AIModel{}).Where("key = ?", in.Pointer.Key).
-			Update("published_revision_id", n.ID).Error; err != nil {
-			return err
-		}
-		rev = n
-		return nil
+		var err error
+		rev, err = saveModelTx(tx, in)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return rev, nil
+}
+
+// saveModelTx 在调用方已开启的事务里保存模型配置；目录同步事务复用同一套锁行与正文覆盖逻辑。
+func saveModelTx(tx *gorm.DB, in SaveModelInput) (*model.AIConfigRevision, error) {
+	if err := upsertPointer(tx, in); err != nil {
+		return nil, err
+	}
+	var ptr model.AIModel
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&ptr, "key = ?", in.Pointer.Key).Error; err != nil {
+		return nil, err
+	}
+	if replayed, rev, err := replayModelAudit(tx, in, &ptr); replayed || err != nil {
+		return rev, err
+	}
+	if err := checkModelSaveConflict(tx, in, &ptr); err != nil {
+		return nil, err
+	}
+	if err := updateModelEnabledAndAudit(tx, in, &ptr); err != nil {
+		return nil, err
+	}
+	return writeModelRevision(tx, in, &ptr)
+}
+
+// replayModelAudit 在助手重放时返回原审计对应的正文；命中时不再重复写库。
+func replayModelAudit(tx *gorm.DB, in SaveModelInput, ptr *model.AIModel) (bool, *model.AIConfigRevision, error) {
+	if in.Audit != nil {
+		var prior model.AIAuditLog
+		var detail map[string]any
+		if err := json.Unmarshal(in.Audit.DetailJSON, &detail); err != nil {
+			return false, nil, err
+		}
+		err := tx.Where("action = ? AND target_key = ? AND detail_json->>'approval_id' = ? AND detail_json->>'index' = ?", model.AuditModelUpdate, in.Pointer.Key, detail["approval_id"], fmt.Sprint(detail["index"])).First(&prior).Error
+		if err == nil {
+			in.Audit.ID = prior.ID
+			var found model.AIConfigRevision
+			if err := tx.First(&found, *ptr.PublishedRevisionID).Error; err != nil {
+				return true, nil, err
+			}
+			return true, &found, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return true, nil, err
+		}
+	}
+	return false, nil, nil
+}
+
+// checkModelSaveConflict 在持有模型行锁时比对助手审批快照与人工启停状态，防止人工保存穿过 SHA 检查。
+func checkModelSaveConflict(tx *gorm.DB, in SaveModelInput, ptr *model.AIModel) error {
+	if in.BaseSHA256 == "" {
+		return nil
+	}
+	if ptr.PublishedRevisionID == nil {
+		return ErrRevisionConflict
+	}
+	var current model.AIConfigRevision
+	if err := tx.First(&current, *ptr.PublishedRevisionID).Error; err != nil {
+		return err
+	}
+	if configbody.ModelSHA256(current.BodyJSON, ptr.Enabled) != in.BaseSHA256 ||
+		(in.ExpectedEnabled != nil && *in.ExpectedEnabled != ptr.Enabled) {
+		return ErrRevisionConflict
+	}
+	return nil
+}
+
+// updateModelEnabledAndAudit 在同一事务里更新启停状态并写入助手审计。
+func updateModelEnabledAndAudit(tx *gorm.DB, in SaveModelInput, ptr *model.AIModel) error {
+	if in.Enabled != nil {
+		if err := tx.Model(ptr).Update("enabled", *in.Enabled).Error; err != nil {
+			return err
+		}
+	}
+	if in.Audit != nil {
+		return tx.Create(in.Audit).Error
+	}
+	return nil
+}
+
+// writeModelRevision 原地覆盖已发布的模型正文，首次保存时插入唯一配置行并回填指针。
+func writeModelRevision(tx *gorm.DB, in SaveModelInput, ptr *model.AIModel) (*model.AIConfigRevision, error) {
+	if ptr.PublishedRevisionID != nil {
+		var cur model.AIConfigRevision
+		if err := tx.First(&cur, *ptr.PublishedRevisionID).Error; err == nil {
+			cur.BodyJSON, cur.CreatedBy, cur.Note = model.JSONText(in.Body), in.CreatedBy, in.Note
+			if err := tx.Model(&cur).Select("body_json", "created_by", "note").Updates(&cur).Error; err != nil {
+				return nil, err
+			}
+			return &cur, nil
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+	n := &model.AIConfigRevision{
+		Target:     in.Pointer.Target,
+		TargetKey:  in.Pointer.Key,
+		RevisionNo: 1,
+		BodyJSON:   model.JSONText(in.Body),
+		Status:     model.RevisionPublished,
+		CreatedBy:  in.CreatedBy,
+		Note:       in.Note,
+	}
+	if err := tx.Create(n).Error; err != nil {
+		return nil, err
+	}
+	if err := tx.Model(&model.AIModel{}).Where("key = ?", in.Pointer.Key).
+		Update("published_revision_id", n.ID).Error; err != nil {
+		return nil, err
+	}
+	return n, nil
 }
 
 // upsertPointer 创建或更新模型指针行；冲突更新会锁住已有行直到事务结束。
@@ -278,17 +312,22 @@ func (r *AIConfigRepository) ListSecrets(ctx context.Context) ([]model.AISecret,
 // 删除后同名 key 可以重新新建，revision_no 从 1 开始（旧 revision 已不在，不会撞 uk_rev_target_no）。
 func (r *AIConfigRepository) DeleteModel(ctx context.Context, key string) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var m model.AIModel
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&m, "key = ?", key).Error; err != nil {
-			return translate(err)
-		}
-		if m.Enabled {
-			return ErrInUse
-		}
-		if err := tx.Where("target = ? AND target_key = ?", model.ConfigTargetModel, key).
-			Delete(&model.AIConfigRevision{}).Error; err != nil {
-			return err
-		}
-		return tx.Where("key = ?", key).Delete(&model.AIModel{}).Error
+		return deleteModelTx(tx, key)
 	})
+}
+
+// deleteModelTx 在调用方已开启的事务里硬删除未启用模型：锁住指针行并复查启停，再删配置行与指针行。
+func deleteModelTx(tx *gorm.DB, key string) error {
+	var m model.AIModel
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&m, "key = ?", key).Error; err != nil {
+		return translate(err)
+	}
+	if m.Enabled {
+		return ErrInUse
+	}
+	if err := tx.Where("target = ? AND target_key = ?", model.ConfigTargetModel, key).
+		Delete(&model.AIConfigRevision{}).Error; err != nil {
+		return err
+	}
+	return tx.Where("key = ?", key).Delete(&model.AIModel{}).Error
 }

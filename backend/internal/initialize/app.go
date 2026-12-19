@@ -352,6 +352,10 @@ func NewApp(cfg *config.Config) (*App, error) {
 	// 插件与渠道管理同助手共用服务；审批写入复用原有预检、校验与版本分配。
 	aiPluginSvc := service.NewAIPluginService(aiPluginRepo, aiCfgSvc, aiChannelRepo, plugin.NewPrechecker(runnerClient), aiCfgSvc)
 	aiChannelSvc := service.NewAIChannelService(aiChannelRepo, aiCfgSvc, aiCfgSvc, executor, aiChannelRepo, aiCfgSvc)
+	aiCfgSvc.SetVideoCatalogProvider(aiChannelSvc)
+	aiCfgSvc.SetImageCatalogProvider(aiChannelSvc)
+	aiCfgSvc.SetCatalogSyncStore(repository.NewAICatalogSyncRepository(db))
+	aiCfgSvc.SetAuditWriter(aiChannelRepo)
 	aiChannelSvc.RestrictHosts(hualong.ChannelHosts()) // 华龙部署限定：渠道地址只能是自己的网关
 	// 方舟虚拟人像库：真人库和生成时的审核状态查询共用一个客户端；解析器比渠道服务先建，这里补上备案目标
 	arkAssets := arkasset.New(arkasset.Options{})
