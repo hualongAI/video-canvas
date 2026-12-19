@@ -205,12 +205,18 @@ export function ComposerRefs({
 
   /**
    * 还没选到模型时只留「参考图」一格：四种槽位一起堆着，用户只会猜哪个能用。
-   * 选到模型后按能力决定显示哪几格、哪几格置灰。
+   * 图片生成只用得到参考图，首帧、尾帧、参考音频、参考视频四格不画（画出来也只能置灰）。
+   * 选到视频模型后按能力决定显示哪几格、哪几格置灰。
    */
-  const visible = caps === undefined ? slots.filter((slot) => slot.key === "image") : slots;
+  const visible =
+    caps === undefined || !isVideo ? slots.filter((slot) => slot.key === "image") : slots;
 
   return (
-    <div data-slot="composer-refs" className="flex flex-wrap items-start gap-x-4 gap-y-3">
+    <div
+      data-slot="composer-refs"
+      className="flex flex-wrap items-start gap-x-3 gap-y-2 px-3.5 pb-3.5"
+      aria-label="参考素材"
+    >
       {visible.map((slot) => {
         const labelId = `${base}-${slot.key}-label`;
         const reasonId = `${base}-${slot.key}-reason`;
@@ -249,18 +255,26 @@ export function ComposerRefs({
               )}
             </div>
             <div className="grid gap-0.5">
-              <span id={labelId} className="text-xs font-medium">
+              <span
+                id={labelId}
+                title={slot.hint ?? undefined}
+                className="text-muted-foreground text-xs leading-4"
+              >
                 {slot.label}
               </span>
-              <span
-                id={reasonId}
-                className={cn(
-                  "max-w-36 text-xs leading-4",
-                  slot.reason ? "text-muted-foreground" : "text-muted-foreground/70",
-                )}
-              >
-                {slot.reason ?? slot.hint}
-              </span>
+              {slot.reason ? (
+                <span
+                  id={reasonId}
+                  className="text-muted-foreground/80 max-w-40 text-[11px] leading-4"
+                >
+                  {slot.reason}
+                </span>
+              ) : (
+                /** 没有原因时也让 aria-describedby 有落点：加号按钮只在置灰时才指它，所以这里留一个空的 */
+                <span id={reasonId} className="sr-only">
+                  {slot.hint ?? ""}
+                </span>
+              )}
             </div>
           </div>
         );

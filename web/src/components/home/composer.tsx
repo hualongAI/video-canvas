@@ -40,9 +40,9 @@ const MAX_HEIGHT = 240;
 /** 外部填充输入框后，描边闪一下的时长（毫秒） */
 const FLASH_MS = 600;
 
-/** 工具条按钮的公共样式 */
+/** 底栏里带描边的小按钮（更多参数、引用资产）：和参数胶囊同高同圆角 */
 const BAR_BUTTON =
-  "text-foreground hover:bg-muted focus-visible:ring-ring/50 inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-xs outline-none focus-visible:ring-3 disabled:opacity-60";
+  "border-border bg-card text-foreground hover:bg-muted focus-visible:ring-ring/50 inline-flex h-[42px] items-center gap-1.5 rounded-xl border px-3.5 text-[15px] outline-none focus-visible:ring-3 disabled:opacity-60";
 
 /** 创作模式现在只有图片和视频：音频不再是主模式，音频参考作为槽位出现在视频里 */
 const MODE_TABS = CREATION_MODES.filter(
@@ -85,24 +85,31 @@ function putSecondImage(id: string) {
 }
 
 /**
- * 创作页和对话页共用的输入卡片（简单工作台）：自上而下是素材槽位、输入框、底栏和「更多参数」。
- * - 槽位：参考图（多张）/ 首帧 / 尾帧 / 参考音频，能不能放由模型能力决定，放不了就置灰并写明原因；
- *   尾帧是预留位（等网关支持）。首帧只看图生视频：选中后把这张图放到图片队列最前，生成方式切到 i2v。
- * - 底栏：模式（图片 / 视频）、模型（必选，不自动）、最常用的参数 chip（比例 / 时长 / 分辨率 / 数量）、
- *   「更多参数」（生成方式 + 其余参数）、Key 状态、预估积分、发送。
+ * 工作台和对话页共用的输入台（设计稿 docs/design/工作台首页）：自上而下是顶行、提示词框、底栏和「更多参数」。
+ * - 顶行：模式分段（图片 / 视频）、模型（必选，不自动）。
+ * - 提示词框：输入框，下面一排直接摆出来的素材槽位——参考图（多张）/ 首帧 / 尾帧 / 参考音频 / 参考视频，
+ *   不藏进「+」菜单；能不能放由模型能力决定，放不了就置灰并在槽位下写明原因。
+ *   首帧只看图生视频：选中后把这张图放到图片队列最前，生成方式切到 i2v。
+ * - 底栏：最常用的参数胶囊（比例 / 时长 / 分辨率 / 数量）、「更多参数」（生成方式 + 其余参数）、Key 状态、预估积分、生成。
  * - 参数全部按 capabilities.params 里 open 为真、visible_when 命中的字段渲染，没开放的不出现。
  * 模式、模型、参数、草稿和参考素材都在 useComposerStore 里，两个页面各渲一份也不会丢。
  * 发送一次提交一条生成记录（见 hooks/use-conversation-submit.ts）：
  * 余额不足、参考素材没传完、提示词不合法时禁用并写明原因。
  * 引用资产（@）要等素材列表接口，先禁用；Agent 只在画布里，这里没有。
- * @param placement page 是创作页里的大卡片；dock 是对话页贴在底部的那一份，菜单向上弹、输入框矮一点
+ * @param placement page 是工作台里的大输入台；dock 是对话页贴在底部的那一份，输入框矮一点
+ * @param docked 输入台是否停靠在视口底部（工作台）：菜单一律向上弹，免得被视口裁掉
+ * @param stay 提交后留在当前页看作品墙上的进度（工作台）；对话页提交后本来就在对话里，不需要
  * @param target 记录提交到哪里：首页是 new（新建一段对话），对话页是当前对话
  */
 export function Composer({
   placement = "page",
+  docked = false,
+  stay = false,
   target = "new",
 }: {
   placement?: "page" | "dock";
+  docked?: boolean;
+  stay?: boolean;
   target?: SubmitTarget;
 }) {
   const mode = useComposerStore((state) => state.mode);
@@ -130,7 +137,7 @@ export function Composer({
   );
   const plan = useMemo(() => composerParamPlan(model, params, refs), [model, params, refs]);
   const refTools = useComposerRefs(model);
-  const { submit } = useConversationSubmit(target);
+  const { submit } = useConversationSubmit(target, { navigate: !stay });
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [flash, setFlash] = useState(false);
@@ -267,35 +274,43 @@ export function Composer({
     refTools.addFiles(files);
   };
 
-  const menuSide = placement === "dock" ? "top" : "bottom";
+  const menuSide = docked || placement === "dock" ? "top" : "bottom";
 
   return (
     <form
       data-slot="composer"
       data-placement={placement}
+      data-docked={docked || undefined}
       autoComplete="off"
       onSubmit={handleSubmit}
       onDragOver={(event) => event.dataTransfer.types.includes("Files") && event.preventDefault()}
       onDrop={handleDrop}
       className={cn(
-        "group/composer bg-card border-border relative grid gap-3 rounded-xl border p-3 shadow-[0_1px_2px_oklch(0_0_0/0.04),0_18px_40px_-28px_oklch(0_0_0/0.35)] transition-[border-color,box-shadow] duration-180 md:p-3.5",
-        "focus-within:border-foreground/25",
+        "group/composer bg-card border-border relative grid gap-3 rounded-[18px] border p-4 shadow-[0_1px_2px_oklch(0_0_0/0.04),0_18px_48px_-20px_oklch(0_0_0/0.28)] transition-[border-color,box-shadow] duration-180",
+        placement === "dock" && "gap-2.5 rounded-2xl p-3",
         flash && "ring-primary/25 ring-4",
       )}
     >
-      {/* 顶行：模式与模型决定「能生成什么」，放在输入框上面；
-          参数、参考、Key 决定「怎么生成」，留在下面一行 */}
-      <div className="flex flex-wrap items-center gap-1">
+      {/* 顶行：模式与模型决定「能生成什么」；参数、素材、Key 决定「怎么生成」，留在下面 */}
+      <div className="flex flex-wrap items-center gap-2">
         <Segmented
+          variant="soft"
           options={MODE_TABS.map((item) => ({
             value: item.id,
-            label: <span title={item.desc}>{MODE_SHORT[item.id]}</span>,
+            label: (
+              <span title={item.desc} className="inline-flex items-center gap-1.5">
+                <item.icon aria-hidden />
+                {MODE_SHORT[item.id]}
+              </span>
+            ),
             ariaLabel: item.label,
           }))}
           value={usage}
           onChange={setMode}
           label="创作模式"
         />
+
+        <span aria-hidden className="bg-border h-5 w-px shrink-0 max-sm:hidden" />
 
         <ModelMenu
           models={models}
@@ -308,7 +323,8 @@ export function Composer({
         />
       </div>
 
-      <div className="relative min-w-0">
+      {/* 提示词框：输入框 + 直接摆出来的素材槽位；聚焦时描边换主色 */}
+      <div className="border-border focus-within:border-primary/40 focus-within:ring-primary/10 relative min-w-0 rounded-xl border transition-[border-color,box-shadow] duration-150 focus-within:ring-3">
         <textarea
           ref={textareaRef}
           value={text}
@@ -320,34 +336,35 @@ export function Composer({
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
           className={cn(
-            "block w-full resize-none bg-transparent text-[15px] leading-[1.65] outline-none",
-            placement === "dock" ? "min-h-14" : "min-h-21",
+            "block w-full resize-none bg-transparent px-3.5 pt-3.5 pb-1 text-base leading-[1.5] outline-none",
+            placement === "dock" ? "min-h-14" : "min-h-[108px]",
           )}
         />
         {text.length === 0 && (
           <div
             aria-hidden
-            className="text-muted-foreground pointer-events-none absolute inset-x-0 top-0 text-[15px] leading-[1.65]"
+            className="text-muted-foreground pointer-events-none absolute inset-x-0 top-0 px-3.5 pt-3.5 text-base leading-[1.5]"
           >
             {composerPlaceholder(mode)}
           </div>
         )}
+
+        <ComposerRefs
+          mode={usage}
+          refs={refs}
+          caps={model?.capabilities}
+          status={status}
+          op={plan.op}
+          onFiles={refTools.addFiles}
+          onFirstFrame={handleFirstFrame}
+          onLastFrame={handleLastFrame}
+          onRetry={refTools.retry}
+          onRemove={refTools.remove}
+        />
       </div>
 
-      <ComposerRefs
-        mode={usage}
-        refs={refs}
-        caps={model?.capabilities}
-        status={status}
-        op={plan.op}
-        onFiles={refTools.addFiles}
-        onFirstFrame={handleFirstFrame}
-        onLastFrame={handleLastFrame}
-        onRetry={refTools.retry}
-        onRemove={refTools.remove}
-      />
-
-      <div className="flex flex-wrap items-center gap-1">
+      {/* 底栏：常用参数胶囊、更多参数；右边是 Key 状态、预估积分和生成 */}
+      <div className="flex flex-wrap items-center gap-2.5">
         <ParamChips
           caps={model?.capabilities}
           chips={plan.chips}
@@ -364,12 +381,15 @@ export function Composer({
             aria-controls={moreId}
             aria-label={moreOpen ? "收起更多参数" : "展开更多参数"}
             onClick={() => setMoreOpen((open) => !open)}
-            className={cn(BAR_BUTTON, "text-muted-foreground hover:text-foreground")}
+            className={cn(BAR_BUTTON, "text-foreground")}
           >
-            <SlidersHorizontal className="size-4" aria-hidden />
+            <SlidersHorizontal className="text-muted-foreground size-4" aria-hidden />
             <span>更多参数</span>
             <ChevronDown
-              className={cn("size-3.5 transition-transform duration-150", moreOpen && "rotate-180")}
+              className={cn(
+                "text-muted-foreground size-3.5 transition-transform duration-150",
+                moreOpen && "rotate-180",
+              )}
               aria-hidden
             />
           </button>
@@ -380,9 +400,9 @@ export function Composer({
             type="button"
             disabled
             aria-label="引用资产，即将上线"
-            className={cn(BAR_BUTTON, "w-8 justify-center px-0")}
+            className={cn(BAR_BUTTON, "w-[42px] justify-center px-0")}
           >
-            <AtSign className="size-4" />
+            <AtSign className="text-muted-foreground size-4" />
           </button>
         </SoonTip>
 
@@ -392,7 +412,7 @@ export function Composer({
           <span
             title={`预估积分，以实际扣费为准${available === null ? "" : `；可用 ${available}`}`}
             className={cn(
-              "mr-1 inline-flex items-center gap-1 text-xs tabular-nums",
+              "mr-1 inline-flex items-center gap-1 text-[13px] tabular-nums",
               state.tone === "bad" && state.hint?.startsWith("余额")
                 ? "text-destructive font-medium"
                 : "text-muted-foreground",
@@ -406,9 +426,9 @@ export function Composer({
           type="submit"
           whileTap={TAP}
           disabled={!state.canSend}
-          aria-label="开始创作"
-          title={state.hint ?? "开始创作（Enter，Shift+Enter 换行）"}
-          className="bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:ring-ring/50 disabled:bg-muted disabled:text-muted-foreground inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-sm font-medium outline-none transition-colors duration-120 focus-visible:ring-3 disabled:opacity-100"
+          aria-label="生成"
+          title={state.hint ?? "生成（Enter，Shift+Enter 换行）"}
+          className="bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:ring-ring/50 disabled:bg-muted disabled:text-muted-foreground inline-flex h-[46px] shrink-0 items-center gap-2 rounded-xl px-5 text-[15px] font-semibold outline-none transition-colors duration-120 focus-visible:ring-3 disabled:opacity-100 max-sm:h-[42px] max-sm:w-full max-sm:justify-center"
         >
           {sending ? (
             <>
@@ -418,7 +438,7 @@ export function Composer({
           ) : (
             <>
               <span>生成</span>
-              <ArrowUp className="size-4" />
+              <ArrowUp className="size-4.5" strokeWidth={2.2} />
             </>
           )}
         </motion.button>
@@ -428,7 +448,7 @@ export function Composer({
         <div
           id={moreId}
           data-slot="composer-more-params"
-          className="border-border bg-muted/30 grid gap-3 rounded-xl border p-3"
+          className="border-border bg-muted/30 grid gap-3 rounded-xl border p-3.5"
           /** 参数控件里的 Enter 不该把整张卡片提交出去（提示词框有自己的 Enter 处理） */
           onKeyDown={(event) => {
             if (event.key === "Enter" && !(event.target instanceof HTMLTextAreaElement))

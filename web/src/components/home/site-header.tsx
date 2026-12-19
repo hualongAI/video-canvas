@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useLocation } from "react-router";
 
 import { ChromePill, ChromeSeparator } from "@/components/canvas/chrome/chrome";
 import { KeyChip } from "@/components/credentials/key-chip";
@@ -13,8 +14,9 @@ import { useBillingStore } from "@/store/billing";
 
 /**
  * 首页与所有画布页的顶栏：吸顶、半透明，滚动后多一条底边。
- * 左边是侧栏开关（桌面端收起 / 展开，窄屏打开抽屉，和后台顶栏一致），
- * 右边是一颗半透明胶囊：Key | 主题切换 | 积分；账号相关的都在侧栏底部的账号菜单里。
+ * 左边是侧栏开关（桌面端收起 / 展开，窄屏打开抽屉，和后台顶栏一致）；
+ * 工作台（首页）的「工作台」标题也放在这里、和右边的胶囊同一行（设计稿 docs/design/工作台首页），窄屏放不下，改由页面自己画。
+ * 右边是一颗半透明胶囊：Key | 主题切换 | 余额 / 充值；账号相关的都在侧栏底部的账号菜单里。
  * Key 放在最左：它是「这次生成花谁的钱」，比主题和余额更应该先被看到；
  * 只有开了华龙计费才出现（没开时这颗按钮没有意义，KeyChip 自己也返回 null）。
  * 正中留一个挂载点（SITE_HEADER_CENTER_ID），给各页面放收起后的工具条。
@@ -24,6 +26,7 @@ import { useBillingStore } from "@/store/billing";
 export function SiteHeader() {
   const [scrolled, setScrolled] = useState(false);
   const announcements = useAnnouncements();
+  const isHome = useLocation().pathname === "/";
   const billingEnabled = useBillingStore((state) => state.hualongBillingEnabled);
 
   useEffect(() => {
@@ -42,6 +45,11 @@ export function SiteHeader() {
       )}
     >
       <SidebarTrigger className="size-8 rounded-full" />
+      {isHome && (
+        <h1 className="font-display hidden truncate text-[28px] leading-none font-bold tracking-tight md:ml-1 md:block">
+          工作台
+        </h1>
+      )}
       <div
         id={SITE_HEADER_CENTER_ID}
         className="absolute top-1/2 left-1/2 flex -translate-x-1/2 -translate-y-1/2 justify-center"

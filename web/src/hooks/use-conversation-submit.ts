@@ -21,11 +21,16 @@ export type SubmitArgs = {
 /**
  * 输入卡片的发送：提交一条生成记录（见 store/conversation-records.ts 的 submit），
  * 成功后清空草稿并跳到记录所在的对话；请求失败时草稿原样保留，用户可以直接再发。
+ * 工作台传 navigate: false：提交后留在原地看作品墙上的进度，新对话还没有记录缓存，先拉一次。
  * 发送期间输入卡片只读（composer.sending），避免重复提交。
  * @param target 提交到哪里：首页是 new（新建一段对话），对话页是当前对话
+ * @param options.navigate 成功后要不要跳到对话页，默认跳；工作台留在原地
  * @returns submit：发送；返回是否发送成功
  */
-export function useConversationSubmit(target: SubmitTarget) {
+export function useConversationSubmit(
+  target: SubmitTarget,
+  { navigate: navigateAfter = true }: { navigate?: boolean } = {},
+) {
   const navigate = useNavigate();
   const { pathname } = useLocation();
 
@@ -44,7 +49,11 @@ export function useConversationSubmit(target: SubmitTarget) {
         });
         useComposerStore.getState().clearDraft();
         const next = `/conversations/${result.conversationId}`;
-        if (pathname !== next) navigate(next);
+        if (navigateAfter) {
+          if (pathname !== next) navigate(next);
+        } else if (pathname !== next) {
+          void useConversationRecordsStore.getState().load(result.conversationId);
+        }
         return true;
       } catch {
         // 提示由请求层统一弹；草稿保留
@@ -53,7 +62,7 @@ export function useConversationSubmit(target: SubmitTarget) {
         useComposerStore.getState().setSending(false);
       }
     },
-    [navigate, pathname, target],
+    [navigate, navigateAfter, pathname, target],
   );
 
   return { submit };

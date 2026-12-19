@@ -132,7 +132,7 @@ describe("useRecentRecords", () => {
     await mounted.unmount();
   });
 
-  test("选中最近对话并加载它的记录，记录按最新在前返回", async () => {
+  test("聚合最近几段对话的记录并按最新在前返回；conversationId 仍是最最近那段", async () => {
     useConversationsStore.setState({
       items: [
         conversation("older", "2026-12-01T08:00:00Z"),
@@ -142,16 +142,35 @@ describe("useRecentRecords", () => {
     useConversationRecordsStore.setState({
       byId: {
         latest: entry([record("r1", "latest"), record("r2", "latest"), record("r3", "latest")]),
-        older: entry([record("old", "older")]),
+        older: entry([{ ...record("old", "older"), createdAt: "2026-11-30T00:00:00Z" }]),
       },
     });
 
     const { current, mounted } = await renderProbe();
 
-    expect(recordLoads).toEqual(["latest"]);
+    expect(recordLoads).toEqual(["latest", "older"]);
     expect(current.value?.conversationId).toBe("latest");
-    expect(current.value?.records.map((item) => item.id)).toEqual(["r3", "r2", "r1"]);
+    expect(current.value?.records.map((item) => item.id)).toEqual(["r3", "r2", "r1", "old"]);
     expect(current.value?.status).toBe("ready");
+
+    await mounted.unmount();
+  });
+
+  test("没有记录的对话不加载", async () => {
+    useConversationsStore.setState({
+      items: [
+        conversation("empty", null),
+        { ...conversation("few", "2026-12-01T10:00:00Z"), recordCount: 0 },
+        conversation("c1", "2026-12-01T09:00:00Z"),
+      ],
+    });
+    useConversationRecordsStore.setState({ byId: {} });
+
+    const { current, mounted } = await renderProbe();
+
+    expect(recordLoads).toEqual(["c1"]);
+    expect(current.value?.conversationId).toBe("few");
+    expect(current.value?.status).toBe("loading");
 
     await mounted.unmount();
   });

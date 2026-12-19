@@ -16,9 +16,9 @@ import { cn } from "@/lib/utils";
 import { useBillingStore } from "@/store/billing";
 import { priceLabel } from "@/utils/pricing/quote";
 
-/** 工具条按钮的公共样式 */
+/** 模型按钮：输入台顶行里和模式分段并排，和分段控件同高（40px），字比工具条大一档 */
 const BAR_BUTTON =
-  "text-foreground hover:bg-muted focus-visible:ring-ring/50 inline-flex h-8 max-w-48 items-center gap-1.5 rounded-[10px] px-2.5 text-[13px] outline-none focus-visible:ring-3 disabled:opacity-60";
+  "text-foreground hover:bg-muted focus-visible:ring-ring/50 inline-flex h-10 max-w-60 items-center gap-2 rounded-xl px-2.5 text-[15px] font-medium outline-none focus-visible:ring-3 disabled:opacity-60";
 
 /**
  * 输入卡片里的模型选择：按钮直接显示当前模型名（没有「自动」，用户必须清楚自己在用哪个模型），
@@ -81,11 +81,11 @@ export function ModelMenu({
             vendor={value.vendor}
             name={value.label}
             seed={value.key}
-            className="size-5 rounded-md text-[10px]"
+            className="size-6 rounded-md text-[11px]"
           />
         )}
         <span className="truncate max-md:hidden">{label}</span>
-        <ChevronDown className="size-3.5 shrink-0 transition-transform duration-120 group-data-popup-open/model:rotate-180" />
+        <ChevronDown className="text-muted-foreground size-4 shrink-0 transition-transform duration-120 group-data-popup-open/model:rotate-180" />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         side={side}

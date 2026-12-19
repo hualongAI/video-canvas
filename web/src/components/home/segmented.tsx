@@ -25,8 +25,9 @@ export type SegmentedOption<T extends string> = {
  * track 有一条灰色轨道，选中项是浮起的白块（资产页的范围切换）；
  * pill 是大号胶囊，选中块反色并带一抹琥珀光（创作页的「生成 / 画布」）；
  * chrome 是半透明胶囊轨道，选中块是浅底加细描边（coding-standards 6.1，短剧创作卡的「上传 / 粘贴」）。
+ * soft 是灰底胶囊轨道，选中块是主色的淡底、字用主色（工作台输入台底部的「图片 / 视频」，设计稿 docs/design/工作台首页）。
  */
-export type SegmentedVariant = "flat" | "track" | "pill" | "chrome";
+export type SegmentedVariant = "flat" | "track" | "pill" | "chrome" | "soft";
 
 /** 各外观的外框、按钮、选中态和滑块样式 */
 const VARIANT = {
@@ -54,6 +55,12 @@ const VARIANT = {
     button: "h-8.5! rounded-full px-4 text-[13.5px]",
     selected: "text-foreground font-medium",
     thumb: "bg-background ring-chrome-border rounded-full shadow-sm ring-1 dark:bg-white/10",
+  },
+  soft: {
+    root: "bg-muted gap-0 rounded-full p-1",
+    button: "h-9! rounded-full px-4 text-[15px]",
+    selected: "text-primary font-medium hover:text-primary",
+    thumb: "bg-primary/10 rounded-full",
   },
 } as const;
 

@@ -139,7 +139,8 @@ function ProGroupHeading({ id }: { id: string }) {
 /**
  * 首页、资产、画布列表和各个工作室共用的左侧侧栏（设计稿 docs/品牌包装/登录与首页改版原型）：
  * 华龙 Logo、一级导航（工作台 / 作品）、「专业工具」一组（无限画布 / 短剧工作室 / 营销工作室）、
- * 「最近画布」「对话」两组最近记录，底部是账号菜单（个人中心、管理后台入口只给已确认的管理员、退出登录）。
+ * 「最近画布」「对话」两组最近记录，底部是账号菜单（个人中心、管理后台入口只给已确认的管理员、退出登录）；
+ * 计费 Key 卡不在这里重复画，工作台顶栏的胶囊已经带着 Key、余额和充值。
  * 专业工具是另一套工作流，不是一级页面：无限画布第一次进之前说明一次，之后直达。
  * 列表都是真实数据，画布来自最近画布，对话来自 store/conversations。
  * 侧栏是底层，内容区是浮在上面的一张圆角页面（inset 变体）。
@@ -240,7 +241,7 @@ export function AppSidebar() {
         </SidebarContent>
 
         <SidebarFooter className="px-2 pb-3 group-data-[collapsible=icon]:px-1">
-          <SidebarAccount>
+          <SidebarAccount showKeyCard={false}>
             {isAdmin && (
               <DropdownMenuItem onClick={() => navigate("/admin/ai")}>
                 <ShieldCheck />

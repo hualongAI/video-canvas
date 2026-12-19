@@ -14,11 +14,19 @@ import { avatarInitial, displayName } from "@/utils/profile/profile-rules";
  * 侧栏底部的账号菜单，首页侧栏和后台侧栏共用，保证两边的头像、名称、菜单项一致：
  * 头像和名称读当前用户资料（资料没拉到时用令牌里的用户名兜底），菜单里固定有「个人中心」和「连镜 CLI」。
  * 「连镜 CLI」打开 CLI 弹窗；弹窗挂在下拉菜单外面，菜单收起时不会把它一起卸掉。
- * 菜单上方是计费 Key 卡：这一页在花哪把 Key、还剩多少钱，不点开也能看见；
+ * 菜单上方默认是计费 Key 卡：这一页在花哪把 Key、还剩多少钱，不点开也能看见；
  * 侧栏收起成图标栏时它自己隐藏，顶栏胶囊仍在。
+ * 首页侧栏不再放这张卡（showKeyCard={false}）：工作台顶栏的胶囊已经有 Key、余额和充值，同一屏只出现一次。
  * @param children 「个人中心」下面的额外菜单项，比如首页的「管理后台」；「连镜 CLI」排在它们后面
+ * @param showKeyCard 菜单上方要不要画计费 Key 卡，默认画；首页传 false
  */
-export function SidebarAccount({ children }: { children?: ReactNode }) {
+export function SidebarAccount({
+  children,
+  showKeyCard = true,
+}: {
+  children?: ReactNode;
+  showKeyCard?: boolean;
+}) {
   const navigate = useNavigate();
   /** 管理员标记读登录时存在本机的角色，原因见首页侧栏：刷新后 store/admin 会回到未加载 */
   const isAdmin = useCanEnterAdmin();
@@ -30,7 +38,7 @@ export function SidebarAccount({ children }: { children?: ReactNode }) {
 
   return (
     <>
-      <SidebarKeyCard />
+      {showKeyCard && <SidebarKeyCard />}
       <NavUser
         name={name ?? "我的账户"}
         description={isAdmin ? "管理员" : me?.nickname ? `@${me.username}` : undefined}

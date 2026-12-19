@@ -39,7 +39,11 @@ type ComposerState = {
   removeRef: (id: string) => void;
   /** 标记是否正在发送 */
   setSending: (sending: boolean) => void;
-  /** 发送成功后清空草稿和参考图；模式、模型、参数保留，方便接着做同一类 */
+  /**
+   * 发送成功后清空草稿和参考图；模式、模型、参数保留，方便接着做同一类。
+   * 生成方式（op）例外：它是跟着参考素材自动切的（全能参考、图生视频），素材清空后再留着，
+   * 下一条没有素材的生成会被「全能参考至少需要 1 个参考素材」拦住，所以一并回到自动。
+   */
   clearDraft: () => void;
   /** 「重新编辑」：整体换成记录里的内容并触发聚焦 */
   restore: (next: {
@@ -96,7 +100,17 @@ export const useComposerStore = create<ComposerState>((set) => ({
     })),
   removeRef: (id) => set((state) => ({ refs: state.refs.filter((ref) => ref.id !== id) })),
   setSending: (sending) => set({ sending }),
-  clearDraft: () => set({ text: "", refs: [] }),
+  clearDraft: () =>
+    set((state) => ({
+      text: "",
+      refs: [],
+      paramsByModel: Object.fromEntries(
+        Object.entries(state.paramsByModel).map(([modelKey, params]) => {
+          const { op: _dropped, ...rest } = params;
+          return [modelKey, rest];
+        }),
+      ),
+    })),
   restore: (next) =>
     set((state) => ({
       mode: next.mode,
