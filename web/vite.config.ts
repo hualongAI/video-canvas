@@ -20,6 +20,8 @@ export default defineConfig({
     },
   },
   resolve: {
+    // 多包管理器安装时可能出现 React 的嵌套副本，导致 hooks dispatcher 不一致并白屏。
+    dedupe: ["react", "react-dom"],
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),
     },

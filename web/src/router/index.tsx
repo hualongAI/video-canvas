@@ -87,6 +87,8 @@ function RequireAuth() {
 
   if (!loggedIn) {
     const next = `${location.pathname}${location.search}${location.hash}`;
+    // 首页直接显示登录页，深链接仍保留登录后的返回地址。
+    if (next === "/") return <Login />;
     return <Navigate to={`/login?next=${encodeURIComponent(next)}`} replace />;
   }
 
