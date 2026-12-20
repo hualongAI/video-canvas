@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import {
   Image as ImageIcon,
   KeyRound,
@@ -15,6 +16,8 @@ import type {
   HualongCredentialsView,
 } from "@/api/credentials/type";
 import { bindHualong } from "@/api/me";
+import { saveComposerAuthDraft } from "@/utils/auth/composer-draft";
+import { saveCurrentHualongReturnPath } from "@/utils/auth/hualong-return-path";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -118,6 +121,11 @@ export function HualongCredentialsPanel({
 
   const authorize = async (usage: CredentialUsage) => {
     if (busyUsage) return;
+    if (!saveComposerAuthDraft()) {
+      toast.warning("请等待参考素材上传完成，或移除上传失败的素材后再设置 Key");
+      return;
+    }
+    saveCurrentHualongReturnPath();
     setBusyUsage(usage);
     try {
       const { authorize_url: url } = await bindHualong(usage);
@@ -207,7 +215,7 @@ export function HualongCredentialsPanel({
           <h3 className="text-sm font-medium">已保存的 Key</h3>
         </div>
         {credentials.length === 0 ? (
-          <p className="text-muted-foreground mt-3 text-sm">尚未保存 Key，可以稍后配置。</p>
+          <p className="text-muted-foreground mt-3 text-sm">尚未保存 Key，可以稍后设置。</p>
         ) : (
           <div className="mt-3 grid gap-2">
             {credentials.map((credential) => (
@@ -327,7 +335,7 @@ function UsageCredentialCard({
           </SelectContent>
         </Select>
       ) : (
-        <p className="text-muted-foreground text-sm">尚未配置</p>
+        <p className="text-muted-foreground text-sm">尚未设置</p>
       )}
 
       {current && (

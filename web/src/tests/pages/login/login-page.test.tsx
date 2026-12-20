@@ -16,6 +16,7 @@ import type {
 
 import { mapAuthConfig, type AuthConfig } from "@/api/auth";
 import type { Login as LoginType } from "@/pages/login";
+import { HUALONG_RETURN_PATH_STORAGE_KEY } from "@/utils/auth/hualong-return-path";
 import { installDom, type DomEnv } from "@/tests/helpers/dom";
 import service from "@/utils/requests/service";
 
@@ -41,6 +42,7 @@ let get: ReturnType<typeof spyOn>;
 
 beforeEach(() => {
   dom.win.localStorage.clear();
+  dom.win.sessionStorage.clear();
   get = spyOn(service, "get").mockImplementation((async (url: string) => {
     if (url === "/auth/config") return authConfig;
     if (url === "/showcase") {
@@ -62,9 +64,9 @@ beforeEach(() => {
 
 afterEach(() => get.mockRestore());
 
-const mountLogin = async () => {
+const mountLogin = async (path = "/login") => {
   const mounted = await dom.mount(
-    <MemoryRouter initialEntries={["/login"]}>
+    <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/login" element={<Login />} />
       </Routes>
@@ -171,7 +173,7 @@ describe("登录页本地登录开关", () => {
     await mounted.unmount();
   });
 
-  test("普通登录默认先配置已上架的图片 Key，而不是视频 Key", async () => {
+  test("普通登录使用视频用途并保存登录后的返回地址", async () => {
     authConfig = {
       register_enabled: true,
       email_verify_required: true,
@@ -180,14 +182,17 @@ describe("登录页本地登录开关", () => {
       hualong_site_url: "https://hualong.example",
       local_login_enabled: false,
     };
-    const mounted = await mountLogin();
+    const mounted = await mountLogin("/login?next=%2Fconversations%2F42%3Ftab%3Dvideo");
     const assign = spyOn(dom.win.location, "assign").mockImplementation(() => undefined);
 
     await dom.click(buttonWithText(mounted.container, "使用华龙账号登录"));
     await dom.flush();
 
-    expect(get).toHaveBeenCalledWith("/auth/hualong/start", { usage: "image" });
+    expect(get).toHaveBeenCalledWith("/auth/hualong/start", { usage: "video" });
     expect(assign).toHaveBeenCalledWith("http://localhost/login/hualong");
+    expect(dom.win.sessionStorage.getItem(HUALONG_RETURN_PATH_STORAGE_KEY)).toBe(
+      "/conversations/42?tab=video",
+    );
     assign.mockRestore();
     await mounted.unmount();
   });

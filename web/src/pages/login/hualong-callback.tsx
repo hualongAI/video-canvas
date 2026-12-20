@@ -26,6 +26,7 @@ import { useMeStore } from "@/store/me";
 import { useModelsStore } from "@/store/models";
 import { ApiError } from "@/utils/requests/request";
 import { getToken, setToken } from "@/utils/storage/token";
+import { consumeHualongReturnPath } from "@/utils/auth/hualong-return-path";
 
 const USAGE_LABELS: Record<CredentialUsage, string> = {
   image: "图片",
@@ -69,14 +70,30 @@ async function refreshSelectionState(usage: CredentialUsage, deps: RefreshSelect
 }
 
 /**
+ * 普通登录跳过 Key 后只要求用户资料刷新成功。
+ * 凭据和模型清单属于后续创作准备，失败不能把已经完成的身份登录打回登录页。
+ * @param deps 刷新操作
+ * @returns true 表示当前用户资料刷新失败
+ */
+async function refreshSkippedSelectionState(
+  deps: Pick<FinishSelectionDependencies, "refreshMe" | "refreshCredentials">,
+) {
+  const [me] = await Promise.allSettled([deps.refreshMe()]);
+  void deps.refreshCredentials();
+  return me.status !== "fulfilled" || me.value !== true;
+}
+
+/**
  * 仅重试完成选择后的本地刷新，不再次调用 provision/complete。
  * @param usage 本次授权的创作用途
  * @param overrides 测试时替换的刷新操作
+ * @param skip 是否为跳过 Key 的普通登录
  * @returns true 表示当前用户和模型缓存都已刷新成功
  */
 export async function refreshCompletedHualongSelection(
   usage: CredentialUsage = "video",
   overrides: Partial<RefreshSelectionDependencies> = {},
+  skip = false,
 ) {
   const deps: RefreshSelectionDependencies = {
     refreshMe: () => useMeStore.getState().fetchMe(true),
@@ -84,7 +101,7 @@ export async function refreshCompletedHualongSelection(
     refreshModels: (nextUsage) => useModelsStore.getState().reloadUsage(nextUsage),
     ...overrides,
   };
-  return !(await refreshSelectionState(usage, deps));
+  return !(await (skip ? refreshSkippedSelectionState(deps) : refreshSelectionState(usage, deps)));
 }
 
 /**
@@ -93,7 +110,7 @@ export async function refreshCompletedHualongSelection(
  * 已过期时始终覆盖为 completion 返回的新 token。
  * @param choice 用户选择的已有 Key 或自动创建分组
  * @param usage 本次授权的创作用途
- * @param skip 是否先完成登录、稍后再配置 Key
+ * @param skip 是否先完成登录、稍后再设置 Key
  * @param overrides 测试时替换的会话与刷新操作
  * @returns 是否保留旧会话以及后端登录响应
  */
@@ -113,9 +130,11 @@ export async function finishHualongSelection(
     ...overrides,
   };
   const response = await deps.complete(choice, usage, skip);
-  const preserveSession = response.linkMode && deps.hasValidSession();
+  const preserveSession = !skip && response.linkMode && deps.hasValidSession();
   if (!preserveSession) deps.saveSession(response);
-  const refreshFailed = await refreshSelectionState(usage, deps);
+  const refreshFailed = skip
+    ? await refreshSkippedSelectionState(deps)
+    : await refreshSelectionState(usage, deps);
   return { preserveSession, refreshFailed, response };
 }
 
@@ -282,7 +301,7 @@ export function HualongSelectionPanel({
               className="text-on-stage-muted hover:text-foreground focus-visible:ring-on-stage/60 mt-3 w-full rounded-full py-2 text-sm transition-colors outline-none focus-visible:ring-2 disabled:opacity-40"
               onClick={() => void submit(true)}
             >
-              稍后配置
+              稍后设置
             </button>
           )}
         </>
@@ -507,7 +526,7 @@ function EmptySelection({ onRestart }: { onRestart?: () => void }) {
   );
 }
 
-/** 普通登录可以先完成身份登录，等到真正创作时再配置 Key。 */
+/** 普通登录可以先完成身份登录，等到真正创作时再设置 Key。 */
 function SkipSelection({
   submitting,
   onSkip,
@@ -520,14 +539,14 @@ function SkipSelection({
   return (
     <div className="grid justify-items-start gap-4 pt-5">
       <div>
-        <p className="font-medium">暂不配置 Key</p>
+        <p className="font-medium">暂不设置 Key</p>
         <p className="text-on-stage-muted mt-1 text-sm">
-          可以稍后在「设置 → Key 与模型」中配置图片、视频和文字 Key。
+          可以稍后在「设置 → Key 与模型」中设置图片、视频和文字 Key。
         </p>
       </div>
       <Button disabled={submitting} onClick={onSkip}>
         {submitting && <LoaderCircle className="animate-spin" />}
-        稍后配置
+        稍后设置
       </Button>
     </div>
   );
@@ -578,6 +597,10 @@ function SelectionError({ message, onRetry, onRestart }: SelectionErrorProps) {
 }
 
 type CompletionRefreshErrorProps = {
+  /** 完成后的标题 */
+  title: string;
+  /** 刷新失败说明 */
+  description: string;
   /** 重试本地刷新 */
   onRetry: () => void;
   /** 是否正在重试 */
@@ -585,15 +608,18 @@ type CompletionRefreshErrorProps = {
 };
 
 /** 选择已完成但本地资料或模型缓存刷新失败。 */
-function CompletionRefreshError({ onRetry, retrying }: CompletionRefreshErrorProps) {
+function CompletionRefreshError({
+  title,
+  description,
+  onRetry,
+  retrying,
+}: CompletionRefreshErrorProps) {
   return (
     <section className="dark text-foreground w-full rounded-[28px] bg-[oklch(0.17_0_0/0.8)] p-5 ring-1 ring-white/12 backdrop-blur-2xl">
       <div role="alert" className="grid gap-4">
         <div>
-          <p className="font-medium">华龙 Key 已更新</p>
-          <p className="text-on-stage-muted mt-1 text-sm">
-            当前用户资料或模型清单刷新失败，可直接重试刷新。
-          </p>
+          <p className="font-medium">{title}</p>
+          <p className="text-on-stage-muted mt-1 text-sm">{description}</p>
         </div>
         <Button className="justify-self-start" disabled={retrying} onClick={onRetry}>
           {retrying ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
@@ -606,7 +632,7 @@ function CompletionRefreshError({ onRetry, retrying }: CompletionRefreshErrorPro
 
 /**
  * 华龙账号登录回调页（/login/hualong）：
- * 一次性 code 只用于建立短期待选状态，用户确认已有 Key 或自动创建分组后才登录。
+ * 一次性 code 建立短期待选状态；普通登录直接完成身份登录，绑定模式才确认 Key。
  */
 export function HualongCallback() {
   const [params] = useSearchParams();
@@ -617,27 +643,50 @@ export function HualongCallback() {
   const [error, setError] = useState("");
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [completionMode, setCompletionMode] = useState<"skip" | "select" | null>(null);
   /** 由完成响应决定去向，刷新重试也复用，不能把普通登录误送到 Key 设置。 */
   const [completionTarget, setCompletionTarget] = useState("/");
   const [hadSession] = useState(() => !!getToken());
 
   const restart = useCallback(() => {
-    navigate(hadSession ? "/profile?tab=keys" : "/login", { replace: true });
-  }, [hadSession, navigate]);
+    const fallback = selection
+      ? selection.linkMode
+        ? "/profile?tab=keys"
+        : "/login"
+      : hadSession
+        ? "/profile?tab=keys"
+        : "/login";
+    navigate(fallback, { replace: true });
+  }, [hadSession, navigate, selection]);
 
   const load = useCallback(async () => {
     const code = params.get("code") ?? "";
     const state = params.get("state") ?? "";
     setStatus("loading");
     setError("");
+    setRefreshFailed(false);
+    setCompletionMode(null);
     try {
       const next =
         code && state ? await hualongCallback({ code, state }) : await getHualongSelection();
       setSelection(next);
-      setStatus("ready");
       if (code && state) navigate("/login/hualong", { replace: true });
+      if (!next.linkMode) {
+        setCompletionMode("skip");
+        const result = await finishHualongSelection(null, next.usage, true);
+        const target = consumeHualongReturnPath("/");
+        setCompletionTarget(target);
+        if (result.refreshFailed) {
+          setStatus("ready");
+          setRefreshFailed(true);
+          return;
+        }
+        navigate(target, { replace: true });
+        return;
+      }
+      setStatus("ready");
     } catch (reason) {
-      setError(reason instanceof ApiError ? reason.message : "无法读取华龙 Key 选择，请重试。");
+      setError(reason instanceof ApiError ? reason.message : "无法完成华龙登录，请重试。");
       setStatus("error");
     }
   }, [navigate, params]);
@@ -651,8 +700,11 @@ export function HualongCallback() {
   const confirm = async (choice: HualongKeyChoice | null, skip: boolean) => {
     if (!selection) return;
     const result = await finishHualongSelection(choice, selection.usage, skip);
-    const next = result.response.linkMode ? "/profile?tab=keys" : "/";
+    const next = result.response.linkMode
+      ? consumeHualongReturnPath("/profile?tab=keys")
+      : consumeHualongReturnPath("/");
     setCompletionTarget(next);
+    setCompletionMode(skip ? "skip" : "select");
     if (result.refreshFailed) {
       setRefreshFailed(true);
       return;
@@ -663,7 +715,13 @@ export function HualongCallback() {
   const retryRefresh = async () => {
     setRefreshing(true);
     try {
-      if (await refreshCompletedHualongSelection(selection?.usage ?? "video")) {
+      if (
+        await refreshCompletedHualongSelection(
+          selection?.usage ?? "video",
+          {},
+          completionMode === "skip",
+        )
+      ) {
         navigate(completionTarget, { replace: true });
       }
     } finally {
@@ -678,7 +736,16 @@ export function HualongCallback() {
         <SelectionError message={error} onRetry={() => void load()} onRestart={restart} />
       )}
       {refreshFailed && (
-        <CompletionRefreshError onRetry={() => void retryRefresh()} retrying={refreshing} />
+        <CompletionRefreshError
+          title={completionMode === "skip" ? "登录已完成" : "华龙 Key 已更新"}
+          description={
+            completionMode === "skip"
+              ? "当前用户资料刷新失败，可直接重试刷新。"
+              : "当前用户资料或模型清单刷新失败，可直接重试刷新。"
+          }
+          onRetry={() => void retryRefresh()}
+          retrying={refreshing}
+        />
       )}
       {!refreshFailed && status === "ready" && selection && (
         <HualongSelectionPanel selection={selection} onConfirm={confirm} onRestart={restart} />

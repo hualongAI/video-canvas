@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "b
 
 import type { HualongCredentialsPanel as HualongCredentialsPanelType } from "@/components/setting/hualong-credentials-panel";
 import { installDom, type DomEnv } from "@/tests/helpers/dom";
+import { HUALONG_RETURN_PATH_STORAGE_KEY } from "@/utils/auth/hualong-return-path";
 import { useModelsStore } from "@/store/models";
 import service from "@/utils/requests/service";
 
@@ -23,6 +24,7 @@ describe("Key 与模型设置", () => {
     post?.mockRestore();
     checkCredentialValidity?.mockRestore();
     useModelsStore.setState({ invalidCredentials: {} });
+    dom.win.sessionStorage.clear();
   });
 
   test("清楚显示默认 Key 的脱敏值、分组和用途", async () => {
@@ -79,17 +81,18 @@ describe("Key 与模型设置", () => {
 
     expect(post).toHaveBeenCalledWith("/me/hualong/bind", { usage: "text" });
     expect(authorized).toEqual(["https://hualong.example/satellite/authorize?usage=text"]);
+    expect(dom.win.sessionStorage.getItem(HUALONG_RETURN_PATH_STORAGE_KEY)).toBe("/");
     await mounted.unmount();
   });
 
-  test("空状态允许稍后配置，三个用途仍各自保留入口", async () => {
+  test("空状态允许稍后设置，三个用途仍各自保留入口", async () => {
     const mounted = await dom.mount(
       <HualongCredentialsPanel
         view={{ credentials: [], defaults: { image: null, video: null, text: null } }}
       />,
     );
 
-    expect(mounted.container.textContent).toContain("稍后配置");
+    expect(mounted.container.textContent).toContain("稍后设置");
     expect(mounted.container.textContent).toContain("添加图片 Key");
     expect(mounted.container.textContent).toContain("添加视频 Key");
     expect(mounted.container.textContent).toContain("添加文字 Key");

@@ -30,12 +30,12 @@ describe("生成附近凭据摘要", () => {
     expect(html).toContain("专业生图、备用图组");
   });
 
-  test("未配置时明确提示，不隐藏生成入口的凭据状态", () => {
+  test("未设置时明确提示，不隐藏生成入口的凭据状态", () => {
     const html = renderToStaticMarkup(
       <GenerationCredentialBadgeView usage="video" credential={null} />,
     );
 
-    expect(html).toContain("未配置视频 Key");
+    expect(html).toContain("未设置视频 Key");
   });
 
   test("当前默认 Key 已失效时在生成摘要中明确标记", () => {

@@ -74,11 +74,11 @@ export function SidebarKeyCard() {
         <span className="flex items-center gap-1.5">
           <KeyRound className="text-muted-foreground size-3.5 shrink-0" strokeWidth={1.7} />
           <span className="truncate text-xs font-medium">
-            {loading ? "正在读取…" : (credential?.name ?? `未配置${label} Key`)}
+            {loading ? "正在读取…" : (credential?.name ?? `未设置${label} Key`)}
           </span>
         </span>
         <span className="text-muted-foreground mt-0.5 block truncate text-xs">
-          {loading ? " " : credential ? `${groups} · ${label}` : "生成前需要先配置 Key"}
+          {loading ? " " : credential ? `${groups} · ${label}` : "生成前需要先设置 Key"}
         </span>
       </button>
 

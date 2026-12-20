@@ -11,8 +11,10 @@ import type {
   HualongCallback as HualongCallbackType,
   HualongSelectionPanel as HualongSelectionPanelType,
 } from "@/pages/login/hualong-callback";
+import { useHualongCredentialsStore } from "@/store/credentials";
 import { useMeStore } from "@/store/me";
 import { useModelsStore } from "@/store/models";
+import { saveHualongReturnPath } from "@/utils/auth/hualong-return-path";
 import { installDom, type DomEnv } from "@/tests/helpers/dom";
 import service from "@/utils/requests/service";
 
@@ -94,8 +96,10 @@ describe("华龙 Key 选择回调", () => {
     get?.mockRestore();
     fetchMe?.mockRestore();
     fetchMe = undefined;
+    useHualongCredentialsStore.getState().clear();
     useModelsStore.setState({ byKind: {} });
     dom.win.localStorage.clear();
+    dom.win.sessionStorage.clear();
   });
 
   test("多分组字段优先，旧单值分组继续兼容", async () => {
@@ -126,45 +130,14 @@ describe("华龙 Key 选择回调", () => {
     expect(mapHualongSelection(legacy).usage).toBe("video");
   });
 
-  test("回调只展示选择页，不写画布 token，也不把主站 token/Key 放进本地存储", async () => {
-    post = spyOn(service, "post").mockResolvedValue(rawSelection() as never);
-
-    const mounted = await mountCallback();
-    await dom.flush();
-
-    expect(mounted.container.textContent).toContain("华龙用户");
-    expect(mounted.container.textContent).toContain("配置用途");
-    expect(mounted.container.textContent).toContain("图片");
-    expect(mounted.container.textContent).toContain("画布专用");
-    expect(mounted.container.textContent).toContain("sk-hualong••••••••1234");
-    expect(mounted.container.textContent).toContain("画布分组、视频分组");
-    expect(buttonWithText(mounted.container, "确认使用")).toBeTruthy();
-    expect(dom.win.localStorage.getItem("video_design_token")).toBeNull();
-    expect(JSON.stringify({ ...dom.win.localStorage })).not.toContain("satellite-access");
-
-    await mounted.unmount();
-  });
-
-  test("没有待兑换参数时通过 GET 恢复待选状态", async () => {
-    get = spyOn(service, "get").mockResolvedValue(rawSelection() as never);
-
-    const mounted = await mountCallback("/login/hualong");
-    await dom.flush();
-
-    expect(get).toHaveBeenCalledWith("/auth/hualong/selection");
-    expect(mounted.container.textContent).toContain("华龙用户");
-    expect(mounted.container.textContent).toContain("画布专用");
-
-    await mounted.unmount();
-  });
-
-  test("确认已有 Key 后提交 api_key_id，成功才写画布 token", async () => {
-    useModelsStore.setState({
-      byKind: {
-        image: { status: "ready", models: [], loadedAt: Date.now() },
-      },
-    });
-    get = spyOn(service, "get").mockResolvedValue([] as never);
+  test("普通回调自动跳过 Key，写入新会话并进入首页", async () => {
+    fetchMe = spyOn(useMeStore.getState(), "fetchMe").mockResolvedValue(true);
+    get = spyOn(service, "get").mockImplementation((async (url: string) => {
+      if (url === "/me/hualong/credentials") {
+        return { credentials: [], defaults: { image: null, video: null, text: null } };
+      }
+      throw new Error(`unexpected GET ${url}`);
+    }) as never);
     post = spyOn(service, "post").mockImplementation((async (url: string) => {
       if (url === "/auth/hualong/callback") return rawSelection();
       if (url === "/auth/hualong/selection/complete") {
@@ -180,17 +153,124 @@ describe("华龙 Key 选择回调", () => {
 
     const mounted = await mountCallback();
     await dom.flush();
-    await dom.click(buttonWithText(mounted.container, "确认使用"));
+
+    expect(post).toHaveBeenCalledWith("/auth/hualong/selection/complete", {
+      usage: "image",
+      skip: true,
+    });
+    expect(buttonWithText(mounted.container, "确认使用")).toBeUndefined();
+    expect(mounted.container.textContent).not.toContain("画布专用");
+    expect(mounted.container.textContent).toContain("首页");
+    expect(dom.win.localStorage.getItem("video_design_token")).toBe("canvas-session");
+    expect(JSON.stringify({ ...dom.win.localStorage })).not.toContain("satellite-access");
+    expect(get).not.toHaveBeenCalledWith("/models", { kind: "image" });
+
+    await mounted.unmount();
+  });
+
+  test("没有待兑换参数时通过 GET 恢复待选状态并继续普通登录", async () => {
+    fetchMe = spyOn(useMeStore.getState(), "fetchMe").mockResolvedValue(true);
+    get = spyOn(service, "get").mockImplementation((async (url: string) => {
+      if (url === "/auth/hualong/selection") return rawSelection();
+      if (url === "/me/hualong/credentials") {
+        return { credentials: [], defaults: { image: null, video: null, text: null } };
+      }
+      throw new Error(`unexpected GET ${url}`);
+    }) as never);
+    post = spyOn(service, "post").mockImplementation((async (url: string) => {
+      if (url === "/auth/hualong/selection/complete") {
+        return {
+          token: "restored-session",
+          expire_at: 2_000_000_000,
+          role: "admin",
+          link_mode: false,
+        };
+      }
+      throw new Error(`unexpected POST ${url}`);
+    }) as never);
+
+    const mounted = await mountCallback("/login/hualong");
+    await dom.flush();
+
+    expect(get).toHaveBeenCalledWith("/auth/hualong/selection");
+    expect(post).toHaveBeenCalledWith("/auth/hualong/selection/complete", {
+      usage: "image",
+      skip: true,
+    });
+    expect(mounted.container.textContent).toContain("首页");
+    expect(dom.win.localStorage.getItem("video_design_token")).toBe("restored-session");
+
+    await mounted.unmount();
+  });
+
+  test("普通登录即使已有候选 Key 也只提交 skip，不提交 api_key_id", async () => {
+    useModelsStore.setState({
+      byKind: {
+        image: { status: "ready", models: [], loadedAt: Date.now() },
+      },
+    });
+    fetchMe = spyOn(useMeStore.getState(), "fetchMe").mockResolvedValue(true);
+    get = spyOn(service, "get").mockImplementation((async (url: string) => {
+      if (url === "/me/hualong/credentials") {
+        return { credentials: [], defaults: { image: null, video: null, text: null } };
+      }
+      throw new Error(`unexpected GET ${url}`);
+    }) as never);
+    post = spyOn(service, "post").mockImplementation((async (url: string) => {
+      if (url === "/auth/hualong/callback") return rawSelection();
+      if (url === "/auth/hualong/selection/complete") {
+        return {
+          token: "canvas-session",
+          expire_at: 2_000_000_000,
+          role: "admin",
+          link_mode: false,
+        };
+      }
+      throw new Error(`unexpected POST ${url}`);
+    }) as never);
+
+    const mounted = await mountCallback();
     await dom.flush();
 
     expect(post).toHaveBeenCalledWith("/auth/hualong/selection/complete", {
-      api_key_id: 7,
       usage: "image",
-      skip: false,
+      skip: true,
     });
-    expect(get).toHaveBeenCalledWith("/models", { kind: "image" });
+    expect(get).not.toHaveBeenCalledWith("/models", { kind: "image" });
     expect(dom.win.localStorage.getItem("video_design_token")).toBe("canvas-session");
     expect(mounted.container.textContent).toContain("首页");
+
+    await mounted.unmount();
+  });
+
+  test("普通登录回到授权前保存的站内页面", async () => {
+    saveHualongReturnPath("/profile?tab=keys");
+    fetchMe = spyOn(useMeStore.getState(), "fetchMe").mockResolvedValue(true);
+    get = spyOn(service, "get").mockImplementation((async (url: string) => {
+      if (url === "/me/hualong/credentials") {
+        return { credentials: [], defaults: { image: null, video: null, text: null } };
+      }
+      throw new Error(`unexpected GET ${url}`);
+    }) as never);
+    post = spyOn(service, "post").mockImplementation((async (url: string) => {
+      if (url === "/auth/hualong/callback") return rawSelection();
+      if (url === "/auth/hualong/selection/complete") {
+        return {
+          token: "return-session",
+          expire_at: 2_000_000_000,
+          role: "admin",
+          link_mode: false,
+        };
+      }
+      throw new Error(`unexpected POST ${url}`);
+    }) as never);
+
+    const mounted = await mountCallback();
+    await dom.flush();
+
+    expect(mounted.container.querySelector('[data-testid="profile"]')?.textContent).toBe(
+      "个人中心?tab=keys",
+    );
 
     await mounted.unmount();
   });
@@ -283,8 +363,6 @@ describe("华龙 Key 选择回调", () => {
 
     const mounted = await mountCallback();
     await dom.flush();
-    await dom.click(buttonWithText(mounted.container, "确认使用"));
-    await dom.flush();
 
     expect(dom.win.localStorage.getItem("video_design_token")).toBe("fresh-user-session");
     expect(dom.win.localStorage.getItem("video_design_role")).toBe("admin");
@@ -323,7 +401,7 @@ describe("华龙 Key 选择回调", () => {
     await mounted.unmount();
   });
 
-  test("callback 与 complete 的 link_mode 不一致时以 completion 为准保留绑定会话", async () => {
+  test("普通回调即使 complete 误返回绑定模式也写入新会话", async () => {
     dom.win.localStorage.setItem("video_design_token", "existing-user-session");
     dom.win.localStorage.setItem("video_design_token_expire_at", "2000000000");
     dom.win.localStorage.setItem("video_design_role", "user");
@@ -344,14 +422,10 @@ describe("华龙 Key 选择回调", () => {
 
     const mounted = await mountCallback();
     await dom.flush();
-    await dom.click(buttonWithText(mounted.container, "确认使用"));
-    await dom.flush();
 
-    expect(dom.win.localStorage.getItem("video_design_token")).toBe("existing-user-session");
-    expect(dom.win.localStorage.getItem("video_design_role")).toBe("user");
-    expect(mounted.container.querySelector('[data-testid="profile"]')?.textContent).toBe(
-      "个人中心?tab=keys",
-    );
+    expect(dom.win.localStorage.getItem("video_design_token")).toBe("unused-link-session");
+    expect(dom.win.localStorage.getItem("video_design_role")).toBe("super_admin");
+    expect(mounted.container.textContent).toContain("首页");
 
     await mounted.unmount();
   });
@@ -388,10 +462,31 @@ describe("华龙 Key 选择回调", () => {
 
   test("回调加载失败后显示可操作的重试按钮", async () => {
     let attempts = 0;
-    post = spyOn(service, "post").mockImplementation((async () => {
-      attempts += 1;
-      if (attempts === 1) throw new Error("network");
-      return rawSelection();
+    let completes = 0;
+    fetchMe = spyOn(useMeStore.getState(), "fetchMe").mockResolvedValue(true);
+    get = spyOn(service, "get").mockImplementation((async (url: string) => {
+      if (url === "/auth/hualong/selection") return rawSelection();
+      if (url === "/me/hualong/credentials") {
+        return { credentials: [], defaults: { image: null, video: null, text: null } };
+      }
+      throw new Error(`unexpected GET ${url}`);
+    }) as never);
+    post = spyOn(service, "post").mockImplementation((async (url: string) => {
+      if (url === "/auth/hualong/callback") {
+        attempts += 1;
+        if (attempts === 1) throw new Error("network");
+        return rawSelection();
+      }
+      if (url === "/auth/hualong/selection/complete") {
+        completes += 1;
+        return {
+          token: "retry-session",
+          expire_at: 2_000_000_000,
+          role: "admin",
+          link_mode: false,
+        };
+      }
+      throw new Error(`unexpected POST ${url}`);
     }) as never);
 
     const mounted = await mountCallback();
@@ -402,13 +497,17 @@ describe("华龙 Key 选择回调", () => {
     await dom.flush();
 
     expect(attempts).toBe(2);
-    expect(mounted.container.textContent).toContain("画布专用");
+    expect(completes).toBe(1);
+    expect(mounted.container.textContent).toContain("首页");
 
     await mounted.unmount();
   });
 
-  test("完成选择失败后保留选择页并可用同一按钮重试", async () => {
+  test("绑定模式完成选择失败后保留选择页并可用同一按钮重试", async () => {
     let completes = 0;
+    dom.win.localStorage.setItem("video_design_token", "existing-session");
+    dom.win.localStorage.setItem("video_design_token_expire_at", "2000000000");
+    dom.win.localStorage.setItem("video_design_role", "user");
     fetchMe = spyOn(useMeStore.getState(), "fetchMe").mockResolvedValue(true);
     get = spyOn(service, "get").mockImplementation((async (url: string) => {
       if (url === "/me/hualong/credentials") {
@@ -418,7 +517,7 @@ describe("华龙 Key 选择回调", () => {
       throw new Error(`unexpected GET ${url}`);
     }) as never);
     post = spyOn(service, "post").mockImplementation((async (url: string) => {
-      if (url === "/auth/hualong/callback") return rawSelection();
+      if (url === "/auth/hualong/callback") return rawSelection({ link_mode: true });
       if (url === "/auth/hualong/selection/complete") {
         completes += 1;
         if (completes === 1) throw new Error("provision failed");
@@ -426,7 +525,7 @@ describe("华龙 Key 选择回调", () => {
           token: "retry-session",
           expire_at: 2_000_000_000,
           role: "admin",
-          link_mode: false,
+          link_mode: true,
         };
       }
       throw new Error(`unexpected POST ${url}`);
@@ -442,7 +541,9 @@ describe("华龙 Key 选择回调", () => {
     await dom.flush();
 
     expect(completes).toBe(2);
-    expect(mounted.container.textContent).toContain("首页");
+    expect(mounted.container.querySelector('[data-testid="profile"]')?.textContent).toBe(
+      "个人中心?tab=keys",
+    );
 
     await mounted.unmount();
   });
@@ -491,11 +592,13 @@ describe("华龙 Key 选择回调", () => {
 
       const mounted = await mountCallback();
       await dom.flush();
-      await dom.click(buttonWithText(mounted.container, "确认使用"));
-      await dom.flush();
+      if (linkMode) {
+        await dom.click(buttonWithText(mounted.container, "确认使用"));
+        await dom.flush();
+      }
 
-      expect(mounted.container.textContent).toContain("华龙 Key 已更新");
-      expect(buttonWithText(mounted.container, "确认使用")).toBeUndefined();
+      expect(mounted.container.textContent).toContain(linkMode ? "华龙 Key 已更新" : "登录已完成");
+      if (!linkMode) expect(buttonWithText(mounted.container, "确认使用")).toBeUndefined();
       expect(completes).toBe(1);
 
       await dom.click(buttonWithText(mounted.container, "重试刷新"));
@@ -574,8 +677,8 @@ describe("华龙 Key 选择回调", () => {
       />,
     );
 
-    expect(mounted.container.textContent).toContain("暂不配置 Key");
-    expect(buttonWithText(mounted.container, "稍后配置")).toBeTruthy();
+    expect(mounted.container.textContent).toContain("暂不设置 Key");
+    expect(buttonWithText(mounted.container, "稍后设置")).toBeTruthy();
     expect(buttonWithText(mounted.container, "确认使用")).toBeUndefined();
 
     await mounted.unmount();
@@ -607,7 +710,7 @@ describe("华龙 Key 选择回调", () => {
       />,
     );
 
-    await dom.click(buttonWithText(normal.container, "稍后配置"));
+    await dom.click(buttonWithText(normal.container, "稍后设置"));
     expect(completed).toEqual([{ choice: null, skip: true }]);
     await normal.unmount();
 

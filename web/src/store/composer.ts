@@ -67,7 +67,8 @@ const initial = loadPrefs();
 /**
  * 输入卡片的状态：创作页和对话页各渲染一个输入卡片，
  * 模式、模型、参数、草稿和参考图放在这里，页面之间切换时跟着走，不会丢。
- * 草稿和参考图只在内存里，刷新后重新开始；模式、模型和参数是个人习惯，记在 localStorage。
+ * 草稿和参考图只在内存里；华龙授权整页跳转期间会临时存入 sessionStorage，回来后恢复。
+ * 模式、模型和参数是个人习惯，记在 localStorage。
  */
 export const useComposerStore = create<ComposerState>((set) => ({
   mode: initial.mode,

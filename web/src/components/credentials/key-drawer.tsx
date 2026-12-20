@@ -1,44 +1,52 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  ArrowUpRight,
   Check,
   ChevronDown,
-  Image as ImageIcon,
+  Info,
   KeyRound,
   LoaderCircle,
   Plus,
   RotateCcw,
+  Search,
   Trash2,
   TriangleAlert,
-  Type,
-  Video,
   X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
+import { toast } from "sonner";
 
 import type { HualongCredential } from "@/api/credentials/type";
 import { bindHualong } from "@/api/me";
 import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { DialogSession } from "@/components/dialog-session";
 import { useRemoteModels } from "@/hooks/use-models";
 import { DURATION, EASE_OUT } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import { saveComposerAuthDraft } from "@/utils/auth/composer-draft";
+import { saveCurrentHualongReturnPath } from "@/utils/auth/hualong-return-path";
 import { useBillingStore } from "@/store/billing";
 import { credentialSupportsUsage, useHualongCredentialsStore } from "@/store/credentials";
-import { KEY_USAGE_LABELS, type KeyUsage, useKeyDrawerStore } from "@/store/key-drawer";
+import {
+  KEY_USAGE_LABELS,
+  type KeyUsage,
+  useCurrentKeyUsage,
+  useKeyDrawerStore,
+} from "@/store/key-drawer";
 import { modelKindForUsage, useModelsStore } from "@/store/models";
 
-/** 抽屉里三张用途卡：标题固定叫「图片 Key / 视频 Key / 文字 Key」 */
-const USAGES: {
-  usage: KeyUsage;
-  title: string;
-  hint: string;
-  icon: typeof ImageIcon;
-}[] = [
-  { usage: "image", title: "图片 Key", hint: "生成、编辑与参考图任务", icon: ImageIcon },
-  { usage: "video", title: "视频 Key", hint: "文生视频与图生视频", icon: Video },
-  { usage: "text", title: "文字 Key", hint: "对话、提示词、剧本与 Agent", icon: Type },
-];
+/** 默认只露出三个候选，其余通过搜索查看 */
+const VISIBLE_CANDIDATES = 3;
 
 /** 抽屉滑入滑出：进入用 240ms，退出约为它的七成 */
 const PANEL_MOTION = {
@@ -47,8 +55,7 @@ const PANEL_MOTION = {
 };
 
 /**
- * 「Key 与模型」右侧抽屉：三张用途卡（点行展开候选、选中即切换默认 Key）、已保存的 Key 列表，
- * 底部是新建 Key 的出口。费用口径写在标题下面，用户不必猜 Key 和余额的关系。
+ * 「{用途} Key」右侧抽屉：只处理当前创作用途，先暂存选择，点击继续才写入默认值。
  * 由首页外壳挂载一次；自己读 store 判断开关，不接 props。
  * 遮罩点击和 Esc 都能关，窄屏铺满整屏（宽屏 480px）。
  */
@@ -115,8 +122,7 @@ export function KeyDrawer() {
 }
 
 /**
- * 抽屉内容：读凭据集合、切换默认 Key、移除引用、发起主站授权，全部复用凭据 store 与 api，
- * 不另写一套请求。
+ * 抽屉内容：读取凭据、暂存候选、应用默认 Key、移除引用和发起主站授权。
  * @param props.onClose 关闭抽屉
  */
 function KeyDrawerBody({ onClose }: { onClose: () => void }) {
@@ -128,62 +134,72 @@ function KeyDrawerBody({ onClose }: { onClose: () => void }) {
   const invalidCredentials = useModelsStore((state) => state.invalidCredentials);
   const checkCredentialValidity = useModelsStore((state) => state.checkCredentialValidity);
   const reloadUsage = useModelsStore((state) => state.reloadUsage);
-  const siteUrl = useBillingStore((state) => state.hualongSiteUrl);
   const focused = useKeyDrawerStore((state) => state.usage);
-  const [expanded, setExpanded] = useState<KeyUsage | null>(focused);
+  const currentUsage = useCurrentKeyUsage();
+  const usage = focused ?? currentUsage;
+  const label = KEY_USAGE_LABELS[usage];
+  const [search, setSearch] = useState<{ usage: KeyUsage; value: string } | null>(null);
+  const [selection, setSelection] = useState<{ usage: KeyUsage; id: string } | null>(null);
   const [pending, setPending] = useState<{ usage: KeyUsage; credentialId: string } | null>(null);
-  const [bindingUsage, setBindingUsage] = useState<KeyUsage | null>(null);
+  const [binding, setBinding] = useState(false);
+  const [confirmCreate, setConfirmCreate] = useState<KeyUsage | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const query = search?.usage === usage ? search.value : "";
+  const setQuery = (value: string) => setSearch({ usage, value });
 
   /** 打开时拉一次最新列表；store 自己会去重，重复打开不会打架 */
   useEffect(() => {
     void fetchCredentials();
   }, [fetchCredentials]);
 
-  /**
-   * 从哪个入口打开就展开哪张卡：抽屉关着时整块会卸载，下次打开 `useState` 会拿到当时的 focused，
-   * 所以这里不再用 effect 同步一次（那只会在打开瞬间多渲染一轮）。
-   */
-
   /** 默认 Key 交给 models store 校验一次，失效的会在这里和顶栏一起标红 */
   useEffect(() => {
     if (!view) return;
-    for (const item of USAGES) {
-      const credentialId = view.defaults[item.usage];
-      const credential = credentialId
-        ? view.credentials.find((candidate) => candidate.id === credentialId)
-        : null;
-      if (credential) void checkCredentialValidity(item.usage, credential.id);
-    }
-  }, [checkCredentialValidity, view]);
+    const credentialId = view.defaults[usage];
+    const credential = view.credentials.find((candidate) => candidate.id === credentialId);
+    if (credential) void checkCredentialValidity(usage, credential.id);
+  }, [checkCredentialValidity, usage, view]);
 
   const credentials = view?.credentials ?? [];
+  const candidates = credentials.filter((candidate) => credentialSupportsUsage(candidate, usage));
+  const normalizedQuery = query.trim().toLowerCase();
+  const matches = candidates.filter((candidate) => {
+    if (!normalizedQuery) return true;
+    return `${candidate.name} ${candidate.maskedKey} ${candidate.groupNames.join(" ")}`
+      .toLowerCase()
+      .includes(normalizedQuery);
+  });
+  const visibleCandidates = normalizedQuery ? matches : matches.slice(0, VISIBLE_CANDIDATES);
+  const selectedId =
+    selection?.usage === usage && candidates.some((candidate) => candidate.id === selection.id)
+      ? selection.id
+      : view?.defaults[usage] &&
+          candidates.some((candidate) => candidate.id === view.defaults[usage])
+        ? view.defaults[usage]
+        : (candidates[0]?.id ?? "");
+  const selected = candidates.find((candidate) => candidate.id === selectedId) ?? null;
+  const selectedInvalid = selected ? Boolean(invalidCredentials[selected.id]) : false;
+  const selectedIsCurrent = Boolean(selected && view?.defaults[usage] === selected.id);
   const loading = !view && (status === "idle" || status === "loading");
   const failed = !view && status === "error";
-  const actionUsage = expanded ?? focused ?? "image";
-  const busyUsage = pending?.usage ?? null;
-  const currentOf = (usage: KeyUsage) => {
-    const credentialId = view?.defaults[usage];
-    if (!credentialId) return null;
-    return view?.credentials.find((candidate) => candidate.id === credentialId) ?? null;
-  };
+  const busy = pending !== null || binding;
+  const createOpen = confirmCreate === usage;
 
-  /**
-   * 切换某用途的默认 Key：先让主站确认这把 Key 还有效，再写默认值并刷新该用途的模型清单。
-   * @param usage 用途
-   * @param credentialId 目标凭据
-   */
-  const applyDefault = async (usage: KeyUsage, credentialId: string) => {
-    if (busyUsage || bindingUsage) return;
-    setPending({ usage, credentialId });
+  /** 应用暂存选择：先校验，再持久化并刷新模型，最后回到创作 */
+  const applySelected = async () => {
+    if (!selected || selectedInvalid || busy) return;
+    setPending({ usage, credentialId: selected.id });
     try {
-      const valid = await checkCredentialValidity(usage, credentialId, {
+      const valid = await checkCredentialValidity(usage, selected.id, {
         silent: false,
         force: true,
       });
       if (!valid) return;
-      const saved = await storeSetDefault(usage, credentialId);
-      if (saved) await reloadUsage(usage);
+      const saved = await storeSetDefault(usage, selected.id);
+      if (saved) {
+        await reloadUsage(usage);
+        onClose();
+      }
     } catch {
       /** 全局请求层已经提示，这里只负责恢复按钮 */
     } finally {
@@ -191,36 +207,35 @@ function KeyDrawerBody({ onClose }: { onClose: () => void }) {
     }
   };
 
-  /**
-   * 新建一把 Key：现有通道是先拿主站授权地址，授权完成后主站那边建 Key（没有一步到位的接口）。
-   * @param usage 这把 Key 将用于的用途
-   */
-  const authorize = async (usage: KeyUsage) => {
-    if (bindingUsage) return;
-    setBindingUsage(usage);
+  /** 自动创建前先保存当前页面与输入卡片，授权回来后继续原来的创作 */
+  const authorize = async () => {
+    if (binding) return;
+    if (!saveComposerAuthDraft()) {
+      toast.warning("请等待参考素材上传完成，或移除上传失败的素材后再设置 Key");
+      return;
+    }
+    saveCurrentHualongReturnPath();
+    setBinding(true);
     try {
       const { authorize_url: url } = await bindHualong(usage);
       window.location.assign(url);
     } catch {
       /** 全局请求层已经提示，这里只负责恢复按钮 */
     } finally {
-      setBindingUsage(null);
+      setBinding(false);
     }
   };
 
-  /**
-   * 从画布移除一条引用（不会撤销主站 Key）；先失效受影响用途的模型清单再刷新一次。
-   * @param credential 要移除的凭据
-   */
+  /** 从画布移除一条引用；不会撤销主站 Key */
   const remove = async (credential: HualongCredential) => {
     if (removingId) return;
-    const affected = USAGES.map((item) => item.usage).filter(
-      (usage) => view?.defaults[usage] === credential.id,
+    const affected = (["image", "video", "text"] as KeyUsage[]).filter(
+      (item) => view?.defaults[item] === credential.id,
     );
     setRemovingId(credential.id);
     try {
       const deleted = await storeRemove(credential.id);
-      if (deleted) await Promise.all(affected.map((usage) => reloadUsage(usage)));
+      if (deleted) await Promise.all(affected.map((item) => reloadUsage(item)));
     } catch {
       /** 全局请求层已经提示，这里保留这一行让用户重试 */
     } finally {
@@ -236,7 +251,7 @@ function KeyDrawerBody({ onClose }: { onClose: () => void }) {
         </span>
         <div className="min-w-0 flex-1">
           <h2 id="key-drawer-title" className="text-sm font-semibold">
-            Key 与模型
+            {label} Key
           </h2>
           <p className="text-muted-foreground mt-1 text-xs leading-relaxed">
             费用始终从华龙余额扣除。Key 只决定请求走哪个分组、用哪套模型。
@@ -269,326 +284,307 @@ function KeyDrawerBody({ onClose }: { onClose: () => void }) {
               </div>
             )}
 
-            <div className="grid gap-3">
-              {USAGES.map((item) => (
-                <UsageKeyCard
-                  key={item.usage}
-                  usage={item}
-                  credential={currentOf(item.usage)}
-                  candidates={credentials.filter((candidate) =>
-                    credentialSupportsUsage(candidate, item.usage),
-                  )}
-                  invalidCredentials={invalidCredentials}
-                  expanded={expanded === item.usage}
-                  busy={busyUsage === item.usage}
-                  busyCredentialId={pending?.usage === item.usage ? pending.credentialId : null}
-                  binding={bindingUsage === item.usage}
-                  disabled={pending !== null || bindingUsage !== null}
-                  onToggle={() =>
-                    setExpanded((current) => (current === item.usage ? null : item.usage))
-                  }
-                  onSelect={(credentialId) => void applyDefault(item.usage, credentialId)}
-                  onAuthorize={() => void authorize(item.usage)}
-                />
-              ))}
-            </div>
-
-            <section className="mt-6">
-              <div className="flex items-center gap-2">
-                <h3 className="text-sm font-medium">已保存的 Key</h3>
-                <span className="text-muted-foreground text-xs">{credentials.length}</span>
+            <section aria-label="当前推荐">
+              <h3 className="text-muted-foreground text-sm font-medium">当前推荐</h3>
+              <div className="mt-3">
+                {selected ? (
+                  <RecommendationCard
+                    credential={selected}
+                    current={selectedIsCurrent}
+                    invalid={selectedInvalid}
+                  />
+                ) : (
+                  <EmptyRecommendation label={label} />
+                )}
               </div>
-              {credentials.length === 0 ? (
+              {selected && <ModelAvailability usage={usage} active={selectedIsCurrent} />}
+            </section>
+
+            <section className="mt-6" aria-label="可用 Key">
+              <div className="flex items-center gap-2">
+                <h3 className="text-muted-foreground text-sm font-medium">可用 Key</h3>
+                {normalizedQuery && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    className="text-muted-foreground ml-auto"
+                    onClick={() => setQuery("")}
+                  >
+                    清除搜索
+                    <X strokeWidth={1.7} />
+                  </Button>
+                )}
+              </div>
+
+              <label className="bg-chrome-hover border-chrome-border focus-within:ring-ring/50 mt-3 flex h-10 items-center gap-2 rounded-full border px-3 text-sm outline-none focus-within:ring-2">
+                <Search className="text-muted-foreground size-4 shrink-0" strokeWidth={1.7} />
+                <span className="sr-only">搜索 Key 名称或分组</span>
+                <input
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="搜索名称或分组"
+                  className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    aria-label="清除搜索"
+                    className="text-muted-foreground hover:text-foreground rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => setQuery("")}
+                  >
+                    <X className="size-3.5" strokeWidth={1.7} />
+                  </button>
+                )}
+              </label>
+
+              <div
+                role="radiogroup"
+                aria-label={`选择${label} Key`}
+                className="border-border bg-muted/20 mt-3 overflow-hidden rounded-xl border"
+              >
+                {visibleCandidates.map((candidate) => (
+                  <CandidateRow
+                    key={candidate.id}
+                    credential={candidate}
+                    selected={candidate.id === selectedId}
+                    invalid={Boolean(invalidCredentials[candidate.id])}
+                    disabled={busy}
+                    onSelect={() => setSelection({ usage, id: candidate.id })}
+                  />
+                ))}
+                {visibleCandidates.length === 0 && (
+                  <NoKeyResults onReset={() => setQuery("")} searching={Boolean(normalizedQuery)} />
+                )}
+              </div>
+
+              {!normalizedQuery && candidates.length > VISIBLE_CANDIDATES && (
                 <p className="text-muted-foreground mt-2 text-xs">
-                  还没有保存任何 Key。上面任意一张卡里点「自动创建」开始。
+                  还有 {candidates.length - VISIBLE_CANDIDATES} 个 Key 未展示
                 </p>
-              ) : (
-                <div className="mt-2 grid gap-1.5">
-                  {credentials.map((credential) => (
+              )}
+            </section>
+
+            <details className="group mt-6">
+              <summary className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex cursor-pointer list-none items-center gap-2 rounded-lg text-sm outline-none focus-visible:ring-2 [&::-webkit-details-marker]:hidden">
+                <ChevronDown
+                  strokeWidth={1.7}
+                  className="size-4 transition-transform duration-150 group-open:rotate-180"
+                />
+                管理已保存的 Key
+                <span className="text-xs">{credentials.length}</span>
+              </summary>
+              <div className="mt-3 grid gap-1.5">
+                {credentials.length === 0 ? (
+                  <p className="text-muted-foreground text-xs">还没有保存任何 Key。</p>
+                ) : (
+                  credentials.map((credential) => (
                     <SavedKeyRow
                       key={credential.id}
                       credential={credential}
                       invalid={Boolean(invalidCredentials[credential.id])}
                       removing={removingId === credential.id}
-                      disabled={pending !== null || bindingUsage !== null}
+                      disabled={busy}
                       onRemove={() => void remove(credential)}
                     />
-                  ))}
-                </div>
-              )}
-            </section>
+                  ))
+                )}
+              </div>
+            </details>
           </>
         )}
       </div>
 
-      <footer className="border-border flex flex-wrap items-center gap-2 border-t px-5 py-3">
+      <footer className="border-border grid gap-2 border-t px-5 py-4">
+        <p className="text-muted-foreground flex items-center gap-1.5 text-xs leading-relaxed">
+          <Info className="size-3.5 shrink-0" strokeWidth={1.7} />
+          费用从华龙余额扣除，返回后保留提示词和素材。
+        </p>
         <Button
-          size="sm"
-          disabled={bindingUsage !== null}
-          onClick={() => void authorize(actionUsage)}
+          size="lg"
+          className="w-full rounded-full"
+          disabled={!selected || selectedInvalid || busy}
+          onClick={() => void applySelected()}
         >
-          {bindingUsage ? <LoaderCircle className="animate-spin" /> : <Plus strokeWidth={1.7} />}
-          自动创建{KEY_USAGE_LABELS[actionUsage]} Key
+          {pending && <LoaderCircle className="animate-spin" />}
+          使用此 Key 并继续
         </Button>
-        {siteUrl && (
-          <Button
-            size="sm"
-            variant="outline"
-            nativeButton={false}
-            render={<a href={siteUrl} target="_blank" rel="noreferrer noopener" />}
-          >
-            去主站授权
-            <ArrowUpRight strokeWidth={1.7} />
-          </Button>
-        )}
-        <span className="text-muted-foreground ml-auto text-xs">在主站建好 Key 就能在这里换</span>
+        <Button
+          size="lg"
+          variant="outline"
+          className="w-full rounded-full"
+          disabled={busy}
+          onClick={() => setConfirmCreate(usage)}
+        >
+          <Plus strokeWidth={1.7} />
+          自动创建{label}专用 Key
+        </Button>
       </footer>
+
+      <AlertDialog
+        open={createOpen}
+        onOpenChange={(open) => !binding && setConfirmCreate(open ? usage : null)}
+      >
+        <AlertDialogContent>
+          <DialogSession open={createOpen}>
+            <AlertDialogHeader>
+              <AlertDialogTitle>自动创建{label}专用 Key？</AlertDialogTitle>
+              <AlertDialogDescription>
+                将跳转华龙授权，完成后返回当前创作。新 Key 仅用于{label}生成，不会更改已有 Key。
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={binding}>取消</AlertDialogCancel>
+              <AlertDialogAction
+                disabled={binding}
+                onClick={() => {
+                  setConfirmCreate(null);
+                  void authorize();
+                }}
+              >
+                {binding && <LoaderCircle className="animate-spin" />}
+                确认创建
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </DialogSession>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }
 
-/** 三张卡的骨架：跟卡片同样高度，列表回来时不跳 */
-function DrawerLoading() {
-  return (
-    <div className="grid gap-3" aria-busy>
-      {USAGES.map((item) => (
-        <div
-          key={item.usage}
-          className="border-border bg-muted/40 h-[86px] animate-pulse rounded-xl border"
-        />
-      ))}
-    </div>
-  );
-}
-
-/**
- * 读取失败时的整块提示；重试走凭据 store 的强制刷新。
- * @param props.onRetry 重试
- */
-function DrawerError({ onRetry }: { onRetry: () => void }) {
-  return (
-    <div className="border-border bg-card grid gap-2 rounded-xl border p-4">
-      <span className="text-destructive flex items-center gap-1.5 text-sm font-medium">
-        <TriangleAlert className="size-4" strokeWidth={1.7} />
-        Key 列表读取失败
-      </span>
-      <p className="text-muted-foreground text-xs">检查网络后重试；已生效的 Key 不受影响。</p>
-      <Button size="sm" variant="outline" className="justify-self-start" onClick={onRetry}>
-        <RotateCcw strokeWidth={1.7} />
-        重试
-      </Button>
-    </div>
-  );
-}
-
-/**
- * 一张用途卡：收起时只显示当前 Key 与状态，展开后列出该用途可选的 Key、可用模型数和新建入口。
- */
-function UsageKeyCard({
-  usage,
+/** 推荐摘要：当前暂存选择，只有它已经是默认值时才显示“当前绑定” */
+function RecommendationCard({
   credential,
-  candidates,
-  invalidCredentials,
-  expanded,
-  busy,
-  busyCredentialId,
-  binding,
-  disabled,
-  onToggle,
-  onSelect,
-  onAuthorize,
+  current,
+  invalid,
 }: {
-  /** 用途与文案 */
-  usage: (typeof USAGES)[number];
-  /** 当前默认凭据；null 表示未配置 */
-  credential: HualongCredential | null;
-  /** 能用于该用途的全部凭据 */
-  candidates: HualongCredential[];
-  /** 主站已确认失效的凭据 */
-  invalidCredentials: Record<string, true>;
-  /** 是否展开 */
-  expanded: boolean;
-  /** 这张卡是否正在切换 */
-  busy: boolean;
-  /** 正在切换到的凭据；它的那一行转圈 */
-  busyCredentialId: string | null;
-  /** 这张卡是否正在发起授权 */
-  binding: boolean;
-  /** 其它卡在请求时锁住全部操作 */
-  disabled: boolean;
-  onToggle: () => void;
-  onSelect: (credentialId: string) => void;
-  onAuthorize: () => void;
+  /** 当前暂存的 Key */
+  credential: HualongCredential;
+  /** 是否已经是当前用途的默认 Key */
+  current: boolean;
+  /** 是否已被主站确认失效 */
+  invalid: boolean;
 }) {
-  const Icon = usage.icon;
-  const invalid = credential ? Boolean(invalidCredentials[credential.id]) : false;
-  const groups = credential?.groupNames.join("、") || "未分组";
-
   return (
-    <section className="border-border bg-card rounded-xl border" data-slot="key-usage-card">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        aria-controls={`key-usage-${usage.usage}`}
-        onClick={onToggle}
-        className="focus-visible:ring-ring/50 flex w-full items-start gap-3 rounded-xl p-3 text-left outline-none focus-visible:ring-3"
-      >
-        <span className="bg-muted text-muted-foreground grid size-8 shrink-0 place-items-center rounded-lg">
-          <Icon className="size-4" strokeWidth={1.7} />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-2">
-            <span className="text-sm font-medium">{usage.title}</span>
-            <StatusDot state={invalid ? "invalid" : credential ? "ready" : "missing"} />
-            {!credential && <span className="text-destructive text-xs">未配置</span>}
-            {invalid && <span className="text-destructive text-xs">已失效</span>}
-          </span>
-          <span className="mt-1 flex min-w-0 items-center gap-1.5 text-xs">
-            {credential ? (
-              <>
-                <span className="text-foreground min-w-0 truncate font-medium">
-                  {credential.name}
-                </span>
-                <span className="text-muted-foreground shrink-0 font-mono">
-                  {credential.maskedKey}
-                </span>
-              </>
-            ) : (
-              <span className="text-muted-foreground">{usage.hint}</span>
-            )}
-          </span>
-          <span className="text-muted-foreground mt-0.5 block truncate text-xs">
-            {credential ? groups : "生成时会因为没有 Key 失败"}
-          </span>
-        </span>
-        {busy && (
-          <LoaderCircle
-            aria-label="正在切换"
-            className="text-muted-foreground mt-1 size-4 shrink-0 animate-spin"
-          />
-        )}
-        <ChevronDown
-          strokeWidth={1.7}
-          className={cn(
-            "text-muted-foreground mt-0.5 size-4 shrink-0 transition-transform duration-150",
-            expanded && "rotate-180",
+    <div className="border-border bg-muted/35 flex min-h-20 items-center gap-3 rounded-xl border p-3.5">
+      <span className="bg-credit/10 text-credit grid size-10 shrink-0 place-items-center rounded-full">
+        <KeyRound className="size-4.5" strokeWidth={1.7} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-sm font-medium">{credential.name}</span>
+          {current && (
+            <span className="bg-credit/10 text-credit shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium">
+              当前绑定
+            </span>
           )}
-        />
-      </button>
-
-      {expanded && (
-        <div id={`key-usage-${usage.usage}`} className="border-border border-t px-3 pt-2.5 pb-3">
-          <div className="mb-1.5 flex items-center gap-2">
-            <span className="text-muted-foreground text-xs">默认 Key</span>
-            <Button
-              size="xs"
-              variant="ghost"
-              className="ml-auto"
-              disabled={disabled}
-              onClick={onAuthorize}
-            >
-              {binding ? <LoaderCircle className="animate-spin" /> : <Plus strokeWidth={1.7} />}
-              添加 Key
-            </Button>
-          </div>
-
-          {candidates.length === 0 ? (
-            <div className="bg-destructive/10 text-destructive flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-2 text-xs">
-              <TriangleAlert className="size-3.5 shrink-0" strokeWidth={1.7} />
-              <span className="min-w-0 flex-1">
-                没有可用的{usage.title}，配好之后才能继续生成。
-              </span>
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={disabled}
-                onClick={onAuthorize}
-                className="border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
-              >
-                {binding ? <LoaderCircle className="animate-spin" /> : <Plus strokeWidth={1.7} />}
-                自动创建
-              </Button>
-            </div>
-          ) : (
-            <div className="grid gap-0.5">
-              {candidates.map((candidate) => (
-                <CandidateRow
-                  key={candidate.id}
-                  credential={candidate}
-                  selected={candidate.id === credential?.id}
-                  invalid={Boolean(invalidCredentials[candidate.id])}
-                  busy={busyCredentialId === candidate.id}
-                  disabled={disabled}
-                  onSelect={() => onSelect(candidate.id)}
-                />
-              ))}
-            </div>
-          )}
-
-          {credential && <ModelAvailability usage={usage.usage} />}
+          {invalid && <span className="text-destructive shrink-0 text-xs">已失效</span>}
         </div>
-      )}
-    </section>
+        <p className="text-muted-foreground mt-1 flex min-w-0 items-center gap-2 text-xs">
+          <span className="shrink-0 font-mono">{credential.maskedKey}</span>
+          <span aria-hidden className="bg-border h-3 w-px shrink-0" />
+          <span className="truncate">{credential.groupNames.join("、") || "未分组"}</span>
+        </p>
+      </div>
+    </div>
   );
 }
 
-/**
- * 候选 Key 的一行：选中打勾、失效置灰；点一下就是切换默认 Key。
- */
+/** 没有候选时的推荐区，只保留状态和创建入口 */
+function EmptyRecommendation({ label }: { label: string }) {
+  return (
+    <div className="border-border bg-muted/25 grid min-h-20 place-items-center gap-1 rounded-xl border p-4 text-center">
+      <KeyRound className="text-muted-foreground size-5" strokeWidth={1.7} />
+      <p className="text-sm font-medium">未设置{label} Key</p>
+    </div>
+  );
+}
+
+/** 候选行：点击只暂存，真正写入默认值由底部按钮完成 */
 function CandidateRow({
   credential,
   selected,
   invalid,
-  busy,
   disabled,
   onSelect,
 }: {
   credential: HualongCredential;
   selected: boolean;
   invalid: boolean;
-  busy: boolean;
   disabled: boolean;
   onSelect: () => void;
 }) {
   return (
     <button
       type="button"
-      aria-pressed={selected}
+      role="radio"
+      aria-checked={selected}
+      data-slot="key-candidate"
       disabled={disabled || invalid}
       onClick={onSelect}
       className={cn(
-        "flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors",
-        selected ? "bg-primary/10 text-foreground" : "text-muted-foreground hover:bg-muted",
+        "focus-visible:ring-ring/50 flex min-h-16 w-full min-w-0 items-center gap-3 border-b border-white/5 px-3.5 py-3 text-left outline-none transition-colors last:border-b-0 focus-visible:ring-2",
+        selected ? "bg-primary/10" : "hover:bg-muted/60",
         (disabled || invalid) && "cursor-not-allowed opacity-60",
       )}
     >
-      <span className="grid size-3.5 shrink-0 place-items-center">
-        {busy ? (
-          <LoaderCircle className="size-3.5 animate-spin" />
-        ) : (
-          selected && <Check className="text-primary size-3.5" strokeWidth={1.7} />
-        )}
+      <span className="bg-credit/10 text-credit grid size-9 shrink-0 place-items-center rounded-full">
+        <KeyRound className="size-4" strokeWidth={1.7} />
       </span>
-      <span className="text-foreground min-w-0 truncate font-medium">{credential.name}</span>
-      <span className="shrink-0 font-mono">{credential.maskedKey}</span>
-      <span className="ml-auto min-w-0 truncate">
-        {credential.groupNames.join("、") || "未分组"}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium">{credential.name}</span>
+        <span className="text-muted-foreground mt-1 flex min-w-0 items-center gap-2 text-xs">
+          <span className="shrink-0 font-mono">{credential.maskedKey}</span>
+          <span className="truncate">{credential.groupNames.join("、") || "未分组"}</span>
+        </span>
       </span>
-      {invalid && <span className="text-destructive shrink-0 font-medium">已失效</span>}
+      {invalid ? (
+        <span className="text-destructive shrink-0 text-xs font-medium">已失效</span>
+      ) : (
+        <span
+          className={cn(
+            "grid size-5 shrink-0 place-items-center rounded-full ring-1",
+            selected ? "bg-primary text-primary-foreground ring-primary" : "ring-border",
+          )}
+        >
+          {selected && <Check className="size-3.5" strokeWidth={2} />}
+        </span>
+      )}
     </button>
   );
 }
 
+/** 搜索无结果 */
+function NoKeyResults({ onReset, searching }: { onReset: () => void; searching: boolean }) {
+  return (
+    <div className="grid justify-items-center gap-1 px-5 py-8 text-center">
+      <KeyRound className="text-muted-foreground size-6" strokeWidth={1.7} />
+      <p className="text-sm font-medium">{searching ? "没有匹配的 Key" : "暂无可用 Key"}</p>
+      {searching && (
+        <button
+          type="button"
+          onClick={onReset}
+          className="text-primary mt-1 rounded text-xs outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          查看全部可用 Key
+        </button>
+      )}
+    </div>
+  );
+}
+
 /**
- * 当前 Key 能看到多少模型：读取中、失败可重试、一个都没有。
- * 一个都没有通常是 Key 绑定的分组里没有发布模型，也就是「无可用分组」。
+ * 当前默认 Key 能看到多少模型：读取中、失败可重试、一个都没有。
+ * 暂存了其他候选时，模型数要等应用后才准确。
  */
-function ModelAvailability({ usage }: { usage: KeyUsage }) {
+function ModelAvailability({ usage, active }: { usage: KeyUsage; active: boolean }) {
   const { status, models, reload } = useRemoteModels(modelKindForUsage(usage));
   const busy = status === "idle" || status === "loading";
   return (
     <p className="text-muted-foreground mt-2 flex flex-wrap items-center gap-1.5 text-xs">
-      {busy ? (
+      {!active ? (
+        <span>应用后显示该 Key 的可用模型</span>
+      ) : busy ? (
         <>
           <LoaderCircle className="size-3.5 animate-spin" />
           正在读取可用模型…
@@ -613,9 +609,7 @@ function ModelAvailability({ usage }: { usage: KeyUsage }) {
   );
 }
 
-/**
- * 已保存的一行：名称、掩码、分组和用途；移除是行内二次确认，不叠一层弹窗。
- */
+/** 已保存的一行：名称、掩码、分组和用途；移除是行内二次确认 */
 function SavedKeyRow({
   credential,
   invalid,
@@ -691,17 +685,30 @@ function SavedKeyRow({
   );
 }
 
-/** 卡片标题旁的状态点：已配置绿、已失效红、未配置灰 */
-function StatusDot({ state }: { state: "ready" | "invalid" | "missing" }) {
+/** 推荐区和候选列表的骨架 */
+function DrawerLoading() {
   return (
-    <span
-      aria-hidden
-      className={cn(
-        "size-1.5 shrink-0 rounded-full ring-3",
-        state === "ready" && "bg-status-success ring-status-success/15",
-        state === "invalid" && "bg-destructive ring-destructive/15",
-        state === "missing" && "bg-muted-foreground/40 ring-muted-foreground/10",
-      )}
-    />
+    <div className="grid gap-3" aria-busy>
+      <div className="border-border bg-muted/40 h-20 animate-pulse rounded-xl border" />
+      <div className="border-border bg-muted/40 h-40 animate-pulse rounded-xl border" />
+      <div className="border-border bg-muted/40 h-24 animate-pulse rounded-xl border" />
+    </div>
+  );
+}
+
+/** 读取失败时的整块提示；重试走凭据 store 的强制刷新 */
+function DrawerError({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="border-border bg-card grid gap-2 rounded-xl border p-4">
+      <span className="text-destructive flex items-center gap-1.5 text-sm font-medium">
+        <TriangleAlert className="size-4" strokeWidth={1.7} />
+        Key 列表读取失败
+      </span>
+      <p className="text-muted-foreground text-xs">检查网络后重试；已生效的 Key 不受影响。</p>
+      <Button size="sm" variant="outline" className="justify-self-start" onClick={onRetry}>
+        <RotateCcw strokeWidth={1.7} />
+        重试
+      </Button>
+    </div>
   );
 }

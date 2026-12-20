@@ -31,6 +31,7 @@ import { cn } from "@/lib/utils";
 import { useBillingStore } from "@/store/billing";
 import { useComposerStore } from "@/store/composer";
 import { useCreditsStore } from "@/store/credits";
+import { restoreComposerAuthDraft } from "@/utils/auth/composer-draft";
 import { evaluateSend } from "@/utils/conversation/submission";
 import { selectModelByKey } from "@/utils/models/selection";
 
@@ -148,6 +149,11 @@ export function Composer({
   const seenFill = useRef(fillSeq);
   /** 现在只有图片和视频两种模式，Audio 是以前记住的：回到图片 */
   const usage = mode === "video" ? "video" : "image";
+
+  /** 华龙 Key 授权是整页跳转，回来后恢复跳转前的提示词和已上传素材 */
+  useEffect(() => {
+    restoreComposerAuthDraft();
+  }, []);
 
   useEffect(() => {
     if (mode !== "image" && mode !== "video") setMode("image");

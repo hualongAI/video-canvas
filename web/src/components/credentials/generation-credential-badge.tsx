@@ -19,7 +19,7 @@ const USAGE_LABELS: Record<CredentialUsage, string> = {
 };
 
 /**
- * 只返回当前登录作用域的默认凭据；换用户后旧视图尚未刷新时当作未配置。
+ * 只返回当前登录作用域的默认凭据；换用户后旧视图尚未刷新时当作未设置。
  * @param view 凭据视图
  * @param sessionKey 视图所属登录作用域
  * @param currentKey 当前登录作用域
@@ -36,7 +36,7 @@ export const credentialForActiveSession = (
 type GenerationCredentialBadgeViewProps = {
   /** 本次生成使用的凭据用途 */
   usage: CredentialUsage;
-  /** 该用途当前默认凭据；null 表示未配置 */
+  /** 该用途当前默认凭据；null 表示未设置 */
   credential: HualongCredential | null;
   /** 是否正在读取凭据 */
   loading?: boolean;
@@ -71,7 +71,7 @@ export function GenerationCredentialBadgeView({
         <button
           type="button"
           data-slot="generation-credential-badge"
-          title={`配置${usageLabel} Key`}
+          title={`设置${usageLabel} Key`}
           onClick={onConfigure}
           className={cn(
             badgeClass,
@@ -79,7 +79,7 @@ export function GenerationCredentialBadgeView({
           )}
         >
           <KeyRound className="size-3.5 shrink-0" />
-          <span className="truncate">未配置{usageLabel} Key · 去配置</span>
+          <span className="truncate">未设置{usageLabel} Key · 去设置</span>
         </button>
       );
     }
@@ -87,7 +87,7 @@ export function GenerationCredentialBadgeView({
       <span data-slot="generation-credential-badge" className={cn(badgeClass, "max-w-56")}>
         <KeyRound className="size-3.5 shrink-0" />
         <span className="truncate">
-          {loading ? `读取${usageLabel} Key…` : `未配置${usageLabel} Key`}
+          {loading ? `读取${usageLabel} Key…` : `未设置${usageLabel} Key`}
         </span>
       </span>
     );
@@ -133,7 +133,7 @@ export function GenerationCredentialBadgeView({
 }
 
 /**
- * 在路由里时给未配置提示接上去个人中心的跳转。
+ * 在路由里时给未设置提示接上去个人中心的跳转。
  * @param props 与纯展示组件相同
  */
 function ConfigureCredentialBadge(props: GenerationCredentialBadgeViewProps) {

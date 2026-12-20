@@ -22,6 +22,7 @@ import type { ShowcaseItemDto } from "@/api/showcase/type";
 import { DURATION, EASE_OUT, TAP } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { mapAuthError } from "@/utils/auth/register-rules";
+import { getHualongDestination, saveHualongReturnPath } from "@/utils/auth/hualong-return-path";
 import { saveCarry } from "@/utils/home/carry";
 import { ApiError } from "@/utils/requests/request";
 import { formatPageTitle } from "@/utils/page-title";
@@ -41,13 +42,6 @@ const BRAND_SLOGAN = "意义，在镜头之间。";
 /** 登录成功后「欢迎」过渡停留多久再进首页 */
 const ENTER_MS = 700;
 
-function getDestination(search: string) {
-  const next = new URLSearchParams(search).get("next");
-  return next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/login")
-    ? next
-    : "/";
-}
-
 /**
  * 登录页（设计稿 docs/品牌包装/登录与首页改版原型）：整屏是一块深色舞台，
  * 顶栏是华龙 Logo 和 Slogan，中间是「从一句话，到一部片。」（末尾的词轮换）和一颗写想法的胶囊；
@@ -60,7 +54,7 @@ export default function Login() {
   const location = useLocation();
   usePageTitle(formatPageTitle("登录"));
   const params = new URLSearchParams(location.search);
-  const destination = getDestination(location.search);
+  const destination = getHualongDestination(location.search);
   const wantsRegister = params.get("tab") === "register";
   const [config, setConfig] = useState<AuthConfig | null>(null);
   const [configError, setConfigError] = useState(false);
@@ -152,7 +146,9 @@ export default function Login() {
     setLoading(true);
     setLoginError("");
     try {
-      const { authorize_url: url } = await hualongStart("image");
+      const { authorize_url: url } = await hualongStart("video");
+      saveCarry(idea.trim());
+      saveHualongReturnPath(destination);
       window.location.assign(url);
     } catch (error) {
       setLoginError(error instanceof Error ? error.message : "无法发起华龙账号登录，请稍后再试");

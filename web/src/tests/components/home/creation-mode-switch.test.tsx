@@ -131,7 +131,7 @@ describe("未配置 Key 的去配置入口", () => {
     const button = mounted.container.querySelector("button");
 
     expect(button).not.toBeNull();
-    expect(button?.textContent).toContain("未配置视频 Key · 去配置");
+    expect(button?.textContent).toContain("未设置视频 Key · 去设置");
     await dom.click(button);
     expect(onConfigure).toHaveBeenCalledTimes(1);
     await mounted.unmount();

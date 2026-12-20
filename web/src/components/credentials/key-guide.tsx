@@ -69,19 +69,19 @@ export function KeyGuide({ usage }: { usage: KeyUsage }) {
         <KeyRound className="size-4" strokeWidth={1.8} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-sm font-medium">还差一步：选一把{label} Key 就能开始生成</span>
+        <span className="block text-sm font-medium">连接{label} Key 后即可开始生成</span>
         <span className="text-muted-foreground block text-xs">
           已有 Key 直接选，没有的话在抽屉里自动创建一把；费用仍从华龙余额扣除。
         </span>
       </span>
       <Button size="sm" onClick={() => openDrawer(usage)} className="shrink-0">
-        配置 Key
+        设置 Key
       </Button>
       <Button
         variant="ghost"
         size="icon-xs"
-        aria-label="今天先不配置"
-        title="今天先不配置"
+        aria-label="稍后设置"
+        title="稍后设置"
         className="text-muted-foreground shrink-0"
         onClick={() => {
           markDismissed(usage);

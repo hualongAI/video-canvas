@@ -45,7 +45,7 @@ export function KeyInline({ usage }: { usage: KeyUsage | "audio" }) {
       data-usage={resolved}
       data-state={invalid ? "invalid" : "missing"}
       onClick={() => openDrawer(resolved)}
-      title={credential ? `${credential.name} · ${credential.maskedKey}` : `配置${label} Key`}
+      title={credential ? `${credential.name} · ${credential.maskedKey}` : `设置${label} Key`}
       className={cn(
         "focus-visible:ring-ring/50 inline-flex min-w-0 items-center gap-1.5 rounded text-xs outline-none focus-visible:ring-2",
         invalid ? "text-destructive" : "text-muted-foreground hover:text-foreground",
@@ -68,9 +68,9 @@ export function KeyInline({ usage }: { usage: KeyUsage | "audio" }) {
         </>
       ) : (
         <>
-          <span>未配置{label} Key</span>
+          <span>未设置{label} Key</span>
           <span className="text-foreground ml-0.5 shrink-0 font-medium underline decoration-dotted underline-offset-2">
-            去配置
+            去设置
           </span>
         </>
       )}

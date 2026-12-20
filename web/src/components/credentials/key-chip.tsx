@@ -8,7 +8,7 @@ import { KEY_USAGE_LABELS, useCurrentKeyUsage, useKeyDrawerStore } from "@/store
 import { useModelsStore } from "@/store/models";
 import { currentSessionScope } from "@/utils/storage/user-id";
 
-/** 状态点：已配置是绿点、已失效是红点、未配置和读取中是灰点 */
+/** 状态点：已连接是绿点、已失效是红点、未设置和读取中是灰点 */
 function StatusDot({ state }: { state: "ready" | "invalid" | "missing" | "loading" }) {
   return (
     <span
@@ -51,11 +51,12 @@ export function KeyChip() {
   const invalid = credential ? Boolean(invalidCredentials[credential.id]) : false;
   const label = KEY_USAGE_LABELS[usage];
   const groups = credential?.groupNames.join("、") || "未分组";
+  const stateLabel = invalid ? "已失效" : credential ? "已连接" : "未设置";
   const title = credential
-    ? `${label} Key：${credential.name} · ${credential.maskedKey} · ${groups}${invalid ? " · 已失效，点击更换" : ""}`
+    ? `${label} Key：${credential.name} · ${credential.maskedKey} · ${groups} · ${stateLabel}${invalid ? "，点击更换" : ""}`
     : loading
       ? `正在读取${label} Key…`
-      : `配置${label} Key`;
+      : `设置${label} Key`;
 
   return (
     <button
@@ -89,7 +90,19 @@ export function KeyChip() {
           {credential.maskedKey}
         </span>
       )}
-      {!credential && !loading && <span className="hidden shrink-0 lg:inline">未配置</span>}
+      {!loading && (
+        <span
+          className={cn(
+            "hidden shrink-0 lg:inline",
+            invalid ? "text-destructive" : credential ? "text-status-success" : "",
+          )}
+        >
+          <span aria-hidden className="text-muted-foreground/40 pr-1">
+            ·
+          </span>
+          {stateLabel}
+        </span>
+      )}
       <StatusDot
         state={invalid ? "invalid" : credential ? "ready" : loading ? "loading" : "missing"}
       />
